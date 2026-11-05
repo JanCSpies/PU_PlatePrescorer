@@ -27,6 +27,22 @@ RSMI_SCHEMA = pa.schema(
 Cache = MutableMapping[str, str | None]
 
 
+def strip_atom_maps(mol: Chem.Mol) -> None:
+    """Set every atom's map number to zero, **in place**.
+
+    Three stages need this and each had its own copy until 2026-11-03: this module before
+    canonicalising a record's molecules, ``classify/engine.py`` before reporting a matched
+    substrate, and ``standardise/molecule.py`` before standardising one. An atom map changes a
+    molecule's canonical SMILES and therefore its identity, so §5 wants the rule in one place.
+
+    In place rather than on a copy, because two of the three callers have just parsed the molecule
+    and own it; the third (``classify``) is handed a molecule it does not own and copies first. That
+    stays the caller's decision, because only the caller knows whether it owns the molecule.
+    """
+    for atom in mol.GetAtoms():
+        atom.SetAtomMapNum(0)
+
+
 def reaction_smiles(record: ReactionRecord, cache: Cache) -> str | None:
     """Return ``"sorted left molecules>>sorted products"``, or None if a molecule is unparsable.
 
@@ -93,6 +109,5 @@ def _canonical(smiles: str) -> str | None:
         mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
-    for atom in mol.GetAtoms():
-        atom.SetAtomMapNum(0)
+    strip_atom_maps(mol)
     return str(Chem.MolToSmiles(mol))

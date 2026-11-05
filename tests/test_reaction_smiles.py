@@ -3,10 +3,11 @@
 from pathlib import Path
 
 import pandas as pd
+from rdkit import Chem
 
 from platepu.ingest.chemlex import records_from_table
 from platepu.ingest.record import ReactionRecord, records_to_table
-from platepu.reactions.smiles import reaction_smiles, rsmi_table
+from platepu.reactions.smiles import reaction_smiles, rsmi_table, strip_atom_maps
 
 DATA = Path(__file__).parent / "data"
 
@@ -55,6 +56,22 @@ def test_atom_maps_are_removed() -> None:
     mapped = _record(("[CH3:1][C:2](=[O:3])O", "NCc1ccccc1"))
     plain = _record(("CC(=O)O", "NCc1ccccc1"))
     assert reaction_smiles(mapped, {}) == reaction_smiles(plain, {})
+
+
+def test_strip_atom_maps_clears_every_map_in_place() -> None:
+    """The one copy of the rule the three stages share: classify, standardise and this module."""
+    mol = Chem.MolFromSmiles("[CH3:1][C:2](=[O:3])[OH:4]")
+    assert [atom.GetAtomMapNum() for atom in mol.GetAtoms()] == [1, 2, 3, 4]
+    assert strip_atom_maps(mol) is None
+    assert [atom.GetAtomMapNum() for atom in mol.GetAtoms()] == [0, 0, 0, 0]
+    assert Chem.MolToSmiles(mol) == Chem.MolToSmiles(Chem.MolFromSmiles("CC(=O)O"))
+
+
+def test_strip_atom_maps_leaves_an_unmapped_molecule_alone() -> None:
+    """Acetic acid has no maps to clear, and must come back unchanged rather than altered."""
+    mol = Chem.MolFromSmiles("CC(=O)O")
+    strip_atom_maps(mol)
+    assert Chem.MolToSmiles(mol) == "CC(=O)O"
 
 
 def test_unparsable_molecule_gives_none() -> None:

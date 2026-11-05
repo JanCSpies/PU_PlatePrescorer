@@ -17,6 +17,7 @@ import yaml
 from rdkit import Chem, rdBase
 
 from platepu.io import REJECTED_SCHEMA
+from platepu.reactions.smiles import strip_atom_maps
 
 CLASSIFIED_SCHEMA = pa.schema(
     [
@@ -267,8 +268,10 @@ def _reacting_maps(mol: Chem.Mol, pattern: Chem.Mol, index: int) -> set[int]:
 
 
 def _unmapped(mol: Chem.Mol) -> str:
-    """Canonical SMILES of a molecule without its atom-map numbers."""
+    """Canonical SMILES of a molecule without its atom-map numbers.
+
+    The molecule belongs to the caller's reaction, so it is copied before the maps are stripped.
+    """
     copy = Chem.Mol(mol)
-    for atom in copy.GetAtoms():
-        atom.SetAtomMapNum(0)
+    strip_atom_maps(copy)
     return str(Chem.MolToSmiles(copy))

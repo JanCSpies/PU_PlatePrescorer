@@ -19,6 +19,8 @@ import yaml
 from rdkit import Chem, rdBase
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
+from platepu.reactions.smiles import strip_atom_maps
+
 Role = Literal["substrate", "agent", "solvent"]
 
 # How a condition that could not be read is written in reports and benchmark labels.
@@ -91,8 +93,7 @@ def _standardize(smiles: str, role: Role, config: StdConfig) -> StdResult:
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return StdResult(smiles, None, "unparsable", None, None, config.std_version)
-    for atom in mol.GetAtoms():
-        atom.SetAtomMapNum(0)
+    strip_atom_maps(mol)
     if role == "substrate":
         neutral = _neutral_smiles(_LARGEST.choose(mol))
         parsed = Chem.MolFromSmiles(neutral) if neutral is not None else None
