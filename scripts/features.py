@@ -108,7 +108,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     validation = pd.read_parquet(args.validation)
     table = substrate_table(positives, library, validation, rule, config)
     out = args.root / "private" / "features" / args.name / "substrates.parquet"
-    widths = {"morgan": config.morgan_bits, "morgan_centre": config.centre_bits}
+    # Every fingerprint block, or the one left out is written as a variable-length list and its
+    # configured width is never enforced (this happened to `morgan_near` until 2026-11-03).
+    widths = {
+        "morgan": config.morgan_bits,
+        "morgan_centre": config.centre_bits,
+        "morgan_near": config.near_bits,
+    }
     write_table(to_arrow(table, widths), out, root=args.root)
 
     report: dict[str, object] = {
@@ -129,6 +135,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "by_input": by_input(table),
         "morgan": morgan_summary(table, "morgan"),
         "morgan_centre": morgan_summary(table, "morgan_centre"),
+        "morgan_near": morgan_summary(table, "morgan_near"),
     }
     write_report(out.with_suffix(".report.json"), report, [class_path, config_path])
     print(f"{args.name}: {len(table):,} substrates -> {out}")

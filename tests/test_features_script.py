@@ -73,10 +73,15 @@ def test_features_written_under_private_with_fixed_size_morgan(tmp_path: Path) -
     out = tmp_path / "private" / "features" / "amide_coupling"
     table = pq.read_table(out / "substrates.parquet")
     assert table.num_rows == 4  # acids A1, tautomer key; amines N1, N2
+    # All three blocks, not two: `morgan_near` was written as a variable-length list until
+    # 2026-11-03 because the writer's width map never named it, so its configured width was
+    # never enforced and the stored schema did not match `to_arrow`'s own contract.
     assert table.schema.field("morgan").type == pa.list_(pa.uint8(), 2048)
     assert table.schema.field("morgan_centre").type == pa.list_(pa.uint8(), 2048)
+    assert table.schema.field("morgan_near").type == pa.list_(pa.uint8(), 2048)
     report = json.loads((out / "substrates.report.json").read_text(encoding="utf-8"))
     assert {"rows_out", "keys_with_several_smiles"} <= collect_keys(report)
+    assert "morgan_near" in report
     assert not (tmp_path / "features").exists()
 
 
