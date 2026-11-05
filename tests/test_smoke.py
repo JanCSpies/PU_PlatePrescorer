@@ -1,4 +1,4 @@
-"""Smoke tests: the platepu package is installed, importable, and leaves RDKit's logging alone."""
+"""Smoke tests: importing platepu leaves RDKit's logging alone, and bad data stays quiet."""
 
 import subprocess
 import sys
@@ -6,15 +6,9 @@ from pathlib import Path
 
 import pytest
 
-import platepu
 from platepu.ingest.record import ReactionRecord
 from platepu.reactions.smiles import reaction_smiles
 from platepu.standardise.molecule import load_std_config, standardize
-
-
-def test_import_platepu() -> None:
-    """The package imports and resolves to the installed platepu module."""
-    assert platepu.__name__ == "platepu"
 
 
 def test_importing_platepu_leaves_rdkit_logging_on() -> None:
