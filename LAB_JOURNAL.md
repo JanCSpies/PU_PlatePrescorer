@@ -5,6 +5,62 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-05 — The interval of the spent read was wrong and is corrected; the AUCs did not change
+
+**Context.** The entry of 2026-11-02 quotes intervals from a function that collapsed each substrate draw into a
+set. Multiplicity was discarded, and each resample held about 40 % of the pairs. That is a subsample
+distribution. It is not Owen's pigeonhole bootstrap, which ADR 031 item 5 pre-registered. Nobody could have
+caught it, because the script parsed argv at import and a test could not import it. The old entry says nothing is
+re-run in search of a better figure. This re-read has one purpose, correcting the interval. It changes no score,
+no model and no decision. I took this decision on 2026-11-05. The test side is untouched.
+
+**Done.** One command, run once, at a9d9a4e plus the uncommitted corrected script:
+
+    uv run python scripts/counts/count_pu_aucs.py ~/University/Phd/Dataset/Datasets \
+        ~/University/Phd/Dataset/Datasets/derived_samples/private/benchmarks/chemlex/HATU_DIPEA_DMF/validation.parquet
+
+2,615 pairs, 762 positive (29.1 %), 2,000 resamples, seed 20261102. The resampled units are 94 acid and 112 amine
+flat keys. The script now refuses unless exactly the six ADR 031 tables are present. Atom-map stripping moved to
+one helper, with no behaviour change.
+
+A provenance fact. `scripts/features.py` wrote `morgan_near` as a variable-length list, because the width map
+never named it. I fixed that on 2026-11-03. The fix rebuilt
+`derived/private/features/amide_coupling/substrates.parquet` on 2026-11-03, after the six score tables were
+written on 2026-11-02. The score tables were not rewritten. So the feature table on disk is not the file that fed
+the read. By code reading, the change is the stored type only. The old file is gone, so I cannot compare them
+directly. This computation reads scores and labels, not features, so it is unaffected.
+
+**Result.** Same command as above. The last column is the 2026-11-02 subsample interval, kept for comparison, not
+to be quoted.
+
+| configuration | distinct scores | AUC | 95 % pigeonhole interval | 2026-11-02 subsample interval |
+|---|---|---|---|---|
+| naive, `morgan` | 2,251 | 0.4618 | [0.3925, 0.5294] | [0.4108, 0.5106] |
+| naive, `morgan_centre` | 478 | 0.4825 | [0.4205, 0.5417] | [0.4377, 0.5242] |
+| naive, `morgan_near` | 2,126 | 0.4697 | [0.4006, 0.5353] | [0.4179, 0.5212] |
+| spy, `morgan` | 2,608 | 0.5243 | [0.4460, 0.6057] | [0.4653, 0.5805] |
+| spy, `morgan_centre` | 595 | 0.6233 | [0.5509, 0.6977] | [0.5654, 0.6798] |
+| spy, `morgan_near` (primary) | 2,603 | 0.5503 | [0.4519, 0.6376] | [0.4791, 0.6237] |
+
+The six AUCs and the six subsample intervals are identical to the table of 2026-11-02. The same score tables were
+read, and the old numbers reproduce.
+
+**Interpretation.** The pigeonhole intervals are wider, as expected. The readings of 2026-11-02 that rest on
+intervals still hold.
+
+1. Spy `morgan_centre` tops out at 0.6977, still under B8 (0.7221).
+2. Its interval still contains B7 (0.5982).
+3. Every naive interval still covers 0.5.
+4. `morgan_near` and `morgan_centre` still overlap: [0.452, 0.638] against [0.551, 0.698].
+
+These remain interval-to-point comparisons, since the baselines' intervals are not in hand. This is still the
+overall AUC. ADR 008 registers the within-amine statistic as primary, and I have not computed it. So the headline
+"every PU configuration lost to every baseline" is not yet the registered comparison.
+
+**Next.** Freeze both data roots with a manifest that states the feature-table overwrite. Refit the six
+configurations from the frozen inputs to see whether any score moves (phase P0 of my plan). Then compute the
+within-amine statistic (P1).
+
 ## 2026-11-02 — The single validation read was spent, and every PU configuration lost to every baseline (the day's last entry)
 
 **Context.** ADR 031 fixed the protocol before I saw any number: the primary configuration, the metric, the
