@@ -166,7 +166,8 @@ The prototype became unreadable through leftover files. These rules prevent it.
     docs/literature/notes/  one note per paper (agent summaries say so in their header)
     configs/          chemistry and pipeline choices (YAML), e.g. the rxnutils pipeline
     scripts/          thin entry points per stage, and exploration scripts until replaced;
-                      counts/ holds the count scripts publication depends on (ADR 011)
+                      counts/ holds the count scripts publication depends on (ADR 011);
+                      hooks/pre-commit refuses data paths, installed by hand per clone (ADR 032)
     LAB_JOURNAL.md    lab notebook (append-only)
     .claude/agents/   subagent definitions (§11); .claude/settings.json holds the permission rules
 
@@ -183,7 +184,7 @@ rest; each may write only where its row says. **No agent pushes, installs, or wr
 | `chem-verifier` | before code: failing tests; after code: the four gates + grid image | `tests/` |
 | `pr-reviewer` | after GREEN, before guardian; or "review PR N" | nothing |
 | `architecture-reviewer` | before a stage PR is ready; new subpackage; module near 300 lines | nothing |
-| `data-guardian` | before every commit; any change to `io/`, `.gitignore`, paths, adapters, splits | nothing (PASS/BLOCK) |
+| `data-guardian` | before every commit; any change to `io/`, `.gitignore`, `scripts/hooks/`, paths, adapters, splits | nothing (PASS/BLOCK) |
 | `journal-scribe` | end of a piece of work; decision; paper read; file or folder added | `LAB_JOURNAL.md` (prepend), `docs/`, §10 |
 | `git-curator` | only when Luka says "commit" or asks for a PR body | `git add <path>`, `git commit`, `scratch/pr_body.md` |
 | `repo-steward` | before a PR is marked ready; "audit the repo" | `scratch/github/` |

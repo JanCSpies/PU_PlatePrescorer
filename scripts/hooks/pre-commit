@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Refuse a commit that stages data or a forbidden path (CLAUDE.md §4, §6, §7, §9).
+
+.gitignore stops a mistake made by accident; ``git add -f`` walks past it. This judges what is about
+to be committed instead. It reads the names with NUL separators and the sizes from the staged blobs,
+never from the working copy, because the blob is what gets committed. A removed file is not judged:
+taking data out must not be blocked by the rule that says it should not be there.
+
+Standard library only, and old-Python-safe, since it runs under whatever python3 the machine has,
+before any environment exists. If git fails, the exception stops the commit, which is the safe way
+to fail.
+
+To install it in a clone, once:
+    git config core.hooksPath scripts/hooks
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+# One tuple per reason, so the message can say why. Compared in lower case: macOS file systems ignore
+# case, so DATA.CSV is the same mistake as data.csv.
+FORBIDDEN_SUFFIXES = (
+    ("data", (".csv", ".parquet", ".tsv", ".smi", ".xlsx", ".xls")),
+    (
+        "image",
+        (".png", ".jpg", ".jpeg", ".gif", ".svg", ".tif", ".tiff", ".bmp", ".webp"),
+    ),
+    ("copyrighted PDF", (".pdf",)),
+    ("log", (".log",)),
+    ("notebook", (".ipynb",)),
+    (
+        "model file",
+        (
+            ".cbm",
+            ".joblib",
+            ".pt",
+            ".pth",
+            ".pkl",
+            ".pickle",
+            ".ckpt",
+            ".onnx",
+            ".h5",
+            ".safetensors",
+        ),
+    ),
+    ("compiled Python", (".pyc",)),
+)
+# Taken off, however many, before the suffix test, or archive.csv.gz would pass.
+COMPRESSION_SUFFIXES = (".gz", ".bz2", ".xz", ".zst", ".zip")
+FORBIDDEN_FOLDERS = frozenset(
+    {
+        "private",
+        "scratch",
+        ".venv",
+        "__pycache__",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".ipynb_checkpoints",
+        "mlruns",
+        "graphify-out",
+    }
+)
+FORBIDDEN_NAMES = frozenset({".ds_store"})
+FIXTURE_FOLDER = "tests/data/"
+# §7 says "under about 100 KB". Read as 100,000 bytes, the stricter of the two usual meanings.
+FIXTURE_LIMIT_BYTES = 100_000
+
+
+def is_allowed_fixture(path: str) -> bool:
+    """The one exception, matching ``!tests/data/*.parquet`` exactly: one level, this spelling."""
+    folder, _, name = path.rpartition("/")
+    return folder + "/" == FIXTURE_FOLDER and name.endswith(".parquet")
+
+
+def path_problem(path: str) -> str | None:
+    """Why this path may not be committed, or None. Judges the name alone."""
+    *folders, name = path.lower().split("/")
+    for folder in folders:
+        if folder in FORBIDDEN_FOLDERS:
+            return f"inside a forbidden folder ({folder}/)"
+    if name in FORBIDDEN_NAMES:
+        return "operating-system file"
+    if is_allowed_fixture(path):
+        return None
+    while name.endswith(COMPRESSION_SUFFIXES):
+        name = name.rpartition(".")[0]
+    for reason, suffixes in FORBIDDEN_SUFFIXES:
+        if name.endswith(suffixes):
+            return f"{reason} file"
+    return None
+
+
+def git_output(*args: str | bytes) -> bytes:
+    """One git command against the index git handed this hook, found through the environment."""
+    return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE).stdout
+
+
+def staged_paths() -> list[str]:
+    """Paths entering the repository: ``--no-renames`` keeps the answer free of the user's config."""
+    listed = git_output(
+        "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d"
+    )
+    return [os.fsdecode(raw) for raw in listed.split(b"\0") if raw]
+
+
+def staged_size(path: str) -> int:
+    """Size of the staged blob (``:0:`` names the index), not of the working copy."""
+    return int(git_output("cat-file", "-s", b":0:" + os.fsencode(path)))
+
+
+def problems_of(path: str) -> list[str]:
+    """Every reason to refuse this staged path."""
+    problems = []
+    problem = path_problem(path)
+    if problem is not None:
+        problems.append(problem)
+    if path.startswith(FIXTURE_FOLDER):
+        size = staged_size(path)
+        if size > FIXTURE_LIMIT_BYTES:
+            problems.append(f"over the 100 KB fixture limit ({size:,} bytes)")
+    return problems
+
+
+def main() -> int:
+    """List every offender, not just the first, so one run is enough to clean the commit."""
+    offenders = [(path, problems_of(path)) for path in staged_paths()]
+    offenders = [(path, problems) for path, problems in offenders if problems]
+    if not offenders:
+        return 0
+    sys.stderr.reconfigure(errors="backslashreplace")  # type: ignore[attr-defined]
+    print("pre-commit: commit blocked (CLAUDE.md §4, §6, §7, §9).", file=sys.stderr)
+    for path, problems in offenders:
+        # repr keeps a newline in a name from forging a line of this message.
+        print(f"  {path!r}: {'; '.join(problems)}", file=sys.stderr)
+    print("Unstage each one with: git restore --staged -- <path>", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,6 @@
 ---
 name: data-guardian
-description: Licence, leakage and repository-hygiene auditor (this project's security reviewer). MUST run before every commit and every PR update, and whenever a change touches io.py, .gitignore, configs/paths/, any adapter that reads raw/ or Chemlex, any split or evaluation code, or anything under private/. Checks the staged set against CLAUDE.md §4 and §9, the licence guard, InChIKey overlap between training and test, and that TEST is never tuned on. Returns PASS or BLOCK with reasons. Read-only; never commits.
+description: Licence, leakage and repository-hygiene auditor (this project's security reviewer). MUST run before every commit and every PR update, and whenever a change touches src/platepu/io/, .gitignore, scripts/hooks/, configs/paths/, any adapter that reads raw/ or Chemlex, any split or evaluation code, or anything under private/. Checks the staged set against CLAUDE.md §4 and §9, the licence guard, InChIKey overlap between training and test, and that TEST is never tuned on. Returns PASS or BLOCK with reasons. Read-only; never commits.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
@@ -31,9 +31,9 @@ Read CLAUDE.md §2, §4, §6, §8, §9 first. Then run the checklist. Quote comm
 - Chemlex (CC BY-NC-ND 4.0): no Chemlex row and no table derived from it is staged, fixtures
   included; Chemlex cases use the hand-written `tests/data/chemlex_like_6rows.parquet`. Any real
   Chemlex row in `tests/data/` is BLOCK.
-- `src/platepu/io.py`: `LICENSED_SOURCES` still contains `"pistachio"`, `PRIVATE_LICENCES` still
-  holds `"licensed"` and `"internal"` (ADR 004), `write_table` still raises on such rows outside
-  `private/`, and `tests/test_io.py` still tests both. Tables built from the inventory (library, U,
+- `src/platepu/io/tables.py`: `PRIVATE_SOURCES` still contains `"pistachio"` and `"chemlex"` (ADR 009),
+  `OPEN_LICENCE` is still the one value `write_table` allows outside `private/` (an allow-list; ADR 009),
+  and `tests/test_ingest_script.py` and `tests/test_io.py` still test them. Tables built from the inventory (library, U,
   their scores) carry `licence = "internal"`. Any change to these lines is BLOCK unless an ADR in the
   same change explains it.
 - `.gitignore` still ignores `private/` (no leading slash), `scratch/`, `*.parquet`, `*.csv`.
