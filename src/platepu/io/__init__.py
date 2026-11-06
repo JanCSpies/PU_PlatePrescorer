@@ -4,6 +4,7 @@ The lowest layer of the package (CLAUDE.md §5): it imports no pipeline stage. C
 ``platepu.io``; the modules below are how the code is cut, not a second public address.
 """
 
+from platepu.io.digest import table_digest
 from platepu.io.manifest import FileEntry, file_manifest
 from platepu.io.paths import Paths, load_paths, source_dir
 from platepu.io.report import PACKAGES, git_commit, sha256, write_report
@@ -32,6 +33,7 @@ __all__ = [
     "sha256",
     "source_dir",
     "strictest_licence",
+    "table_digest",
     "write_report",
     "write_table",
 ]
