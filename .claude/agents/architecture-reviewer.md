@@ -19,7 +19,7 @@ mostly untracked until it is committed, so every `git grep` takes `--untracked`.
 `docs/decisions/*.md` as well as `rebuild.md`.
 
 1. **Import direction.** `git grep --untracked -nE "^\s*(from|import) platepu" -- src scripts`.
-   Ranks: `io` = 0 (imported by all, imports no platepu); `ingest` = 1; `reactions` = 2;
+   Ranks: `io` = 0 (imported by all, imports no platepu outside itself); `ingest` = 1; `reactions` = 2;
    `classify` = 3; `standardise` = 4; `positives`, `benchmarks`, `library` = 5 (peers). A module
    imports only lower ranks or its own subpackage; a rule two rank-5 packages both need lives at
    rank 4 or below. A script calls the table function of one stage; reading an earlier stage's
@@ -31,7 +31,7 @@ mostly untracked until it is committed, so every `git grep` takes `--untracked`.
    a def), since ruff has no rule for length or nesting.
 3. **I/O inside chemistry.** One-line pattern:
    `git grep --untracked -nE "open\(|read_table|read_parquet|read_text|read_excel|to_csv|safe_load|subprocess|tempfile|\.glob\(|mkdir|unlink|Path\(" -- src/platepu`.
-   Allowed in `io.py`, adapters (`ingest/*.py`), `load_*` config loaders and thin edge functions
+   Allowed in `io/`, adapters (`ingest/*.py`), `load_*` config loaders and thin edge functions
    (cache readers, the RXNMapper subprocess). A `load_*` function may parse and validate the
    chemistry in its config; it may not process data rows. A function that both touches a file and
    transforms molecules is a violation.
@@ -86,7 +86,7 @@ mostly untracked until it is committed, so every `git grep` takes `--untracked`.
 - Chemistry logic that appears twice is merged into the existing function or, when both copies
   are inline, into one named function in the lowest layer both callers may import; never into a
   new "utils" module.
-- A proposal that touches `src/platepu/io.py`'s licence guard, `.gitignore` or any path handling is
+- A proposal that touches `src/platepu/io/tables.py`'s licence guard, `.gitignore` or any path handling is
   marked "needs data-guardian" and "needs ADR".
 - Prototype code (`v0-prototype`) is never a source for a proposal.
 - No new dependency; if a library would help, say so as an open question for Luka, not a proposal.

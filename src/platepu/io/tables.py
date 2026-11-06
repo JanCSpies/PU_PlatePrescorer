@@ -1,4 +1,4 @@
-"""Reading and writing stage tables: a licence guard on the way out, and a report with provenance.
+"""Reading and writing stage tables, with a licence guard on the way out.
 
 Every stage writes ``X.parquet`` and ``X.report.json``, and ``X.rejected.parquet`` where it rejects
 rows (docs/design/rebuild.md, "Principles"). Rows not licensed ``open`` -- Pistachio (``licensed``),
@@ -7,22 +7,14 @@ derived from each -- may only be written under a ``private/`` folder (CLAUDE.md 
 the one place that enforces it.
 """
 
-import hashlib
-import json
-import subprocess
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
+from collections.abc import Iterable
 from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-import yaml
 
-PACKAGES = ("platepu", "rdkit", "reaction-utils", "pandas", "pyarrow")
 # Sources whose data and everything derived from it may only be written under private/. Named for
 # what every reader does with it -- withhold this source's rows from the open outputs -- and not for
 # one reason to do so: Pistachio is licensed, Chemlex is CC BY-NC-ND (ADR 009).
@@ -35,36 +27,6 @@ LICENCE_PRECEDENCE = ("internal", "licensed", "noncommercial", "open")
 OPEN_LICENCE = "open"
 # Rejected rows of stages 2-5: the record and why it left the stage.
 REJECTED_SCHEMA = pa.schema([("record_id", pa.string()), ("reason", pa.string())])
-
-
-@dataclass(frozen=True)
-class Paths:
-    """Machine-specific paths from ``configs/paths/<machine>.yml``.
-
-    Attributes:
-        root: Output root for stage tables and mapping caches.
-        rxnmapper_python: Interpreter of the separate RXNMapper environment (ADR 002).
-        mapper_batch_size: Reactions per RXNMapper call.
-    """
-
-    root: Path
-    rxnmapper_python: Path
-    mapper_batch_size: int
-
-
-def load_paths(path: Path) -> Paths:
-    """Read a paths file; ``~`` is expanded. A missing key raises KeyError, an unknown one TypeError."""
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return Paths(
-        root=Path(config.pop("root")).expanduser(),
-        rxnmapper_python=Path(config.pop("rxnmapper_python")).expanduser(),
-        **config,
-    )
-
-
-def source_dir(root: Path, source: str) -> Path:
-    """Folder for one source's stage tables; a private source goes under ``<root>/private/``."""
-    return root / "private" / source if source in PRIVATE_SOURCES else root / source
 
 
 def strictest_licence(values: Iterable[object]) -> str:
@@ -147,60 +109,6 @@ def _under_private(path: Path, root: Path) -> bool:
     except ValueError:
         return False
     return "private" in inside.parts
-
-
-def write_report(
-    path: Path, report: Mapping[str, object], configs: Sequence[Path] = ()
-) -> None:
-    """Write the stage report: the given counts plus git commit, versions, time and config hashes."""
-    full = {
-        **report,
-        "configs": {str(config): sha256(config) for config in configs},
-        "git_commit": _git_commit(),
-        "versions": {name: _version(name) for name in PACKAGES},
-        "written_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(full, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-
-
-def sha256(path: Path) -> str:
-    """Hash of a file's bytes, so a report says exactly which config produced it.
-
-    Public because a stage that stamps the hash on its own rows needs the same function the report
-    uses: ``scripts/score_baselines.py`` writes it into a ``config_sha256`` column, and had its own
-    copy of this line until 2026-10-22.
-    """
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _git_commit() -> str | None:
-    """The current commit, with ``-dirty`` when the working tree has changes; None outside git."""
-    here = Path(__file__).parent
-    try:
-        commit = _git(here, "rev-parse", "HEAD")
-        dirty = _git(here, "status", "--porcelain")
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    return f"{commit}-dirty" if dirty else commit
-
-
-def _git(cwd: Path, *args: str) -> str:
-    """Run one git command and return its stripped output."""
-    result = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
-    )
-    return result.stdout.strip()
-
-
-def _version(package: str) -> str | None:
-    """Installed version of a package, or None when it is not installed."""
-    try:
-        return version(package)
-    except PackageNotFoundError:
-        return None
 
 
 def read_table(path: Path, columns: list[str], what: str) -> pd.DataFrame:

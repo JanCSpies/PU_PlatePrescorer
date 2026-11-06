@@ -18,7 +18,7 @@ that turns literature reactions into PU-learning positives and HTE benchmark lab
 3. Check direction: imports must go ingest → reactions → classify → standardise → positives /
    benchmarks / library. Report any import that points forward, any circular import, any chemistry
    function that opens a file or reads a global, and any logic duplicated in two places.
-4. Report: file:line pointers (`src/platepu/io.py:58`), one sentence each, then a conclusion of at
+4. Report: file:line pointers (`src/platepu/io/tables.py:58`), one sentence each, then a conclusion of at
    most five lines. If something is not in the code but in a design doc or ADR, say which.
 
 ## Allowed tools

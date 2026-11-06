@@ -1,0 +1,34 @@
+"""Everything that touches a file: stage tables, paths and reports.
+
+The lowest layer of the package (CLAUDE.md §5): it imports no pipeline stage. Callers import from
+``platepu.io``; the modules below are how the code is cut, not a second public address.
+"""
+
+from platepu.io.paths import Paths, load_paths, source_dir
+from platepu.io.report import PACKAGES, git_commit, sha256, write_report
+from platepu.io.tables import (
+    LICENCE_PRECEDENCE,
+    OPEN_LICENCE,
+    PRIVATE_SOURCES,
+    REJECTED_SCHEMA,
+    read_table,
+    strictest_licence,
+    write_table,
+)
+
+__all__ = [
+    "LICENCE_PRECEDENCE",
+    "OPEN_LICENCE",
+    "PACKAGES",
+    "PRIVATE_SOURCES",
+    "REJECTED_SCHEMA",
+    "Paths",
+    "git_commit",
+    "load_paths",
+    "read_table",
+    "sha256",
+    "source_dir",
+    "strictest_licence",
+    "write_report",
+    "write_table",
+]

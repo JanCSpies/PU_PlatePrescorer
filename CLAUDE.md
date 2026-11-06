@@ -1,7 +1,6 @@
 # CLAUDE.md — PU_PlatePrescorer
 
-> Loaded into every Claude Code session in this repo. Project rules only.
-> Personal preferences go in `~/.claude/CLAUDE.md`. Keep this file short, true, under 200 lines.
+> Project rules only, loaded into every session; preferences go in `~/.claude/CLAUDE.md`. Keep this short, true, under 200 lines.
 
 ## 1. Project
 
@@ -38,7 +37,6 @@ well is run.
 ## 3. Commands
 
     uv sync                     # install (Python 3.13; uv only, never bare pip)
-    uv run pytest               # tests
     uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest   # before every commit
 
 Dev data (open, 2,000-row samples): `~/University/Phd/Dataset/Datasets/samples_2k/`. The Pistachio
@@ -153,14 +151,15 @@ The prototype became unreadable through leftover files. These rules prevent it.
   Pistachio (`licensed`), the inventory (`internal`, ADR 004), Chemlex (`noncommercial`, ADR 009,
   labels and validation/test too), and all derived from each. `io.write_table` enforces it as an
   allow-list — outside `private/` a licence column may hold only `open` — and `io.strictest_licence`
-  is the one place the merge rule lives. Details and the one known gap: ADR 009.
+  is the one place the merge rule lives (both in `io/tables.py`). Details and the one known gap: ADR 009.
 - Everything the paper ships must be reproducible from open sources alone; it is published from a
   fresh repository without the prototype history (ADR 005).
 
 ## 10. Layout (only what exists — update in the same commit when it changes)
 
     src/platepu/      package, one subpackage per stage: ingest/, reactions/ (smiles, mapping, clean),
-                      classify/, standardise/, positives/, benchmarks/, library/, features/, score/; io.py writes outputs
+                      classify/, standardise/, positives/, benchmarks/, library/, features/, score/;
+                      io/ writes outputs (tables, paths, report)
     tests/            tests for every module
     docs/design/      rebuild plan and stage designs; rebuild.md holds the target layout
     docs/decisions/   decision records (ADRs), NNN-title.md
@@ -170,11 +169,6 @@ The prototype became unreadable through leftover files. These rules prevent it.
                       counts/ holds the count scripts publication depends on (ADR 011)
     LAB_JOURNAL.md    lab notebook (append-only)
     .claude/agents/   subagent definitions (§11); .claude/settings.json holds the permission rules
-
-**Pipeline** (ADR 002, `docs/design/rebuild.md`): ingest → reaction SMILES → RXNMapper → rxnutils
-clean → classify → standardise → positives / benchmark labels. Only the adapter depends on the
-source; a reaction class is a YAML file in `configs/classes/`. Stage tables live outside the repo in
-`Datasets/derived/<source>/`.
 
 ## 11. Agents (`.claude/agents/`)
 
@@ -189,7 +183,7 @@ rest; each may write only where its row says. **No agent pushes, installs, or wr
 | `chem-verifier` | before code: failing tests; after code: the four gates + grid image | `tests/` |
 | `pr-reviewer` | after GREEN, before guardian; or "review PR N" | nothing |
 | `architecture-reviewer` | before a stage PR is ready; new subpackage; module near 300 lines | nothing |
-| `data-guardian` | before every commit; any change to `io.py`, `.gitignore`, paths, adapters, splits | nothing (PASS/BLOCK) |
+| `data-guardian` | before every commit; any change to `io/`, `.gitignore`, paths, adapters, splits | nothing (PASS/BLOCK) |
 | `journal-scribe` | end of a piece of work; decision; paper read; file or folder added | `LAB_JOURNAL.md` (prepend), `docs/`, §10 |
 | `git-curator` | only when Luka says "commit" or asks for a PR body | `git add <path>`, `git commit`, `scratch/pr_body.md` |
 | `repo-steward` | before a PR is marked ready; "audit the repo" | `scratch/github/` |

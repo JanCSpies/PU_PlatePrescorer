@@ -454,7 +454,7 @@ def test_a_licensed_positive_widens_both_scored_sets(tmp_path: Path, arm: str) -
 def test_a_licensed_positive_over_mixed_scored_sets_follows_the_precedence(
     tmp_path: Path,
 ) -> None:
-    """Licensed positive, noncommercial validation, internal inventory. As io.py orders the
+    """Licensed positive, noncommercial validation, internal inventory. As io/tables.py orders the
     licences (internal, licensed, noncommercial, open) licensed is stricter than noncommercial and
     internal is stricter than licensed: validation becomes 'licensed', inventory stays 'internal'."""
     _, out, config = setup_and_run(
