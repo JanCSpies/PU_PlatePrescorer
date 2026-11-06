@@ -152,6 +152,7 @@ The prototype became unreadable through leftover files. These rules prevent it.
   labels and validation/test too), and all derived from each. `io.write_table` enforces it as an
   allow-list — outside `private/` a licence column may hold only `open` — and `io.strictest_licence`
   is the one place the merge rule lives (both in `io/tables.py`). Details and the one known gap: ADR 009.
+- **A freeze hashes bytes, stays outside the repo and may walk the test split;** `table_digest` reads rows and never runs there (ADR 032).
 - Everything the paper ships must be reproducible from open sources alone; it is published from a
   fresh repository without the prototype history (ADR 005).
 

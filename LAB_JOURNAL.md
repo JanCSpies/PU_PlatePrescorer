@@ -5,6 +5,49 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-06 — The tools for a freeze exist; nothing is frozen yet
+
+**Context.** Phase P0 of my plan. The feature table of the spent read was overwritten on 2026-11-03. Before anyone
+writes to the data roots again I want a record of what is on disk. The order matters: a freeze must come before
+the next write.
+
+**Done.** `src/platepu/io.py` became the package `src/platepu/io/` (tables, paths, report). It is a pure move,
+except that `_git_commit` became `git_commit`. New files:
+
+- `io/manifest.py`: `file_manifest`, bytes only, never opens a table.
+- `io/digest.py`: `table_digest`, the content of a table regardless of layout. It reads rows, so it never runs on
+  the test side.
+- `scripts/counts/freeze_manifest.py`
+- `scripts/hooks/pre-commit`
+- ADR 032
+
+I had two agents, Claude and GPT, write this slice independently in separate worktrees. I ran each one's tests
+against the other's code and adopted the Claude one. Its digest treated string and large_string alike, treated a
+null list in fixed and variable layout alike, refused null keys, and did not depend on the Arrow IPC byte format.
+After the reviews I cut it down: the digest got its own module, and 64 test cases collapsed.
+
+**Result.** Regenerate with:
+
+    uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run pytest -q
+
+| check | result |
+|---|---|
+| pytest | 949 passed, 1 skipped |
+
+Everything was checked on synthetic data only. No data root was read. The reviews by pr-reviewer and GPT found two
+things:
+
+1. Doubled compression suffixes passed the hook. Fixed.
+2. The freeze is only point-in-time if the roots are read-only first. ADR 032 now says so.
+
+Known limit, kept: the hook lists kinds of file, so `result.bin` or a tar archive pass.
+
+**Interpretation.** `table_digest` has no caller yet. It gets one in the reproduction check; if it does not, it
+should go. Nothing is protected until the hook is installed and the roots are read-only.
+
+**Next.** Install the hook. Make both roots read-only. Write the manifest, and record its sha256 in the journal.
+Then refit the six configurations and compare by digest.
+
 ## 2026-11-05 — The interval of the spent read was wrong and is corrected; the AUCs did not change
 
 **Context.** The entry of 2026-11-02 quotes intervals from a function that collapsed each substrate draw into a
