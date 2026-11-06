@@ -5,6 +5,38 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-06 — Both data roots are frozen (the day's second entry)
+
+**Context.** The first entry of today built the tools for a freeze. Nothing was frozen yet. ADR 032 says the
+roots must be read-only before the manifest is written, so that "at this time" holds for the whole tree.
+
+**Done.** At the clean commit 43f183f, in this order:
+
+    git config core.hooksPath scripts/hooks
+    chmod -R a-w ~/University/Phd/Dataset/Datasets/derived ~/University/Phd/Dataset/Datasets/derived_samples
+    uv run python scripts/counts/freeze_manifest.py ~/University/Phd/Dataset/Datasets/derived ~/University/Phd/Dataset/Datasets/derived_samples ~/University/Phd/Dataset/Datasets/freezes/2026-11-06.json
+
+No Parquet file was opened. Bytes only.
+
+**Result.** From the output of `freeze_manifest.py` above:
+
+| root | files | bytes |
+|---|---|---|
+| derived | 126 | 652,372,347 |
+| derived_samples | 49 | 13,060,910 |
+| total | 175 | 665,433,257 |
+
+Manifest sha256 `5e1c822bf1e7f4f524778a427f8f2664f149b4bd3d9ffef2ce5721e660d174fc`, written
+2026-11-06T09:15:19+00:00. A test write into each root was refused with Permission denied. The manifest is outside
+the repo and is itself read-only. To undo: `chmod -R u+w` on the roots.
+
+**Interpretation.** This freezes what is on disk today. It does not hold every input of the spent read of
+2026-11-02, because the feature table was rebuilt on 2026-11-03 (ADR 032 item 4). `configs/paths/local.yml` still
+points at derived_samples, so a sample run now fails loudly until it points at a dev root.
+
+**Next.** Point `local.yml` at a new dated dev root. Record a golden baseline there. Refit the six configurations
+from the frozen inputs and compare with `table_digest`.
+
 ## 2026-11-06 — The tools for a freeze exist; nothing is frozen yet
 
 **Context.** Phase P0 of my plan. The feature table of the spent read was overwritten on 2026-11-03. Before anyone

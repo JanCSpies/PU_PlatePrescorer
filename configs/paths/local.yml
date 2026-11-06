@@ -1,4 +1,4 @@
 # Paths on Luka's Mac (sample runs). The cluster gets its own file, configs/paths/cluster.yml.
-root: ~/University/Phd/Dataset/Datasets/derived_samples   # output root for stage tables and caches
+root: ~/University/Phd/Dataset/Datasets/dev/2026-11-06   # output root for sample runs; derived_samples is frozen (ADR 032)
 rxnmapper_python: ~/University/Phd/envs/rxnmapper/bin/python   # Python 3.12 env with rxnmapper 0.4.3
 mapper_batch_size: 16   # reactions per RXNMapper call; raise on a GPU
