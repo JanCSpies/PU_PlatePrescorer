@@ -1,9 +1,10 @@
-"""Everything that touches a file: stage tables, paths and reports.
+"""Everything that touches a file: stage tables, paths, reports and the freeze manifest.
 
 The lowest layer of the package (CLAUDE.md §5): it imports no pipeline stage. Callers import from
 ``platepu.io``; the modules below are how the code is cut, not a second public address.
 """
 
+from platepu.io.manifest import FileEntry, file_manifest
 from platepu.io.paths import Paths, load_paths, source_dir
 from platepu.io.report import PACKAGES, git_commit, sha256, write_report
 from platepu.io.tables import (
@@ -22,7 +23,9 @@ __all__ = [
     "PACKAGES",
     "PRIVATE_SOURCES",
     "REJECTED_SCHEMA",
+    "FileEntry",
     "Paths",
+    "file_manifest",
     "git_commit",
     "load_paths",
     "read_table",

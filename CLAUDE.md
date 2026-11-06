@@ -159,7 +159,7 @@ The prototype became unreadable through leftover files. These rules prevent it.
 
     src/platepu/      package, one subpackage per stage: ingest/, reactions/ (smiles, mapping, clean),
                       classify/, standardise/, positives/, benchmarks/, library/, features/, score/;
-                      io/ writes outputs (tables, paths, report)
+                      io/ writes outputs (tables, paths, report) and records freezes (manifest)
     tests/            tests for every module
     docs/design/      rebuild plan and stage designs; rebuild.md holds the target layout
     docs/decisions/   decision records (ADRs), NNN-title.md
