@@ -5,6 +5,95 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-07 — Literature P and plate U are almost perfectly separable (phase 2 counts, label-free)
+
+**Context.** Before any code of the PAYN port (U = the plate's candidate pairs), the plan asks for counts, a
+timing and a first P against U AUC. If P and U separate almost perfectly, the spy step puts nearly all of U below
+the threshold and the method has nothing to learn. I gave one brief, `scratch/briefs/phase1_2_brief.md`, to a
+Claude agent and a GPT agent, who worked independently. Their code and outputs are in `scratch/claude/` and
+`scratch/gpt/`. The same brief asked each to rebuild the within-amine test of the entry below from the ADR text
+alone.
+
+**Done.** Labels were not read for the counts. The commands are in each agent's folder; for example:
+
+    D=~/University/Phd/Dataset/Datasets
+    uv run python scratch/gpt/phase2.py "$D" --mode counts
+    uv run --with catboost --with optuna python scratch/gpt/phase2.py "$D" --mode auc
+
+**Result.** The two agents agree on every number below, to the digits shown.
+- **Within-amine check:** both rebuilt the 70 amines, 7,398 comparisons, 41 dense amines and 6,517 comparisons. They
+  also rebuilt every point estimate of the entry below, and B4–B6 exactly 0.5. The intervals differ from mine only
+  in the third decimal (resampling order); for example primary [0.398, 0.611] and [0.400, 0.614] against my
+  [0.3969, 0.6158].
+- **P:** `all` 11,396, HATU 627; `max_yield` 0 null and 0 outside [0, 100] (median 64.9 for `all`). There are 135
+  duplicate rows by flat pair in `all` and 4 in HATU. P, validation and the substrate table have `std_version` 2;
+  the inventory table has no `std_version` column.
+- **Overlap:** P shares 0 flat pairs with validation, and 21 of 94 validation acids and 6 of 112 validation amines.
+  P `all` shares 267 flat pairs with the inventory. The inventory has 15,761 duplicate rows by flat pair. Eleven
+  stereo keys have two standardised SMILES (`n_smiles` 2).
+- **Timing** (M4 Pro): one CatBoost fit on 4,096 ECFP bits takes 4–5 s at depth 6 and 22–30 s at depth 10 on
+  5,230 rows, and 9.5–12 s and 57–61 s on 22,792 rows. One arm of 510 fits takes 0.6–4.3 h on validation and
+  1.4–8.6 h on the inventory.
+- **P against U, out of fold** (5 folds by pair):
+
+| U | pair AUC | acid bits only | amine bits only |
+|---|---|---|---|
+| validation (2,615 : 2,615) | 0.9999 | 0.998 | 0.9997 |
+| inventory draw (11,396 : 11,396) | 0.988 | 0.958 | 0.958 |
+
+**Interpretation.** The main risk the plan named has happened, before any code was written. A fingerprint model can
+tell literature pairs from plate pairs almost perfectly, and from either substrate alone. The reason is visible in
+the overlap: four in five plate acids and nineteen in twenty plate amines never occur in the literature P. Under
+PAYN's spy rule this predicts that nearly all of U falls below the spy threshold, so the RN share fails gate G1
+(at most 0.70). PAYN never met this, because its P and U came from one HTE set with the same substrates. The folds
+were by pair, not by substrate, so the AUC may be slightly high; it cannot be far from this at 0.9999.
+
+**Next.** I do not start the port as planned. Luka decides between measuring the RN share directly, changing the
+design so that P and U share a chemical space, or keeping only B6 (see the reply of 2026-11-07).
+
+## 2026-11-07 — No model ranks acids within an amine (ADR 008 item 6, first computed)
+
+**Context.** ADR 008 item 6 pre-registered the primary test on 2026-10-22: pooled within-amine ROC-AUC, with a
+pigeonhole bootstrap on flat keys, success if the interval excludes 0.5. The validation read of 2026-11-02 printed
+only the pooled AUC over all pairs, so this test had never been computed. I compute it now, knowing the numbers of
+that read (spy `morgan_near` 0.5503, B6 0.8221). The statistic, the success rule, the resamples (2,000) and the seed
+(20261102) were all fixed before; nothing was chosen here.
+
+**Done.** I wrote `scripts/counts/count_within_amine_aucs.py` with tests first
+(`tests/test_count_within_amine_aucs.py`, 11 tests). Then I ran it on the frozen score tables, with the code at
+`ca2f6da` plus that script:
+
+    D=~/University/Phd/Dataset/Datasets
+    uv run python scripts/counts/count_within_amine_aucs.py $D $D/derived_samples/private/benchmarks/chemlex/HATU_DIPEA_DMF/validation.parquet
+
+**Result.** 2,615 pairs, 94 acid and 112 amine flat keys. The test is carried by 70 amines and 7,398 comparisons.
+The dense subset has 41 amines with at least three of each class, and 6,517 comparisons. Both counts match ADR 008.
+B4, B5 and B6 give exactly 0.5000 [0.5000, 0.5000], as they must.
+
+| scorer | all amines | dense amines |
+|---|---|---|
+| naive `morgan` | 0.4483 [0.3614, 0.5314] | 0.4415 [0.3476, 0.5310] |
+| naive `morgan_centre` | 0.5093 [0.4247, 0.5949] | 0.5070 [0.4187, 0.5979] |
+| naive `morgan_near` | 0.4867 [0.4031, 0.5720] | 0.4906 [0.3998, 0.5854] |
+| spy `morgan` | 0.5497 [0.4671, 0.6313] | 0.5456 [0.4548, 0.6347] |
+| spy `morgan_centre` | 0.5020 [0.4245, 0.5829] | 0.5022 [0.4186, 0.5906] |
+| **spy `morgan_near` (primary)** | **0.5065 [0.3969, 0.6158]** | 0.5097 [0.3914, 0.6306] |
+| B0 random | 0.4877 [0.4131, 0.5664] | 0.4832 [0.4047, 0.5658] |
+| B1 popularity | 0.5229 [0.4863, 0.5658] | 0.5279 [0.4896, 0.5733] |
+| B2 `morgan`, HATU / all | 0.5483 [0.4609, 0.6364] / 0.5607 [0.4748, 0.6484] | 0.5519 / 0.5718 |
+| B3 `morgan`, HATU / all | 0.5741 [0.4835, 0.6730] / 0.5234 [0.4281, 0.6245] | 0.5850 / 0.5305 |
+| B7 size | 0.5816 [0.4694, 0.6969] | 0.5852 [0.4651, 0.7080] |
+| B8 `morgan_centre`, HATU / all | 0.5147 [0.4463, 0.5844] / 0.4879 [0.4476, 0.5243] | 0.5154 / 0.4883 |
+
+**Interpretation.** The primary test fails. No PU configuration and no baseline has an interval that excludes 0.5.
+The primary arm sits at 0.5065, exactly where an amine-only rule sits. The dense subset tells the same story, so
+this is not one-positive amines adding noise. With literature U, the whole pooled signal of 2026-11-02 comes from
+ranking amines, which B6 already does better with no learning. This is a negative result and it is recorded as one.
+It is also the baseline the PAYN port, with the plate as U, has to beat on this same statistic.
+
+**Next.** Phase 2 of the PAYN port, all label-free: does CatBoost install on Python 3.13, how long does one fit
+take, the `max_yield` counts, and the first pair-level P against U AUC.
+
 ## 2026-11-07 — The frozen inputs refit to the same ten tables at a clean commit
 
 **Context.** Phase P0 closes when a refit from the frozen inputs gives the frozen tables back, run from a clean
