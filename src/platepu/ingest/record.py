@@ -1,5 +1,6 @@
 """The common record every source adapter produces (see docs/design/rebuild.md, Stage 1)."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Literal
@@ -8,6 +9,9 @@ import pyarrow as pa
 
 _SMILES = pa.list_(pa.string())
 _SMILES_FIELDS = ("reactants", "agents", "solvents", "products")
+
+# A plain decimal: digits with at most one decimal point; no sign, range, "~" or ">".
+_PLAIN_DECIMAL = re.compile(r"\d+(\.\d+)?")
 
 RECORD_SCHEMA = pa.schema(
     [
@@ -51,8 +55,8 @@ class ReactionRecord:
         source: Short key of the source file, e.g. ``"orderly"``.
         source_id: ID of the row in that source (for ORDerly: the row ``index``).
         licence: ``"open"``, ``"licensed"`` (Pistachio) or ``"noncommercial"`` (Chemlex,
-            CC BY-NC-ND, ADR 009). Anything but ``"open"`` may only be written under a
-            ``private/`` folder. Not ``"internal"``: the group inventory is not a reaction.
+            CC BY-NC-ND, ADR 009). A provenance label only: since ADR 040 it restricts
+            nothing. Not ``"internal"``: the group inventory is not a reaction.
         reactants: Reactant SMILES as given by the source.
         agents: Catalyst and reagent SMILES as given; empty if the source pools them
             with the reactants.
@@ -65,7 +69,9 @@ class ReactionRecord:
         yield_pct: Yield in percent as given; may be above 100 (filtered later, with a
             reason, not here).
         yield_kind: What ``yield_pct`` measures: ``"isolated"`` (literature; assumed, as
-            patents sometimes report HPLC or crude yields), ``"lcms_uv_ratio"`` (HTE
+            patents sometimes report HPLC or crude yields), ``"isolated_calculated"`` (a
+            literature yield the source computed from masses; same scale as ``"isolated"``,
+            kept apart so its share stays visible), ``"lcms_uv_ratio"`` (HTE
             conversion from LC-MS UV peak areas), or ``None`` when there is no number. A label
             only: the two kinds are never put on one scale.
         year: Year of the record's date; for patents this is the grant year, not the
@@ -86,7 +92,7 @@ class ReactionRecord:
     temperature_c: float | None
     reaction_time_h: float | None
     yield_pct: float | None
-    yield_kind: Literal["isolated", "lcms_uv_ratio"] | None
+    yield_kind: Literal["isolated", "isolated_calculated", "lcms_uv_ratio"] | None
     year: int | None
     source_document: str | None
 
@@ -114,6 +120,11 @@ class RejectedRow:
     reason: str
 
 
+# What an adapter yields: the records and rejected rows of one part of a source
+# (the whole file, or one Pistachio tar member).
+Part = tuple[list[ReactionRecord], list[RejectedRow]]
+
+
 def records_to_table(records: Sequence[ReactionRecord]) -> pa.Table:
     """Turn records into the stage-1 table: ``record_id`` first, SMILES tuples as string lists."""
     rows = [{"record_id": record.record_id, **asdict(record)} for record in records]
@@ -138,3 +149,54 @@ def rejected_to_table(rejected: Sequence[RejectedRow]) -> pa.Table:
         for row in rejected
     ]
     return pa.Table.from_pylist(rows, schema=REJECTED_SCHEMA)
+
+
+def yield_from_text(text: str | None) -> float | None:
+    """Read a yield written as text, such as ``"85%"``; anything but a plain number gives None.
+
+    Whitespace and one trailing ``%`` are stripped. Approximate, ranged or signed yields
+    (``"~85%"``, ``"80 to 90%"``, ``"-12%"``) and ``"Infinity%"`` are not guessed, so they
+    give None. Values above 100 are returned as given; a later stage filters them.
+
+    Args:
+        text: The source's yield cell, or None when it is empty.
+
+    Returns:
+        The yield in percent, or None.
+    """
+    if text is None:
+        return None
+    number = text.strip().removesuffix("%")
+    if _PLAIN_DECIMAL.fullmatch(number) is None:
+        return None
+    return float(number)
+
+
+def split_reaction_smiles(
+    reaction_smiles: str,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] | str:
+    """Split ``reactants>agents>products`` into three tuples of SMILES, as given.
+
+    Everything from the first space on is cut first: a SMILES never contains a space, and
+    USPTO and Pistachio append a CXSMILES extension (``" |f:1.2|"``) there. Each field is
+    split on ``.``; empty parts are dropped.
+
+    Args:
+        reaction_smiles: The source's reaction string.
+
+    Returns:
+        ``(reactants, agents, products)``, or the reason the string is rejected:
+        ``"malformed reaction smiles"`` (not three fields), ``"no reactants"`` or
+        ``"no products"``.
+    """
+    fields = reaction_smiles.split(" ")[0].split(">")
+    if len(fields) != 3:
+        return "malformed reaction smiles"
+    reactants, agents, products = (
+        tuple(smiles for smiles in field.split(".") if smiles) for field in fields
+    )
+    if not reactants:
+        return "no reactants"
+    if not products:
+        return "no products"
+    return reactants, agents, products

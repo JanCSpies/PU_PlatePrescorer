@@ -14,6 +14,7 @@ from platepu.ingest.record import (
     records_to_table,
     rejected_to_table,
     table_to_records,
+    yield_from_text,
 )
 
 DATA = Path(__file__).parent / "data"
@@ -63,3 +64,28 @@ def test_rejected_rows_keep_source_id_and_reason() -> None:
             "reason": "no products",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("85%", 85.0),
+        ("85.5%", 85.5),
+        (" 85% ", 85.0),
+        ("85", 85.0),
+        ("120%", 120.0),  # above 100 is kept as given; later stages filter it
+        ("0%", 0.0),
+    ],
+)
+def test_plain_text_yield_is_read_as_given(text: str, expected: float) -> None:
+    """Whitespace and one trailing % are stripped; the number is not changed."""
+    assert yield_from_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [None, "", "~85%", ">95%", "80 to 90%", "Infinity%", "NaN%", "-12.5%", "85%%"],
+)
+def test_unparsable_text_yield_is_none(text: str | None) -> None:
+    """Approximate, ranged, signed, non-finite or doubled-% yields are None, never guessed."""
+    assert yield_from_text(text) is None

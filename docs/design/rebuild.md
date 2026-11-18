@@ -20,9 +20,9 @@ The model side (unlabeled space `U`, features, models, plate design) starts from
   by reason, git commit, sha256 of each config, input size and time, rxnutils/RDKit/rxnmapper versions).
 - **rxnutils is the reaction layer** (ADR 001), **RXNMapper maps everything** (ADR 002); our code only
   fills the gaps.
-- **Licensed and internal data** (Pistachio, the group inventory, and everything derived from
-  them; `licence` `licensed` or `internal`, ADR 004) are written only under `private/`;
-  `io.write_table` refuses anything else.
+- **No private tier (ADR 040, 2026-11-17).** Every source is free to use and publish; `licence`
+  is a provenance label and `io.write_table` refuses nothing. The existing `private/` folders stay
+  as plain paths (`io.source_dir`), because frozen outputs read them. Data files are never committed.
 - **Benchmarks are never filtered** for mapping quality; their mapping checks are recorded only.
 
 ## Stages
@@ -72,7 +72,7 @@ source; mapping misses are written as shards for the cluster. Paths come from ar
 | `temperature_c` | float \| None | |
 | `reaction_time_h` | float \| None | reaction time in hours |
 | `yield_pct` | float \| None | as given, may be above 100 |
-| `yield_kind` | str \| None | what `yield_pct` measures: `"isolated"` (literature; assumed, patents sometimes report HPLC or crude yields), `"lcms_uv_ratio"` (HTE conversion from LC-MS UV peak areas), or `None` when there is no number. A label only: the two kinds are never put on one scale |
+| `yield_kind` | str \| None | what `yield_pct` measures: `"isolated"` (literature; assumed, patents sometimes report HPLC or crude yields), `"isolated_calculated"` (a literature yield the source computed from masses, USPTO `CalculatedYield`, Pistachio `derived`; same scale as `"isolated"`, kept apart so the share stays visible; 2026-11-17), `"lcms_uv_ratio"` (HTE conversion from LC-MS UV peak areas), or `None` when there is no number. A label only: literature and HTE kinds are never put on one scale |
 | `year` | int \| None | year of the record's date (for patents: grant year, not experiment year) |
 | `source_document` | str \| None | the source's own grouping of records, kept to split by time or document: ORDerly's `extracted_from_file` (an ORD dataset file; one grant year each, a time block of the patent corpus, not a patent; counted 2026-10-20: 489 values, median 707 reactions). `None` for Chemlex. ADR 006, item 4 |
 
@@ -124,6 +124,103 @@ acid–amine couplings in DMF, failures included; read in place from
 
 Checked 2026-10-09: 625 k ORDerly records build and write in 9.8 s, so adapters read whole files
 (Pistachio, 7.2 M, about 2 min).
+
+**Literature sources with yields (agreed with Luka 2026-11-17; order revised 2026-11-18 after ADR 040).**
+For positives only the sources that carry a yield matter (counted 2026-11-16/17, `LAB_JOURNAL.md`).
+They are added from the smallest and simplest file to the largest, one at a time; the `licence`
+column is a provenance label only (ADR 040) and decides nothing:
+
+| # | source key | file (under `data_root`) | licence | adapter |
+|---|---|---|---|---|
+| 1 | `uspto_grants`, `uspto_applications` | `DynaMAIK/uspto_76_16.csv` (grants), `DynaMAIK/uspto_01_16.csv` (applications) | open (Lowe, CC0) | `ingest/uspto.py`, `read_uspto(path, source)` |
+| 2 | `choriso` | `DynaMAIK/choriso_extracted.csv` | open | `ingest/choriso.py`, `read_choriso(path)` |
+| 3 | ~~`orderly`~~ | not read (2026-11-18): every ORDerly forward and condition reaction with a yield in [20, 100] is already in USPTO | open | — |
+| 4 | `journals` | manifest of the SI-gma `resolved.json` files (`scripts/journals_manifest.py`) | licensed | `ingest/journals.py`, `iter_journals(manifest)` |
+| 5 | `pistachio` | `pistachio/releases/latest/data/pistachio.tar` (raw JSON) | licensed | `ingest/pistachio.py`, `iter_pistachio(path)` |
+
+Not read (no yield): Pistachio `.smi`, PUCDCO, CJHIF merged, `ord.csv`, USPTO 2023, PhotoChem. Each
+open source gets a licence note in `docs/literature/notes/` before its rows count as `open`.
+
+Shared rule for text yields, one function `yield_from_text(text) -> float | None` in
+`ingest/record.py`: strip whitespace and one trailing `%`, read a plain decimal; anything else is
+`None`; the adapter logs how many non-empty yields gave `None` (`yield_unparsed`). A row is never rejected for its yield.
+
+- **uspto** (counted and agreed with Luka 2026-11-18, `scratch/adapters_20261118/uspto/`): the two
+  files are disjoint (grants `US0…` 1976–2016, 1,808,937 rows; applications `US2…A1` 2001–2016,
+  1,939,253 rows; no shared patent number), so both are read, as two sources `uspto_grants` and
+  `uspto_applications` with one function `read_uspto(path, source)` (the same reaction published as
+  application and grant is merged later by reaction key). `source_id` = 0-based row index;
+  reactants / agents / products = the three `>` fields of `ReactionSmiles` after the ` |…|`
+  extension is cut (55 % of rows have one; afterwards every row has 3 fields), split on `.`; the
+  `reactants` column is not read (it pools reactants and agents). `source_rxn` = `ReactionSmiles`.
+  `yield_pct` = `yield_from_text(TextMinedYield)` (`isolated`), else
+  `yield_from_text(CalculatedYield)` (`isolated_calculated`); the two differ by > 5 points in 13.5 %
+  of rows with both, and the author's text wins. The rule leaves 0.3 % of text yields unparsed
+  (`~85%`, `>95%`, `80 to 90%`) and `Infinity%` calculated ones; yields of 0 or above 100 (4 %,
+  mostly calculated) and exact duplicate rows (5,689; 15,287) are kept as given and removed by later
+  stages. `year` = `Year`, `source_document` = `PatentNumber`. Rejects (none in the full files):
+  `malformed reaction smiles`, `no reactants`, `no products`, worded as ORDerly's.
+- **choriso** (counted and agreed with Luka 2026-11-18, `scratch/adapters_20261118/choriso/`):
+  2,224,239 rows, no ID, patent or year column, no duplicate rows. `source_id` = 0-based row index;
+  reactants / products = the outer fields of `canonic_rxn` split on `.` (always 3 fields, the middle
+  one always empty, so `agents` = ()); `reagent`, `catalyst`, `solvent` are names, not SMILES, so they
+  are not read (name resolution is chemistry), nor are `reactants`, `products`, `rxnmapper_aam`.
+  `yield_pct` = `yield_from_text(yield)` (`isolated`; always a percent, never above 100, all parse).
+  **`0.0` (44 % of rows, against 2–4 % zeros in USPTO) is kept as given but means "not reported",
+  never "failed"**: no later stage may use a CHORISO 0.0 as a negative. Overlap with USPTO on a 50k
+  random subsample: 0.5 % same reaction key (a lower bound, CHORISO pools reagents on the left),
+  6.8 % same product set; merged later by reaction key. Rejects as in uspto (none in the file).
+- **orderly** is not read for positives (counted 2026-11-18, `scratch/adapters_20261118/orderly_forward/`,
+  full files, map-stripped canonical reaction key): 0 of the 413,181 forward and 317,327 condition
+  reactions with a yield in [20, 100] are missing from USPTO; ORDerly would only add a yield to
+  3,339 USPTO reactions (0.8 %). The ORDerly adapter stays for the earlier stages and tests.
+- **journals** (counted and agreed with Luka 2026-11-18, `scratch/adapters_20261118/journals/`):
+  43,833 `*.resolved.json` files in `acs/oprd_since_2000`, `acs/org_lett_since_2000`,
+  `acs/jacs_since_2000` and the four `springer/nature_*` folders (15.4 GB); 893,539 records,
+  698,185 with a yield in [20, 100] (Org. Lett. 630,908); without the 5 superseded copies the full
+  run gave 893,308 records and 697,986 in range (2026-11-18, exact). Two steps:
+  1. `scripts/journals_manifest.py OUT FOLDER...` writes one row per file, skipping any path with
+     a `superseded` folder (5 older copies): `document_id`, `path` (absolute), `licence`
+     (`"licensed"` for all, a label; ADR 040 restricts nothing, and the per-DOI licence names stay
+     in the source's own `licenses.csv`), `held` (`False` for all: no file is held under ADR 040),
+     `artifact_sha256`, `has_reactions`. `document_id` = `<doi>|<si_stem>` (one DOI can have
+     several SI files): the DOI is the first component of the file path or of its `source_pdf`
+     parent that starts with `10.` and contains `_`, with the first `_` turned into `/` (found for
+     every file); `si_stem` is the file name before `.pathway`. `has_reactions` is false for the
+     12 Org. Lett. files whose extraction failed (no `reactions` list).
+  2. `iter_journals(manifest)` yields one part per manifest row: a row without reactions gives one
+     rejected row `no reactions list` (keyed by `document_id`) and is not opened; every other row
+     is read with the existing `ResolvedSourceAdapter.read` (source `journals`), whose rejected
+     steps become `RejectedRow`s with their reason (seven reasons, `missing_substrates` the
+     largest; Org. Lett. 1.14 M rejected steps against 0.80 M records). Yields in the JSON are
+     always numbers with a unit; `numeric_percent` keeps only `%`. `ResolvedSourceAdapter` now sets
+     `yield_kind="isolated"` whenever `yield_pct` is a number (it was always `None`, which broke
+     the record rule). Yields of 0 or above 100 are kept as given.
+- **pistachio** (counted and agreed with Luka 2026-11-18, `scratch/adapters_20261118/pistachio/`):
+  22,283,788 records in 13,339 non-empty JSON-lines members; one record per line. Pistachio has no
+  reaction ID (`data.id` is a step number), so `source_id` = `<member>:<line>` (0-based line).
+  `data.smiles` is cut at the first space (CXSMILES extension in 30 %), then split on `>` (always 3
+  fields, never empty reactants or products). `agents` = the middle field plus every `Catalyst`
+  component SMILES that is not already one of its fragments: Pd is a catalyst component only in
+  22,672 of 59,685 Pd-catalyst records (38 %). `solvents` = () (93 % of solvent components are
+  already in the middle field, as in USPTO). `yield_pct` = first non-derived `Yield` quantity of a
+  `Product` component (`isolated`), else the first derived one (`isolated_calculated`); never both
+  on one record; values below 1, above 100 or negative are kept as given; with yields on several
+  products (0.15 %) the first is taken, as in the scratch count. `year` = `int(data.date[:4])`,
+  `None` when the date is empty (3,788); `source_document` = `title` up to the first `_` (the
+  patent number). `temperature_c`, `reaction_time_h` = None: values exist, but for most records
+  no single action is the reaction step. Rejects: `malformed json`, `malformed reaction smiles`
+  (none today). 8,380,806 records have a yield in [20, 100].
+  **Read in parts.** 22 M records do not fit in memory as Python objects (the table is about
+  2.7 GB as zstd Parquet), so `iter_pistachio(path)` yields `(records, rejected)` once per tar
+  member, and `scripts/ingest.py` appends each part to one `1_records.parquet` with a
+  `pyarrow.parquet.ParquetWriter` (`RECORD_SCHEMA`). The list adapters are the one-part case of
+  the same loop, so the script has one write path.
+
+**Scale (agreed 2026-11-17).** About 27 M records. Every record is mapped (ADR 002 unchanged, no
+prefilter): RXNMapper on the cluster's GPU partition, one array task per shard, then stage 4 on the
+GPU nodes' free cores. A throughput measurement on 10,000 records on one A40 comes first; if the
+whole run projects to more than about one day, a role-group prefilter is proposed as its own ADR.
 
 ## Stage 2 — canonical reaction SMILES
 
@@ -247,12 +344,26 @@ LAB_JOURNAL 2026-10-02; the exploration scripts were then deleted (last at commi
 condition key means no reagent was reported (ORDerly sample: 62 of 141 couplings; 51 have no agents
 or solvents at all, 11 only HCl); null means a reagent could not be read.
 
+**BH through stage 6 (agreed 2026-11-17).** `scripts/standardise.py` picks the standardiser from the
+class YAML's `std_version` (`bh-mol-v1` → `standardise/bh.py`), so BH positives from the new adapters
+reach 7a through the same pipeline; the narrow `bh_run.py` flow is then retired. Needs its own count
+and tests before code.
+
 ## Stage 7a — positives
 
-`positives/build.py`, one function called twice: with open sources only (published) and with all
-sources (written to `private/`). Per class and condition family:
+`positives/build.py` is called once, with all rows (ADR 040; the open-only training set of ADR 038 is
+no longer required). An open-only call stays possible as an ablation: it selects rows by their own
+`licence` (a pair is open when at least one open record passes every filter with a usable yield ≥
+`min_yield_pct`), not by `PRIVATE_SOURCES`. `build.py` does not change. **Parity with the scratch counts (agreed 2026-11-17):** every pair the
+scratch view has and `src` does not must carry an `src` reject reason; there is no percentage
+tolerance, because mapping-based and mapping-free classification really differ. Per class and
+condition family:
 1. keep reactions with `n_dynamic_bonds` in `allowed_dynamic_bonds`, exactly one product, and both
    substrates passing the single-reactive-group filter (on the standardised molecule);
+1b. element rule (ADR 037): `positives.required_elements` must all occur in some agent of the
+   condition key (an unreadable key cannot show them), `positives.excluded_elements` must not.
+   BH: `[Pd]` and `[Cu, Ni]`; amide: none. Rejects `no_required_element`, `excluded_element`.
+   `reported.parquet` is not filtered by it: a pair without Pd is still a known reaction;
 2. yield cut-off: config `min_yield_pct: null | 10 | 20` (decided 2026-10-09: yield only stored so far;
    P sizes reported at each value before choosing);
 3. deduplicate after standardisation: reaction level (class, family, substrate `key_stereo`s, product)
@@ -307,10 +418,24 @@ entry; commit only when Luka asks.
 | 6 | `standardise/molecule.py`, `standardise/table.py`, `scripts/standardise.py` | done 2026-10-09 (1,376 reproduced; exploration scripts deleted) |
 | 7 | `benchmarks/labels.py`, `benchmarks/measurements.py`, `configs/benchmarks/chemlex.yml`, `scripts/benchmark.py` | done 2026-10-09 (8,735 / 28.1 %; old check 8,454 rows / 28.3 % reproduced; old script deleted) |
 | 8 | `positives/`, `io.write_table`, leakage counts | done for open sources 2026-10-09 (full ORDerly: 28,158 pairs, 1,177 HATU_DIPEA_DMF); the private run waits for Pistachio |
-| 9 | USPTO adapter, `run_pipeline.py`, `configs/paths/`, sharded mapping | ORDerly + USPTO samples deduplicated across sources |
+| 9 | adapters uspto, choriso, journals (`read_journals`), pistachio; `yield_from_text`; `run_pipeline.py`; `configs/paths/cluster.yml`; sharded GPU mapping; BH via stage 6 | each adapter verified on a sample and its count; the positives per class compared with a re-runnable scratch count by InChIKey pair, every scratch-only pair with an `src` reject reason; grid of 20 scratch-only and 20 src-only pairs per class checked by hand |
 | 10 | HiTEA adapter + `classes/buchwald_hartwig.yml` | end to end; allowed dynamic bonds set from HiTEA counts; licence of each HTE source in `docs/literature/notes/` (ADR 005; HiTEA rows were in the prototype's training corpus, the rebuild reads no prototype table) |
 
 ## Open questions
+
+### PAYN development experiment (2026-11-10)
+
+ADR 034 adds two separately frozen development candidates: all-P regression and the same PAYN
+RN sets with regression weight 0.1. It reuses ADR033's private input snapshots, freezes new
+scores, then evaluates against the saved endpoint snapshot with amine-matched random and
+pooled within-amine AUC. Experimental code: `scratch/payn_improvements_20261110/`.
+
+ADR 033 specifies the authorized transductive PAYN experiment. Inputs are literature P with
+yields, validation identities/structures only, and standardized substrate SMILES. A separate
+evaluation process reads existing validation labels only after the source, config, models and
+scores have been frozen. Implementation is experimental under `scratch/payn_transductive_20261110/`;
+outputs use a new external private run directory. Synthetic correctness and boundary tests precede
+fitting; no test/HiTEA reads, no historical-output replacement. See ADR 033 for exact choices.
 
 - Which salts and organometallics keep their counter-ion as substrates? (list for config)
 - First plate class: amide/SNAr (open data suffices) or a cross-coupling (Pistachio needed early)?
@@ -320,3 +445,43 @@ entry; commit only when Luka asks.
 - Stage 4 runs ~150–280 reactions/s on one core (CGR via SDF): ~1–1.5 days for 20 M reactions, so it
   needs sharding on the cluster too.
 - Allowed dynamic bonds for Buchwald–Hartwig: from HiTEA counts in step 10.
+
+## Narrow BH baseline (14 November 2026)
+
+Authorized implementation, synthetic validation only; no corpus, mapper, benchmark or server run.
+Amide stages, schemas and v2 identities remain unchanged. BH v1 covers intermolecular aryl/heteroaryl
+Cl/Br/I substitution by carbon-bound primary/secondary amines. Other nitrogen/leaving-group classes
+stay outside v1. Multiple sites are allowed when the mapped product identifies one transformation.
+
+Inputs: one explicitly cleared resolved-JSON artifact, explicit document/licence/lineage metadata,
+and an explicitly supplied compatible mapping-cache table. The adapter preserves parsed entry
+and step JSON, artifact SHA-256 and positional locators alongside `ReactionRecord`. Original bytes
+remain at the hashed source path; parsed JSON is not a byte-identical copy. Duplicate object keys
+are rejected. Clearance metadata must name the exact artifact SHA-256, checked before JSON parsing.
+Missing structures,
+unknown roles, ambiguous products, templates and failures retain reasons; no name resolution,
+product fallback, source mapping adoption or chemistry repair. Holds are checked before file reads.
+
+Flow: adapter → existing canonical reaction SMILES → validated cached mappings → existing rxnutils
+cleaning → BH graph/evidence gate → separate `bh-mol-v1` standardisation. Cache entries must match
+exact inputs; conflicting entries, altered mapping payloads and broken joins stop the run. Missing
+or failed mappings are recorded, never submitted automatically. Existing cleaning configuration is
+unchanged. Full mapped reactants/product must reproduce one C–halogen loss and C–N formation;
+whole-product comparison catches additional transformations. Experimental catalyst evidence remains
+same-occurrence, source-typed and independent of graph classification. Missing Pd is unknown, not U.
+
+BH molecule policy: reject disconnected substrates rather than choosing the largest fragment;
+otherwise reuse existing canonicalisation/key primitives without amide synonyms/counter-ion drops.
+Keep charges, stereo and isotopes. Conditions remain raw, not converted into the amide condition key.
+Full keys identify exact pairs; flat keys are conservative leakage groups, not exact identities.
+Numeric percent yield ≥20, no explicit failure/template, same-step Pd catalyst and no Cu/Ni support
+define candidate eligibility, not training approval. Missing/conflicting evidence stays reviewable.
+
+Outputs: occurrence dispositions with raw evidence, keys and reasons, retained per occurrence; no
+training positives or P/U split. All new output is private through the guarded writer. A manifest is
+published last, only in a new output directory, with input/code/config/environment hashes and stage
+timings. Synthetic tests cover adapter errors, graph/evidence separation, site ambiguity, salts,
+cache misses/conflicts and a real rxnutils end-to-end flow. Existing amide tests pin regression.
+The initial CLI is bounded to 10,000 steps and 64 MiB source bytes (128 MiB / 50,000 rows for its
+explicit cache subset); parsing over 300 s stops before chemistry. Real-data
+pilot and cache compatibility approval remain separate work; no performance claim before measurement.
