@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yaml
+from rdkit import Chem, rdBase
 
 from platepu.classify.engine import ClassRule
 from platepu.classify.groups import group_counts
@@ -49,11 +50,16 @@ class PositivesConfig:
         families: Family name → standardised reagents a condition key must all contain.
         min_yield_pct: Yield cut-off, or None for no cut-off (reactions without a yield are kept).
         single_reactive_group: Apply the single-reactive-group filter to both substrates.
+        required_elements: Elements the condition must contain somewhere, in any agent (ADR 037:
+            sources rarely type Pd as catalyst, so its presence is the evidence).
+        excluded_elements: Elements the condition must not contain (ADR 037: Cu, Ni).
     """
 
     families: Mapping[str, frozenset[str]]
     min_yield_pct: float | None
     single_reactive_group: bool
+    required_elements: frozenset[str] = frozenset()
+    excluded_elements: frozenset[str] = frozenset()
 
 
 def load_positives_config(class_path: Path, std: StdConfig) -> PositivesConfig:
@@ -69,6 +75,8 @@ def load_positives_config(class_path: Path, std: StdConfig) -> PositivesConfig:
         families=families,
         min_yield_pct=float(minimum) if minimum is not None else None,
         single_reactive_group=bool(settings["single_reactive_group"]),
+        required_elements=frozenset(settings.get("required_elements", [])),
+        excluded_elements=frozenset(settings.get("excluded_elements", [])),
     )
 
 
@@ -215,12 +223,21 @@ def _reject_reasons(
     yields = reactions["yield_pct"]
     minimum = config.min_yield_pct
     never = pd.Series(False, index=reactions.index)
+    elements = reactions["condition_key"].map(_condition_elements)
+    required = elements.map(
+        lambda found: found is None or not config.required_elements <= found
+    )
+    excluded = elements.map(
+        lambda found: found is not None and bool(config.excluded_elements & found)
+    )
     # A reaction with no yield used to survive every cut-off, because the filter was
     # ``notna() & (yield < minimum)``. "Pairs with a yield of at least 20 %" then also held every
     # reaction whose yield nobody recorded -- and those counts are what will choose the cut-off.
     return np.select(
         [
             *_structural_masks(reactions, rule, config),
+            required.astype(bool) if config.required_elements else never,
+            excluded.astype(bool),
             # Before the cut-off, not after it: 56,524,596 % is not "at least 20 %", it is a mass
             # that landed in the percent field. Appending this branch below ``below_min_yield``
             # would let every such reaction through as a positive. 709 reactions of this class
@@ -233,12 +250,28 @@ def _reject_reasons(
         ],
         [
             *STRUCTURAL_REASONS,
+            "no_required_element",
+            "excluded_element",
             "yield_out_of_range",
             "below_min_yield",
             "no_yield",
         ],
         default="",
     )
+
+
+def _condition_elements(condition_key: object) -> frozenset[str] | None:
+    """Element symbols of every agent in a condition key; None when it or an agent is unreadable."""
+    if condition_key is None:
+        return None
+    symbols: set[str] = set()
+    with rdBase.BlockLogs():  # bare "[H+]" agents warn on every parse
+        for agent_smiles in condition_key:  # type: ignore[attr-defined]
+            agent_mol = Chem.MolFromSmiles(agent_smiles)
+            if agent_mol is None:
+                return None
+            symbols.update(atom.GetSymbol() for atom in agent_mol.GetAtoms())
+    return frozenset(symbols)
 
 
 def _single_group(

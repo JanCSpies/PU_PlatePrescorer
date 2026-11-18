@@ -1,0 +1,17 @@
+name: buchwald_hartwig
+roles:
+  electrophile:
+    smarts: "[c:1]-[Cl,Br,I]"
+  amine:
+    smarts: "[N;X3;+0;H1,H2;!a;$(N-[#6]);!$(N-C=[O,S,N]);!$(N-C#N);!$(N~[!#6]);!$(N=*):1]"
+formed_bond: [electrophile, amine]
+allowed_dynamic_bonds: [2]
+std_version: bh-mol-v1
+condition_families: {}
+positives:
+  # ADR 037 (2026-11-16): Pd recorded anywhere in the condition, no Cu/Ni, max usable yield >= 20 %.
+  # Sources rarely type Pd as catalyst; without any Pd, 80 % of electrophiles are SNAr-activated.
+  min_yield_pct: 20
+  single_reactive_group: false   # the graph check fixes the site; a second aryl Cl is common
+  required_elements: [Pd]
+  excluded_elements: [Cu, Ni]

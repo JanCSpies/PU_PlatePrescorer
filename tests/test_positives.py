@@ -434,3 +434,62 @@ def test_structurally_rejected_pair_is_absent_from_reported() -> None:
     whatever its yield."""
     labels = _labels(CUTOFF_20, _reports((A, B), 80.0), _reports((SUCCINIC, B), 80.0))
     assert labels == {_smiles(A): "positive"}
+
+
+# ADR 037: a class can require a metal anywhere in the condition and exclude competing metals.
+BH_CLASS = ROOT / "configs" / "classes" / "buchwald_hartwig.yml"
+PD_RULE = dataclasses.replace(
+    CONFIG,
+    required_elements=frozenset({"Pd"}),
+    excluded_elements=frozenset({"Cu", "Ni"}),
+)
+
+
+def _reason_with(condition: list[str] | None, yield_pct: float = 80.0) -> object:
+    """Reject reason of A + B reported once under ``condition`` with the Pd rule."""
+    rows = pd.DataFrame([_row("orderly:pd", A, B, condition, 2, yield_pct=yield_pct)])  # type: ignore[arg-type]
+    rejected = build_positives(rows, RULE, PD_RULE, NO_OVERLAP)[1]
+    return rejected["reason"].iloc[0] if len(rejected) else ""
+
+
+def test_condition_without_pd_is_not_a_bh_positive() -> None:
+    assert _reason_with(["CCO"]) == "no_required_element"
+
+
+def test_pd_in_any_agent_counts() -> None:
+    assert _reason_with(["[Pd+2]", "CCO"]) == ""
+
+
+def test_pd_complex_counts() -> None:
+    assert (
+        _reason_with(
+            [
+                "[Cl][Pd]([Cl])([P](c1ccccc1)(c1ccccc1)c1ccccc1)[P](c1ccccc1)(c1ccccc1)c1ccccc1"
+            ]
+        )
+        == ""
+    )
+
+
+def test_pd_with_copper_is_excluded() -> None:
+    assert _reason_with(["[Pd]", "[Cu+]"]) == "excluded_element"
+
+
+def test_unreadable_condition_cannot_show_pd() -> None:
+    assert _reason_with(None) == "no_required_element"
+
+
+def test_missing_pd_is_reported_before_the_yield() -> None:
+    assert _reason_with(["CCO"], yield_pct=5.0) == "no_required_element"
+
+
+def test_amide_class_requires_no_element() -> None:
+    assert CONFIG.required_elements == frozenset()
+    assert CONFIG.excluded_elements == frozenset()
+
+
+def test_bh_class_requires_pd_and_excludes_cu_ni() -> None:
+    config = load_positives_config(BH_CLASS, STD)
+    assert config.required_elements == frozenset({"Pd"})
+    assert config.excluded_elements == frozenset({"Cu", "Ni"})
+    assert config.min_yield_pct == 20.0
