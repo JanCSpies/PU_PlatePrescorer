@@ -230,6 +230,30 @@ is not standardisation), each side sorted. `rsmi_hash` = sha1 of that string, th
 Unparsable molecule → rejected (`unparsable`). Output `record_id, rsmi, rsmi_hash`. To count first:
 USPTO `|f:|` groups (strip and count) and unparsable rows per source.
 
+**At full scale (measured and agreed with Luka 2026-11-18; `scratch/rsmi_20261118/` (Claude) and
+`scratch/rsmi_20261118_gpt/` (codex), independent, same numbers).** On the first 200k rows of each
+source `rsmi_table` runs at 2,500–3,500 rows/s in one process; unparsable: USPTO 0.06 %, CHORISO
+0.01 %, Pistachio 1.2 %, journals 1.7 % (perchlorate drawn with a hypervalent Cl, `F[PH](F)(F)(F)(F)F`,
+abbreviations such as `N(Ph)`: correctly unreadable, the rule stays). Reading a whole table would
+need about 150 GB for Pistachio, above the 64 GB a user may use on the Reaction login node (cgroup
+limit; codex found it, `free -g` alone shows 460 GB). Hence:
+1. `scripts/rsmi.py` reads `1_records.parquet` in batches of 200,000 rows and calls `rsmi_table`
+   unchanged on each, so each batch has a fresh molecule cache (hit share still 69–83 %; about
+   2 GB per process). `--workers N` (default 1) maps the batches over N processes in file order
+   (`multiprocessing.Pool.imap`); 8 workers measured 16.5k rows/s, 16 workers 29k rows/s, so all
+   29.1 M rows take about 17–30 min instead of about 3 h. Output order equals input order. The
+   script prints one line per batch: a worker killed for memory makes `Pool.imap` wait forever,
+   so a stall shows as lines that stop. Keep workers × about 2 GB well below the 64 GB limit
+   (16 workers measured 6.4 GB in total). One run per output folder: two runs writing the same
+   table would share its `.partial` file (codex review, 2026-11-18).
+2. `io.write_parts(tables, path, schema)` writes an iterable of tables to `<name>.partial` and renames
+   it when the last part is written; stages 1 and 2 both use it (it replaces `write_records` in
+   `scripts/ingest.py`), so a stopped run never leaves a table that looks complete.
+3. The report's `unique_reactions` is `pyarrow.compute.count_distinct` of the written `rsmi_hash`
+   column. Distinct reactions **across** sources are counted in a separate short step that reads
+   only the hash columns (full USPTO: 3,746,796 rows → 1,455,776 distinct, 732,369 shared by grants
+   and applications, measured by both agents).
+
 ## Mapping — global, cached
 
 - `rxnutils/data/mapping.py` (rxnmapper 0.4.3) is called directly with the RXNMapper environment's

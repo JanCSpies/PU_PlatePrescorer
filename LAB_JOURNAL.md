@@ -5,6 +5,80 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-18 — Stage 2 (rsmi) in batches with workers, run on all five stage-1 tables
+
+**Context.** Stage 2 turns each stage-1 record into a reaction SMILES and counts distinct reactions.
+The old `scripts/rsmi.py` read a whole table into memory. Numbers first: data-counter (Claude,
+`scratch/rsmi_20261118/`) and codex (gpt-6.2-sol, `scratch/rsmi_20261118_gpt/`) counted
+independently. This time codex worked.
+
+**Done.**
+- Agreed with me: batches of 200,000 rows with a fresh molecule cache (`rsmi_table` unchanged),
+  `--workers N` through `multiprocessing.Pool.imap` (I asked for workers now, not later),
+  `io.write_parts` (`.partial`, then rename) shared by stages 1 and 2, `unique_reactions` in the
+  report by pyarrow `count_distinct`. Cross-source distinct is a separate step.
+- Tests by chem-verifier: `write_parts` (order, empty, failure midway leaves no file and keeps the
+  older one); rsmi (workers equal to 1 worker, batch order, distinct across batches, no `.partial`
+  left, one progress line per batch, `_keep_rejected` order).
+- Reviews: Claude pr-reviewer READY. Should-fix: a worker killed for memory makes `Pool.imap` hang
+  silently, so I added one progress line per batch. Codex rated buffering of results in `imap` a
+  BLOCKER. I judged it not blocking: about 60 MB per finished batch, at most about 7 GB for all of
+  Pistachio, measured 6.4 GB total RSS with 16 workers. The feeding side is bounded (the pipe
+  blocks); both agree. Two runs into one folder share a `.partial` file: written in `rebuild.md`,
+  not coded.
+- Gates: ruff, mypy, 1,196 tests pass.
+- Full runs on Reaction, 16 workers, roots `scratch/adapters_20261118/uspto/run_full` and
+  `scratch/adapters_20261118/run_full`:
+  `.venv/bin/python scripts/rsmi.py <source> <root> --workers 16`, numbers from `2_rsmi.report.json`.
+
+**Result.**
+
+| source | in | out | unparsable | distinct | time |
+|---|---|---|---|---|---|
+| uspto_grants | 1,808,937 | 1,808,173 | 764 | 1,088,171 | 101 s |
+| uspto_applications | 1,939,253 | 1,938,623 | 630 | 1,099,974 | 102 s |
+| choriso | 2,224,239 | 2,223,370 | 869 | 2,223,266 | 106 s |
+| journals | 893,308 | 879,350 | 13,958 | 746,563 | 62 s |
+| pistachio | 22,283,788 | 22,111,356 | 172,432 (0.8 %) | 6,965,697 | 702 s |
+
+Total RSS with 16 workers, sampled with `ps` during the USPTO runs: 6.4–7.1 GB (the Pistachio run was not sampled).
+
+Counts on 200k slices (both counters agree, `scratch/rsmi_20261118/`, `scratch/rsmi_20261118_gpt/`):
+2,500–3,500 rows/s on one process. Unparsable: USPTO 0.06 %, CHORISO 0.01 %, Pistachio 1.2 %,
+journals 1.7 %. Full USPTO: 1,455,776 distinct reactions, 732,369 shared by grants and applications
+(identical in both counts).
+
+Cross-source distinct: `nice .venv/bin/python -I scratch/rsmi_20261118_cross/cross.py` on Reaction.
+
+| set | reactions |
+|---|---|
+| distinct, all sources | 10,677,454 |
+| only in grants | 200,152 |
+| only in applications | 198,434 |
+| only in CHORISO | 2,181,185 |
+| only in journals | 725,529 |
+| only in Pistachio | 6,283,557 |
+| USPTO union | 1,455,776 |
+| Pistachio ∩ USPTO | 669,984 |
+| CHORISO ∩ USPTO | 11,497 |
+| journals ∩ Pistachio | 1,559 |
+
+Disagreement between the counters: Claude judged a whole-table Pistachio run (about 150 GB) would
+fit (460 GB free). Codex found the 64 GB per-user cgroup limit on the Reaction login node. Codex was
+right. The old script would have been killed.
+
+**Interpretation.** 29.1 M stage-1 records collapse to 10.7 M distinct reactions to map. Pistachio
+repeats itself (31 % distinct, patent families) and covers 46 % of USPTO's distinct reactions.
+CHORISO and the journals are almost entirely new. At 271 reactions/s for RXNMapper on one A40
+(2026-11-17), 10.7 M reactions take about 11 GPU-hours, about 1.4 h on 8 A40s. The count includes
+records without a usable yield, because ADR 002 maps every record.
+
+**Next.** Mapping (stage 3) on the GPU partition, as in the design. Check whether
+`/mnt/datasets/CHORISO/*_public.tsv` is the same version as `DynaMAIK/choriso_extracted.csv`. Commit
+when I ask.
+
+---
+
 ## 2026-11-18 — Stage-1 adapters for every yield-bearing source (USPTO, CHORISO, journals, Pistachio)
 
 **Context.** I chose to build the stage-1 adapters for every source that carries a yield before any
