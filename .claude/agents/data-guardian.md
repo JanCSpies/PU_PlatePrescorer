@@ -31,11 +31,11 @@ Read CLAUDE.md §2, §4, §6, §8, §9 first. Then run the checklist. Quote comm
 - Chemlex (CC BY-NC-ND 4.0): no Chemlex row and no table derived from it is staged, fixtures
   included; Chemlex cases use the hand-written `tests/data/chemlex_like_6rows.parquet`. Any real
   Chemlex row in `tests/data/` is BLOCK.
-- `src/platepu/io/tables.py`: `PRIVATE_SOURCES` still contains `"pistachio"` and `"chemlex"` (ADR 009),
-  `OPEN_LICENCE` is still the one value `write_table` allows outside `private/` (an allow-list; ADR 009),
-  and `tests/test_ingest_script.py` and `tests/test_io.py` still test them. Tables built from the inventory (library, U,
-  their scores) carry `licence = "internal"`. Any change to these lines is BLOCK unless an ADR in the
-  same change explains it.
+- ADR 040 (2026-11-17): there is no private tier. `write_table` refuses no licence, and that is
+  correct, not a regression. Still check: rows keep a `licence` column where they had one
+  (provenance), `strictest_licence` still raises on unknown or empty input, and the folder layout
+  (`source_dir`, `private/` paths read by frozen outputs and `scripts/counts/`) is unchanged unless
+  an ADR in the same change explains it.
 - `.gitignore` still ignores `private/` (no leading slash), `scratch/`, `*.parquet`, `*.csv`.
 - No absolute personal paths (`/Users/`, `/mnt/datasets`) hard-coded in `src/` or `scripts/`; paths
   come from `configs/paths/*.yml` or arguments.

@@ -55,7 +55,7 @@ KEYS = {
 
 
 def copy_inputs(frozen_root: Path, dev_root: Path, validation: Path) -> Path:
-    """Copy the inputs through the licence guard; return the label-free validation."""
+    """Copy the frozen inputs into the dev root; return the label-free validation."""
     for name in INPUTS:
         write_table(pq.read_table(frozen_root / name), dev_root / name, root=dev_root)
     copy = dev_root / "private" / "validation" / "validation.parquet"

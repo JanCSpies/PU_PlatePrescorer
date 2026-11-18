@@ -229,17 +229,17 @@ def test_config_is_required(tmp_path: Path) -> None:
     assert refused.value.code == 2
 
 
-def test_a_licensed_positive_is_refused_outside_private(tmp_path: Path) -> None:
-    """ADR 009 guard, as io.write_table actually behaves: one 'licensed' positives row makes the
-    whole table 'licensed' (strictest of P and U), and the script writes under pu/, not under
-    private/, so write_table raises ValueError and neither table nor report is written. (The script
-    does not move the output under private/ on its own; if it ever does, this test must change with
-    that decision, not be loosened.)"""
+def test_a_licensed_positive_is_written_under_pu(tmp_path: Path) -> None:
+    """ADR 040: one 'licensed' positives row makes the whole table 'licensed' (strictest of P and
+    U), and write_table no longer refuses it. The script writes under pu/, so the table and its
+    report appear there with the licence column intact."""
     root = tmp_path / "derived"
     write_inputs(root, positives_licence="licensed")
-    with pytest.raises(ValueError, match=r"private/"):
-        run(root, write_config(tmp_path))
-    assert not list((root / "pu").rglob("*"))
+    run(root, write_config(tmp_path))
+    tables = list((root / "pu").rglob("*.parquet"))
+    assert tables
+    for table in tables:
+        assert set(pd.read_parquet(table)["licence"]) == {"licensed"}
 
 
 def test_two_runs_give_equal_tables_and_reports(tmp_path: Path) -> None:

@@ -332,9 +332,10 @@ def test_copies_only_the_tables_the_stages_read(world: Path, tmp_path: Path) -> 
     }
 
 
-def test_a_restricted_row_in_an_open_input_is_refused_on_the_way_in(
+def test_a_noncommercial_row_in_an_input_is_copied_with_its_licence(
     world: Path, tmp_path: Path
 ) -> None:
+    """ADR 040: no private tier, so a non-open row is copied like any other and keeps its label."""
     frozen = tmp_path / "frozen"
     _write_inputs(frozen)
     path = frozen / "positives/amide_coupling/positives.parquet"
@@ -342,11 +343,11 @@ def test_a_restricted_row_in_an_open_input_is_refused_on_the_way_in(
     rows.loc[0, "licence"] = "noncommercial"
     rows.to_parquet(path, index=False)
     dev = tmp_path / "dev"
-    with pytest.raises(ValueError, match="only rows licensed open"):
-        reproduce_scores.copy_inputs(
-            frozen, dev, world / "chemlex_family" / "validation.parquet"
-        )
-    assert not (dev / "positives/amide_coupling/positives.parquet").exists()
+    reproduce_scores.copy_inputs(
+        frozen, dev, world / "chemlex_family" / "validation.parquet"
+    )
+    copied = pd.read_parquet(dev / "positives/amide_coupling/positives.parquet")
+    assert copied.loc[0, "licence"] == "noncommercial"
 
 
 def test_a_read_only_frozen_input_gives_a_writable_copy(

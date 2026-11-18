@@ -82,19 +82,18 @@ def test_split_tables_carry_the_benchmark_licence(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("name", ["validation", "test"])
-def test_split_tables_are_refused_outside_private_on_content_alone(
+def test_split_tables_are_written_outside_private_and_keep_their_licence(
     tmp_path: Path, name: str
 ) -> None:
-    """The point of ADR 009 item 3: take a table the script wrote and try to put it in the OLD open
-    folder. write_table must refuse it because of its licence column, not because of the path.
-    Before the fix the column is missing and this write succeeds."""
+    """ADR 040: the old open folder is no longer guarded, so write_table writes the table there.
+    ADR 009 item 3 stays as provenance: the split table still carries its licence column."""
     write_labels(tmp_path)
     benchmark_split(["chemlex", "amide_coupling", FAMILY, str(tmp_path)])
     written = pq.read_table(BENCHMARK_DIR(tmp_path) / FAMILY / f"{name}.parquet")
+    assert "licence" in written.column_names
     outside = tmp_path / "benchmarks" / "chemlex" / FAMILY / f"{name}.parquet"
-    with pytest.raises(ValueError, match="private"):
-        write_table(written, outside, root=tmp_path)
-    assert not outside.exists()
+    write_table(written, outside, root=tmp_path)
+    assert pq.read_table(outside).equals(written)
 
 
 def sides(

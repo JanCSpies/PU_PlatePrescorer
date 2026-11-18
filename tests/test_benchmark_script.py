@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow.parquet as pq
-import pytest
 import yaml
 from benchmark import main as benchmark
 from benchmark import summary
@@ -69,19 +68,20 @@ def test_labels_licence_is_read_from_the_config_not_hard_coded(tmp_path: Path) -
     assert set(labels["licence"]) == {"internal"}
 
 
-def test_labels_are_refused_outside_private_on_content_alone(tmp_path: Path) -> None:
-    """The point of ADR 009 item 3: take the table the script wrote and try to put it in the OLD
-    open location. write_table must refuse it because of the licence column, not because of a
-    path convention. Before the fix the table has no such column and this write succeeds."""
+def test_labels_are_written_outside_private_and_keep_their_licence(
+    tmp_path: Path,
+) -> None:
+    """ADR 040: write_table no longer refuses the old open location. ADR 009 item 3 stays as
+    provenance: the labels table still carries its licence column."""
     raw = prepare(tmp_path)
     benchmark(["chemlex", str(tmp_path), str(raw)])
     labels = pq.read_table(
         tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet"
     )
+    assert "licence" in labels.column_names
     outside = tmp_path / "benchmarks" / "chemlex" / "labels.parquet"
-    with pytest.raises(ValueError, match="private"):
-        write_table(labels, outside, root=tmp_path)
-    assert not outside.exists()
+    write_table(labels, outside, root=tmp_path)
+    assert pq.read_table(outside).equals(labels)
 
 
 def test_labels_report_averages_only_over_rows_outside_the_test_side() -> None:

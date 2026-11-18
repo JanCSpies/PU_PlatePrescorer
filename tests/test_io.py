@@ -1,4 +1,8 @@
-"""Tests for writing stage outputs: the licence guard and the stage report."""
+"""Tests for writing stage outputs and the stage report.
+
+ADR 040 (2026-11-17): there is no private tier. write_table refuses nothing because of a row's
+licence or the path; every table is written, the folders are created and the licence column
+survives the round trip (provenance, ADR 009 item 3). strictest_licence is unchanged."""
 
 import json
 from collections.abc import Iterable
@@ -6,6 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 import platepu.io as io_module
@@ -15,6 +20,12 @@ OPEN = pa.table({"record_id": ["orderly:1"], "licence": ["open"]})
 LICENSED = pa.table({"record_id": ["pistachio:1"], "licence": ["licensed"]})
 
 
+def assert_round_trips(table: pa.Table, path: Path) -> None:
+    """The file exists and holds the same rows, licence column included."""
+    assert path.exists()
+    assert pq.read_table(path).equals(table)
+
+
 def test_open_rows_are_written_anywhere(tmp_path: Path) -> None:
     """Open data may go to any folder; missing folders are created."""
     path = tmp_path / "orderly" / "1_records.parquet"
@@ -22,22 +33,19 @@ def test_open_rows_are_written_anywhere(tmp_path: Path) -> None:
     assert path.exists()
 
 
-def test_licensed_rows_outside_private_are_refused(tmp_path: Path) -> None:
-    """Pistachio-derived rows may only be written under a private/ folder (CLAUDE.md §9).
-    On macOS tmp_path itself lies under /private/var, so this also checks that only folders
-    below the output root count."""
-    with pytest.raises(ValueError, match="private"):
-        write_table(
-            LICENSED, tmp_path / "pistachio" / "1_records.parquet", root=tmp_path
-        )
-    assert not (tmp_path / "pistachio").exists()
+def test_licensed_rows_are_written_outside_private(tmp_path: Path) -> None:
+    """Pistachio-derived rows no longer need a private/ folder (ADR 040 item 1); the folder is
+    created and the licence value stays in the file."""
+    path = tmp_path / "pistachio" / "1_records.parquet"
+    write_table(LICENSED, path, root=tmp_path)
+    assert_round_trips(LICENSED, path)
 
 
 def test_licensed_rows_under_private_are_written(tmp_path: Path) -> None:
-    """At any depth under private/, licensed rows are allowed."""
+    """A folder called private is just a path now; frozen outputs still live there (ADR 032)."""
     path = tmp_path / "private" / "pistachio" / "1_records.parquet"
     write_table(LICENSED, path, root=tmp_path)
-    assert path.exists()
+    assert_round_trips(LICENSED, path)
 
 
 def test_report_records_counts_and_provenance(tmp_path: Path) -> None:
@@ -80,24 +88,21 @@ def test_paths_file_without_root_stops(tmp_path: Path) -> None:
 INTERNAL = pa.table({"container_id": ["7"], "licence": ["internal"]})
 
 
-def test_internal_rows_outside_private_are_refused(tmp_path: Path) -> None:
-    """ADR 004: rows from the group's inventory are 'internal' and stay under private/, like licensed."""
-    with pytest.raises(ValueError, match="private"):
-        write_table(
-            INTERNAL, tmp_path / "library" / "amide_coupling.parquet", root=tmp_path
-        )
+def test_internal_rows_are_written_outside_private(tmp_path: Path) -> None:
+    """The group's inventory library is written to the normal root (ADR 040), licence intact."""
+    path = tmp_path / "library" / "amide_coupling.parquet"
+    write_table(INTERNAL, path, root=tmp_path)
+    assert_round_trips(INTERNAL, path)
 
 
 def test_internal_rows_under_private_are_written(tmp_path: Path) -> None:
     """Under private/ the inventory library is written as before."""
     path = tmp_path / "private" / "library" / "amide_coupling.parquet"
     write_table(INTERNAL, path, root=tmp_path)
-    assert path.exists()
+    assert_round_trips(INTERNAL, path)
 
 
-# --- Holes found by data-guardian, 2026-10-22: tests written before the fix. ---------------------
-# Hole 1: the private/ check looked at path parts without resolving ``..`` or symlinks.
-# Hole 2: the licence check refused only the exact strings "licensed" and "internal".
+# --- Path tricks that the old guard refused (data-guardian holes, 2026-10-22): now plain writes. ---
 
 LICENSED_AND_INTERNAL = pytest.mark.parametrize(
     "table", [INTERNAL, LICENSED], ids=["internal", "licensed"]
@@ -105,58 +110,51 @@ LICENSED_AND_INTERNAL = pytest.mark.parametrize(
 
 
 @LICENSED_AND_INTERNAL
-def test_dotdot_out_of_private_is_refused(tmp_path: Path, table: pa.Table) -> None:
-    """``private/../library`` has "private" in its parts but the file lands in ``library/``.
-    Nothing may be written, neither at the literal nor at the resolved location."""
+def test_dotdot_out_of_private_is_written(tmp_path: Path, table: pa.Table) -> None:
+    """``private/../library`` lands in ``library/``; with no private tier that is an ordinary
+    path and the write succeeds there."""
     path = tmp_path / "private" / ".." / "library" / "a.parquet"
-    with pytest.raises(ValueError, match="private"):
-        write_table(table, path, root=tmp_path)
-    assert not (tmp_path / "library" / "a.parquet").exists()
-    assert not path.exists()
+    write_table(table, path, root=tmp_path)
+    assert_round_trips(table, tmp_path / "library" / "a.parquet")
 
 
-def test_symlinked_private_pointing_outside_root_is_refused(tmp_path: Path) -> None:
-    """``root/private`` is a symlink to a folder outside ``root``: the bytes would leave the
-    output root. A deliberate symlink could be a legitimate mount, but the guard cannot tell
-    a mount from an accident, so the safe rule is: the resolved path must stay inside the
-    resolved root (and, there, under private/)."""
+def test_symlinked_private_pointing_outside_root_is_written(tmp_path: Path) -> None:
+    """``root/private`` is a symlink to a folder outside ``root``. The path is no longer judged,
+    so the bytes land in the folder the symlink points to."""
     root = tmp_path / "root"
     elsewhere = tmp_path / "elsewhere"
     root.mkdir()
     elsewhere.mkdir()
     (root / "private").symlink_to(elsewhere, target_is_directory=True)
-    with pytest.raises(ValueError, match="private"):
-        write_table(INTERNAL, root / "private" / "a.parquet", root=root)
-    assert not (elsewhere / "a.parquet").exists()
+    write_table(INTERNAL, root / "private" / "a.parquet", root=root)
+    assert_round_trips(INTERNAL, elsewhere / "a.parquet")
 
 
 def test_internal_rows_in_nested_private_folder_are_written(tmp_path: Path) -> None:
     """Control, must stay green: a plain private/sub/ path is fine."""
     path = tmp_path / "private" / "sub" / "a.parquet"
     write_table(INTERNAL, path, root=tmp_path)
-    assert path.exists()
+    assert_round_trips(INTERNAL, path)
 
 
-def test_internal_rows_outside_root_are_refused(tmp_path: Path) -> None:
-    """Control, must stay green: a path outside ``root`` raises (today via ``relative_to``)."""
+def test_internal_rows_outside_root_are_written(tmp_path: Path) -> None:
+    """Today a path outside ``root`` raises (via ``relative_to``). After ADR 040 write_table need
+    not look at ``root`` at all, so this is written. No other test relies on the old raise."""
     root = tmp_path / "root"
     root.mkdir()
-    outside = tmp_path / "private" / "a.parquet"
-    with pytest.raises(ValueError):
-        write_table(INTERNAL, outside, root=root)
-    assert not outside.exists()
+    outside = tmp_path / "elsewhere" / "a.parquet"
+    write_table(INTERNAL, outside, root=root)
+    assert_round_trips(INTERNAL, outside)
 
 
 def test_all_open_licence_is_written_outside_private(tmp_path: Path) -> None:
-    """Control, must stay green: an allow-list still lets open data through."""
+    """Control, must stay green: open data goes anywhere."""
     path = tmp_path / "orderly" / "a.parquet"
     write_table(pa.table({"licence": ["open", "open"]}), path, root=tmp_path)
     assert path.exists()
 
 
-# Policy chosen by Luka, 2026-10-22 (narrow fix, not a strict allow-list): outside private/, a
-# table that HAS a licence column must hold exactly "open" in every row. Null, wrong case,
-# stray whitespace, unknown words and mixes are refused.
+# Values that the old allow-list refused outside private/ (Luka, 2026-10-22). Now written as given.
 NOT_EXACTLY_OPEN = [
     pytest.param(
         pa.table({"licence": pa.array([None], pa.string())}), id="null_licence"
@@ -172,14 +170,13 @@ NOT_EXACTLY_OPEN = [
 
 
 @pytest.mark.parametrize("table", NOT_EXACTLY_OPEN)
-def test_licence_not_exactly_open_is_refused_outside_private(
+def test_licence_not_exactly_open_is_written_anywhere(
     tmp_path: Path, table: pa.Table
 ) -> None:
-    """Outside private/ a licence column must hold exactly "open" in every row."""
+    """write_table no longer judges the licence value; the column is stored unchanged."""
     path = tmp_path / "library" / "a.parquet"
-    with pytest.raises(ValueError, match="private"):
-        write_table(table, path, root=tmp_path)
-    assert not path.exists()
+    write_table(table, path, root=tmp_path)
+    assert_round_trips(table, path)
 
 
 def test_table_without_a_licence_column_is_written_outside_private(
@@ -204,25 +201,24 @@ def test_all_open_licence_is_written_under_private(tmp_path: Path) -> None:
     assert path.exists()
 
 
-# --- ADR 009 (2026-10-22): Chemlex is noncommercial; one shared precedence. Tests before code. ----
+# --- ADR 009 (2026-10-22): Chemlex is noncommercial; one shared precedence (unchanged by ADR 040). ---
 
 NONCOMMERCIAL = pa.table({"record_id": ["chemlex:1"], "licence": ["noncommercial"]})
 
 
-def test_noncommercial_rows_outside_private_are_refused(tmp_path: Path) -> None:
-    """GREEN regression pin, not a RED test: the allow-list already refuses every value that is
-    not "open", so Chemlex's new label needs no new rule (ADR 009 item 1)."""
+def test_noncommercial_rows_are_written_anywhere(tmp_path: Path) -> None:
+    """Chemlex tables go to the normal root (ADR 040 item 1); the publication rule (item 3) is
+    about what is shipped, not about where a file is written."""
     path = tmp_path / "chemlex" / "1_records.parquet"
-    with pytest.raises(ValueError, match="private"):
-        write_table(NONCOMMERCIAL, path, root=tmp_path)
-    assert not path.exists()
+    write_table(NONCOMMERCIAL, path, root=tmp_path)
+    assert_round_trips(NONCOMMERCIAL, path)
 
 
 def test_noncommercial_rows_under_private_are_written(tmp_path: Path) -> None:
-    """GREEN regression pin: under private/ the Chemlex tables are written."""
+    """Under a folder called private the Chemlex tables are still written."""
     path = tmp_path / "private" / "chemlex" / "1_records.parquet"
     write_table(NONCOMMERCIAL, path, root=tmp_path)
-    assert path.exists()
+    assert_round_trips(NONCOMMERCIAL, path)
 
 
 # Spelled out here, not imported: a missing name must fail the tests that use it, not hide the
