@@ -2,8 +2,10 @@
 
 > Project rules only, loaded into every session; preferences go in `~/.claude/CLAUDE.md`. Keep this short, true, under 200 lines.
 
-## 1. Project
+**Engineering agreement:** read `.agents/skills/project-engineering/SKILL.md` for all engineering
+work; its 13 November 2026 rules supersede older preferences, not scientific/privacy/data rules.
 
+## 1. Project
 **PU_PlatePrescorer** — Jan Christopher Spies and Luka Praprotnik Čurič, Glorius group,
 Organisch-Chemisches Institut, University of Münster. Target: a full paper in JACS or higher.
 
@@ -22,7 +24,6 @@ a virtual U and real reporting bias, and validates **prospectively**.
 well is run.
 
 ## 2. Status and branches
-
 - The AI-assisted prototype is archived as tag **`v0-prototype`** (commit `4dd8481`). Its results,
   including the Chemlex 0.768 ROC-AUC, are **unverified targets** to reproduce or explain.
 - **Never copy code from `v0-prototype`.** Read it for ideas only:
@@ -35,7 +36,6 @@ well is run.
   outputs, tools, verification).
 
 ## 3. Commands
-
     uv sync                     # install (Python 3.13; uv only, never bare pip)
     uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest   # before every commit
 
@@ -46,12 +46,11 @@ Raw held-out sets (read-only): `~/University/Phd/Dataset/Datasets/raw/` (e.g. `r
 Outputs of a step: `~/University/Phd/Dataset/Datasets/derived/<step-name>/`, outside the repo.
 
 ## 4. Keep the repository clean
-
 The prototype became unreadable through leftover files. These rules prevent it.
 
 - **Only these are tracked:** `src/`, `tests/` (with small open fixtures in `tests/data/`),
   `configs/`, `scripts/`, `docs/`, `pyproject.toml`, `uv.lock`, `.python-version`, `README.md`,
-  `CLAUDE.md`, `LAB_JOURNAL.md`, `LICENSE`, `.gitignore`. Anything else needs agreement first.
+  `CLAUDE.md`, `AGENTS.md`, `.agents/skills/`, `.claude/skills/`, `LAB_JOURNAL.md`, `LICENSE`, `.gitignore`. Anything else needs agreement first.
 - **Never commit** data (`*.csv`, `*.parquet`, `*.tsv`, `*.smi`), run outputs, images, logs,
   notebooks, model files, caches, `.venv/`, `scratch/` or `private/`. Run outputs go outside the
   repo or into a git-ignored folder.
@@ -76,9 +75,8 @@ The prototype became unreadable through leftover files. These rules prevent it.
 - **Separate I/O from chemistry.** Reading and writing files happens at the edges (adapters,
   scripts). Chemistry functions take values and return values; they never open files or read
   globals. That makes them testable.
-- **Plain functions and `@dataclass(frozen=True)` records first.** A class only when it holds
-  state used by several methods. No abstract base classes, registries, factories, plugin systems
-  or "generic" helpers until a third concrete case needs them.
+- **Classes, explicit interfaces and encapsulation.** Share functions or use shallow inheritance;
+  prefer composition over artificial hierarchies, pure chemistry, and orchestration ≤50 lines.
 - **Small units:** functions about 40 lines, at most 5 parameters, nesting at most 3 levels;
   modules under about 300 lines. Ruff enforces complexity (`max-complexity = 10`).
 - **No duplicated logic.** Chemistry logic (parsing, standardising, keys) exists in exactly one
@@ -145,16 +143,16 @@ The prototype became unreadable through leftover files. These rules prevent it.
 
 - Raw HTE sets (Chemlex, HiTEA) and literature corpora are **never committed**; read in place.
 - Open: ORD, ORDerly, USPTO, CHORISO, CJHIF, NiCOlit (MIT).
-- **Chemlex is CC BY-NC-ND 4.0:** no row of it or table derived from it is shared or committed,
-  test fixtures included; we publish only the code that rebuilds them from the original file.
-- **Not open, only under `private/`** (git-ignored at any depth), never in tests, never published:
-  Pistachio (`licensed`), the inventory (`internal`, ADR 004), Chemlex (`noncommercial`, ADR 009,
-  labels and validation/test too), and all derived from each. `io.write_table` enforces it as an
-  allow-list — outside `private/` a licence column may hold only `open` — and `io.strictest_licence`
-  is the one place the merge rule lives (both in `io/tables.py`). Details and the one known gap: ADR 009.
+- **Chemlex is CC BY-NC-ND 4.0** (its authors' licence): free to use; no row of it or table derived
+  from it goes into git or a fixture; at publication we ship the code that rebuilds them.
+- **No private tier (ADR 040, 2026-11-17):** every source is free to use and publish — Pistachio,
+  the SI-gma journals, USPTO, CHORISO, ORDerly, the inventory, Chemlex. `io.write_table` refuses no
+  licence; rows keep a `licence` label for provenance and `io.strictest_licence` is the one place the
+  merge rule lives. The `private/` folders stay as plain paths (frozen outputs read them). Data files
+  are still never committed (§4); published data goes to a data archive, not git.
 - **A freeze hashes bytes, stays outside the repo and may walk the test split;** `table_digest` reads rows and never runs there (ADR 032).
-- Everything the paper ships must be reproducible from open sources alone; it is published from a
-  fresh repository without the prototype history (ADR 005).
+- The paper's code is published from a fresh repository without the prototype history (ADR 005);
+  everything it ships is reproducible from the sources above.
 
 ## 10. Layout (only what exists — update in the same commit when it changes)
 
@@ -171,11 +169,13 @@ The prototype became unreadable through leftover files. These rules prevent it.
                       hooks/pre-commit refuses data paths, installed by hand per clone (ADR 032)
     LAB_JOURNAL.md    lab notebook (append-only)
     .claude/agents/   subagent definitions (§11); .claude/settings.json holds the permission rules
+    AGENTS.md         Codex entry point; .agents/skills/ holds skills; .claude/skills/ links to them
 
 ## 11. Agents (`.claude/agents/`)
 
-The main session plans, writes code in `src/` and `scripts/`, and talks to Luka. Ten subagents do the
-rest; each may write only where its row says. **No agent pushes, installs, or writes to GitHub.**
+The main session plans, implements and talks to Luka. Roles below have bounded writes, not ten
+mandatory launches. **No agent pushes, installs, or writes to GitHub.** The skill caps review at
+three rounds and security auditing at two subagents total.
 
 | agent | when | may write |
 |---|---|---|
