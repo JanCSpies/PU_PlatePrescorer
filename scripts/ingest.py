@@ -14,10 +14,10 @@ import argparse
 import functools
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
-import pyarrow.parquet as pq
+import pyarrow as pa
 
 from platepu.ingest.chemlex import read_chemlex
 from platepu.ingest.choriso import read_choriso
@@ -32,7 +32,7 @@ from platepu.ingest.record import (
     rejected_to_table,
 )
 from platepu.ingest.uspto import read_uspto
-from platepu.io import source_dir, write_report, write_table
+from platepu.io import source_dir, write_parts, write_report, write_table
 
 Adapter = Callable[[Path], Iterable[Part]]
 
@@ -94,22 +94,18 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def write_records(parts: Iterable[Part], path: Path) -> tuple[int, list[RejectedRow]]:
-    """Append each part's records to one parquet file; return the record count and all rejects.
+    """Write each part's records into one table; return the record count and all rejects.
 
-    The table is written to ``<name>.partial`` and renamed only when every part is read, so a
-    run that stops halfway leaves no table that looks complete. Rejected rows are few (none in
-    the full corpora so far), so they are kept in memory.
+    Rejected rows are few (none in the full corpora so far), so they are kept in memory.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".partial")
-    n_records = 0
     rejected: list[RejectedRow] = []
-    with pq.ParquetWriter(partial, RECORD_SCHEMA) as writer:
+
+    def record_tables() -> Iterator[pa.Table]:
         for part_records, part_rejected in parts:
-            writer.write_table(records_to_table(part_records))
-            n_records += len(part_records)
             rejected.extend(part_rejected)
-    partial.replace(path)
+            yield records_to_table(part_records)
+
+    n_records = write_parts(record_tables(), path, RECORD_SCHEMA)
     return n_records, rejected
 
 

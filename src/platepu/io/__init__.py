@@ -15,6 +15,7 @@ from platepu.io.tables import (
     REJECTED_SCHEMA,
     read_table,
     strictest_licence,
+    write_parts,
     write_table,
 )
 
@@ -34,6 +35,7 @@ __all__ = [
     "source_dir",
     "strictest_licence",
     "table_digest",
+    "write_parts",
     "write_report",
     "write_table",
 ]

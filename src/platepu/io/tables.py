@@ -61,6 +61,30 @@ def write_table(table: pa.Table, path: Path, root: Path) -> None:
     pq.write_table(table, path)
 
 
+def write_parts(tables: Iterable[pa.Table], path: Path, schema: pa.Schema) -> int:
+    """Write tables one after another into one parquet file; return the number of rows.
+
+    Large stages (Pistachio, 22 M records) cannot hold their table in memory, so they write it in
+    parts. The parts go to ``<name>.partial``, renamed to ``path`` only after the last one, so a
+    run that stops halfway leaves no table that looks complete, and an older ``path`` stays as it
+    was until then.
+
+    Args:
+        tables: The parts, in order; each has ``schema``.
+        path: Where the finished table goes; its folder is created.
+        schema: The schema of the table, also written when there is no part.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".partial")
+    n_rows = 0
+    with pq.ParquetWriter(partial, schema) as writer:
+        for table in tables:
+            writer.write_table(table)
+            n_rows += table.num_rows
+    partial.replace(path)
+    return n_rows
+
+
 def read_table(path: Path, columns: list[str], what: str) -> pd.DataFrame:
     """One input table, with an explicit column list, or a ValueError naming which input it was.
 

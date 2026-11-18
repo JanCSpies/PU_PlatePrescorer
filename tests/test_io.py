@@ -357,3 +357,70 @@ def test_read_table_names_every_missing_column(tmp_path: Path) -> None:
         read_table(path, ["key_stereo", "morgan", "morgan_near"], "the feature table")
     assert "morgan_near" in str(error.value)
     assert "'morgan'" in str(error.value)
+
+
+# write_parts (rebuild.md, Stage 2 "At full scale" item 2, agreed 2026-11-18): many tables, one
+# file, written to <name>.partial and renamed last, so a stopped run never looks complete.
+PARTS_SCHEMA = pa.schema([("record_id", pa.string()), ("licence", pa.string())])
+
+
+def _part(*record_ids: str) -> pa.Table:
+    """A table in PARTS_SCHEMA with the given ids, all open."""
+    return pa.table(
+        {"record_id": list(record_ids), "licence": ["open"] * len(record_ids)},
+        schema=PARTS_SCHEMA,
+    )
+
+
+def _two_parts_then_error() -> Iterable[pa.Table]:
+    """Yield two parts, then fail as a killed batch would."""
+    yield _part("a", "b")
+    yield _part("c")
+    raise RuntimeError("batch 3 failed")
+
+
+def test_write_parts_writes_parts_in_order_and_counts_rows(tmp_path: Path) -> None:
+    path = tmp_path / "new" / "folder" / "out.parquet"
+    n_rows = io_module.write_parts([_part("a", "b"), _part("c")], path, PARTS_SCHEMA)
+    assert n_rows == 3
+    assert pq.read_table(path).to_pydict()["record_id"] == ["a", "b", "c"]
+    assert not path.with_name("out.parquet.partial").exists()
+
+
+def test_write_parts_without_parts_gives_an_empty_table_with_the_schema(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "out.parquet"
+    assert io_module.write_parts([], path, PARTS_SCHEMA) == 0
+    written = pq.read_table(path)
+    assert written.num_rows == 0
+    assert written.schema.equals(PARTS_SCHEMA)
+
+
+def test_write_parts_with_only_empty_parts_gives_an_empty_table(tmp_path: Path) -> None:
+    path = tmp_path / "out.parquet"
+    assert io_module.write_parts([_part(), _part()], path, PARTS_SCHEMA) == 0
+    written = pq.read_table(path)
+    assert (written.num_rows, written.schema.equals(PARTS_SCHEMA)) == (0, True)
+
+
+def test_write_parts_error_midway_leaves_no_finished_file(tmp_path: Path) -> None:
+    path = tmp_path / "out.parquet"
+    with pytest.raises(RuntimeError, match="batch 3 failed"):
+        io_module.write_parts(_two_parts_then_error(), path, PARTS_SCHEMA)
+    assert not path.exists()
+
+
+def test_write_parts_error_midway_keeps_the_older_file(tmp_path: Path) -> None:
+    path = tmp_path / "out.parquet"
+    pq.write_table(_part("old"), path)
+    with pytest.raises(RuntimeError, match="batch 3 failed"):
+        io_module.write_parts(_two_parts_then_error(), path, PARTS_SCHEMA)
+    assert pq.read_table(path).to_pydict()["record_id"] == ["old"]
+
+
+def test_write_parts_replaces_an_older_file_at_the_end(tmp_path: Path) -> None:
+    path = tmp_path / "out.parquet"
+    pq.write_table(_part("old"), path)
+    io_module.write_parts([_part("a")], path, PARTS_SCHEMA)
+    assert pq.read_table(path).to_pydict()["record_id"] == ["a"]
