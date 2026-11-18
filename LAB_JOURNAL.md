@@ -5,6 +5,908 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-18 — Stage-1 adapters for every yield-bearing source (USPTO, CHORISO, journals, Pistachio)
+
+**Context.** I chose to build the stage-1 adapters for every source that carries a yield before any
+mapping; RXNMapper is deferred. Order by size. Per source: counts (data-counter, in
+`scratch/adapters_20261118/<source>/`), rule agreed with me, failing tests, code, sample run, full run
+on Reaction, pr-reviewer, data-guardian. The rules are in `docs/design/rebuild.md`, "Literature
+sources with yields". I asked that every task be done by both Claude and ChatGPT (codex). Exception:
+all three codex delegations (CHORISO count, ORDerly count, USPTO review) and one retry failed with
+HTTP 429 (rate limit). I continued with Claude only for these steps.
+
+**Done.**
+- New adapters: `src/platepu/ingest/uspto.py` (`read_uspto(path, source)`), `choriso.py`,
+  `pistachio.py` (`iter_pistachio`, one part per tar member), `journals.py` (`document_id`,
+  `manifest_rows`, `iter_journals`) with `scripts/journals_manifest.py`.
+- `record.py` gains `yield_from_text`, `split_reaction_smiles` (shared by three adapters), `Part`, and
+  `yield_kind` "isolated_calculated". `resolved.py` sets "isolated" for numeric % yields.
+- `scripts/ingest.py` writes parts through a ParquetWriter to `1_records.parquet.partial`, renamed at
+  the end.
+- Review fixes: unparsed-yield count per cell, fail loudly on a missing Year, catalyst fragments,
+  `.partial` write, file path on journal read errors, JSON object check.
+- Gates: ruff, mypy, pytest (1,184 tests pass).
+- Full runs on Reaction, outputs in `/home/employee/lpraprot/pu_cross_class/scratch/adapters_20261118/`:
+  `.venv/bin/python scripts/ingest.py <source> <input> <root>` (nice, login node). For journals,
+  `scripts/journals_manifest.py OUT FOLDER...` first.
+
+**Result.** Every full run equals its count exactly.
+
+| source | records | rejected | yield in [20,100] | isolated | calculated | none | time |
+|---|---|---|---|---|---|---|---|
+| uspto_grants | 1,808,937 | 0 | 861,997 | 691,339 | 267,210 | 850,388 | 75 s |
+| uspto_applications | 1,939,253 | 0 | 986,264 | 853,521 | 247,853 | 837,879 | 75 s |
+| choriso | 2,224,239 | 0 | 1,217,825 | 2,224,239 (984,893 of them 0.0) | 0 | 0 | 75 s |
+| pistachio | 22,283,788 | 0 | 8,380,806 | 7,421,474 | 1,695,327 | 13,166,987 | 1,951 s |
+| journals | 893,308 | 1,327,684 steps | 697,986 | 739,827 | 0 | 153,481 | 471 s (+ ~25 min manifest) |
+
+Commands: the full runs above; counts in `scratch/adapters_20261118/<source>/`.
+- CHORISO: yield 0.0 in 44 % of rows means "not reported"; kept as given.
+- Pistachio: peak RSS 531 MB (`resource.getrusage`), table 5.5 GB.
+- Journals manifest: 43,828 files (5 superseded skipped, 12 without a reactions list).
+
+Journals, rejected steps:
+
+| reason | steps |
+|---|---|
+| missing_substrates | 688,673 |
+| ambiguous_or_missing_product | 225,724 |
+| fragment_ambiguous | 124,335 |
+| missing_participants_or_products | 106,291 |
+| missing_structure | 100,106 |
+| entry_without_steps | 81,231 |
+| unknown_participant_role | 1,312 |
+| no reactions list | 12 |
+
+The count says 893,539 records and 698,185 in range. The run says 893,308 and 697,986. The
+difference, 231 and 199, is the 5 superseded files; I checked by reading those 5 files.
+
+Findings:
+- USPTO 01_16 (applications) and 76_16 (grants) are disjoint: no shared patent number.
+- CHORISO overlaps USPTO by 0.5 % of reaction keys (lower bound) and 6.8 % of product sets on a 50k
+  sample (scripts in `scratch/adapters_20261118/choriso/`). The first count said 0 %, because the
+  script did not strip atom maps. I caught it because 0 looked implausible, and fixed the script.
+- ORDerly forward and condition add 0 reactions with a yield in [20,100] beyond USPTO, so they are
+  not read.
+- Pistachio has no reaction id (`data.id` is a step number), so `source_id` = member:line. Pd is only
+  in the Catalyst components in 22,672 of 59,685 Pd-catalyst records, so catalysts (split on `.`,
+  de-duplicated) join the agents.
+
+Mistakes:
+- The cluster copy had only `src/platepu/ingest` synced. The old licence guard in `io/tables.py`
+  (removed under ADR 040) stopped the first journals manifest write after about 20 min. Fixed by
+  syncing all of `src/` and `scripts/`.
+- `/usr/bin/time` is absent on the login node; I measured peak memory with `resource.getrusage`.
+
+**Interpretation.** The adapters lose nothing: 0 rejected for USPTO, CHORISO and Pistachio, and the
+journals' rejects are all counted by reason. Summed over the table, 12,144,878 records have a yield
+in [20,100] (10,927,053 without CHORISO) before deduplication, two thirds from Pistachio. That is
+an upper bound: Pistachio also extracts US patents, so it overlaps USPTO heavily, while CHORISO
+overlaps USPTO by only 0.5 % of reaction keys. The overlap is removed by reaction key, not here. `scripts/bh_baseline.py` uses
+`ResolvedSourceAdapter`, so its outputs now carry `yield_kind` "isolated". Any frozen BH baseline
+digest is stale and must be re-run before a commit.
+
+**Next.**
+- Stage 2 (rsmi) for every source.
+- HiTEA adapter (step 10).
+- Check whether `/mnt/datasets/CHORISO/*_public.tsv` is the same CHORISO version as
+  `DynaMAIK/choriso_extracted.csv`.
+- Other SI-gma ACS journals (J. Org. Chem. 37,593 entries, J. Med. Chem., Organometallics, ACS Catal.)
+  have no `resolved.json` yet; extraction is SI-gma's job. I add their folders to the manifest once
+  they exist.
+- Commit when I ask, in topic commits.
+
+---
+
+## 2026-11-17 — No private tier (ADR 040)
+
+Luka decided that no source needs to be restricted, Chemlex and the inventory included, and recorded
+it in `docs/decisions/040-no-private-tier.md`:
+- Every source is free to use.
+- New outputs no longer go under `private/`.
+- Chemlex's own CC BY-NC-ND licence still applies at publication: tables derived from it are shipped
+  as rebuild code, not as files.
+- Data files are still never committed to git.
+
+The code (`io/tables.py`, `io/paths.py`, two scripts), CLAUDE.md §9, the data-guardian and the hook
+still enforce the old rules. Changing them is the next separate change, with tests.
+
+---
+
+## 2026-11-17 — Literature sources may be published (ADR 039 supersedes ADR 038)
+
+Luka was told the group may freely use and publish data from every yield-bearing source:
+Pistachio JSON, USPTO, CHORISO, ORDerly and the SI-gma journals. He confirmed that publication is
+allowed. I recorded this in
+`docs/decisions/039-literature-sources-may-be-published.md`:
+- One model trained on all 27,707 BH / 148,989 amide positive pairs; its results may be published.
+- The open-only model is now an optional ablation.
+- Chemlex and the inventory are unchanged.
+
+No written reference is attached yet. CLAUDE.md §9 and `io/tables.py` still treat Pistachio as
+private, so nothing leaves `private/` until that reference is in the ADR and the code change has
+been checked by the guardian.
+
+Also today: the cluster now has the RXNMapper env (`~/University/Phd/envs/rxnmapper`, the Mac's pins
+plus setuptools 80.10.2). On one A40 it mapped 271 reactions/s (10,000 USPTO rows, batch 64, two
+batches lost to one >512-token reaction each), so all ~27 M records take about 3.5 h on 8 A40s.
+Every record is mapped; there is no prefilter. Command:
+`srun -p GPU --gres=gpu:a40:1 -c 4 --mem=24G ~/University/Phd/envs/rxnmapper/bin/python scratch/all_reactions_20261116/mapper_speed.py 10000 64`.
+
+---
+
+## 2026-11-17 — Decision: train on all positives, report open-only separately (ADR 038)
+
+Most ADR 037 positives are now licensed: 21,120 of the 27,707 BH pairs have their ≥ 20 % yield
+only from Pistachio. Luka decided the following, recorded in
+`docs/decisions/038-train-on-all-positives-report-open-only-separately.md`:
+- The primary model trains on all positive pairs and picks the plate.
+- An open-only model trains on the pairs with an open ≥ 20 % yield. It is reported next to the
+  primary model and is the reproducible result.
+- Licensed models, tables and scores stay under `private/`; the freeze records only their hash.
+
+Next: the source adapters in `src/` must carry the per-pair licence of the qualifying yield, so
+that both training sets come out of one run.
+
+---
+
+## 2026-11-17 — Raw Pistachio JSON gives yields: BH positives 6,587 → 27,707 pairs
+
+The 16 November count left most BH pairs without a yield, because the Pistachio `.smi` export has
+none. Luka chose to recover yields from the raw Pistachio JSON (`pistachio.tar`, 110 GB). I first
+checked ORD: only 339 no-yield BH pairs depend on ORD/CJHIF alone, so a raw ORD download is not
+worth it (and no raw ORD is on the server).
+
+Done: `scan_full.py` got a tar reader. It streams every JSON member, takes `data.smiles`, the first
+text-mined product yield (else the derived one) and Catalyst-role SMILES, then runs the same
+classifier. A 20,000-record smoke test took 4 s. The full run went on the controller
+(`nice`, 6 workers), because all 2,304 CPU-partition cores were taken: 13,339 files, 22,283,788
+records, 1,937,691 occurrences, 91 min. Outputs only under
+`pu_cross_class/private/pistachio_yield_20261117/`. Then
+`.venv/bin/python scratch/all_reactions_20261116/reconcile_full.py --with-pistachio-json`
+(writes `private/all_reactions_20261116/reconciled_20261117/`).
+
+Result (deduplicated pairs, max usable yield ≥ 20 %; 16 Nov in brackets):
+- BH ADR 037: 61,467 pairs (61,466); **27,707** positive (6,587); 4,601 with every yield < 20 % (855).
+- BH typed Pd: 1,526 pairs (1,500), 1,338 positive.
+- Amide true-amine core: 403,487 pairs; **148,989** positive (59,161).
+- 21,120 BH and 89,828 amide positive pairs have their yield only from Pistachio, so they are
+  `licensed`. Pairs with a ≥ 20 % yield from an open source: BH 5,384, amide 53,604.
+- In the raw scan 84 % of yields ≥ 20 % on aryl C–N rows are text-mined, 16 % derived.
+
+Interpretation: yield was a missing field, not a missing result. The ADR 037 primary set is now
+mostly licensed. The paper's open-only rebuild (ADR 005) is about 5.4 k BH pairs, so the training
+set and the open reproduction set differ, and that has to be decided before training.
+
+Next: Luka decides whether licensed Pistachio-only positives enter training; JACS has 303
+`resolved.json` files that the 13 November journal scan did not include.
+
+---
+
+## 2026-11-16 — Every reaction source scanned in full: BH and amide pairs
+
+Luka asked for every BH and acid–amine reaction from every source. The 12 November counts used
+local prefixes, 20–30 % of USPTO, ORD and CHORISO. I reused the 12 November graph classifier
+unchanged and only moved it to the server's `/mnt/datasets`, one source per Slurm task
+(`scratch/all_reactions_20261116/`: PLAN.md, scan_full.py, scan.sbatch, scan_pucdco.sbatch,
+reconcile_full.py, breakdown.py). Parity first: the first 20,000 USPTO 2001–16 rows gave the same
+1,402 occurrences as on 12 November, with 0 differences. Jobs 422041 and 422067 then scanned about
+29.7 M rows from 14 files: USPTO ×3, ORD, CHORISO, CJHIF train/test, ORDerly forward/condition,
+PhotoChem, Pistachio and PUCDCO. Luka agreed to include Pistachio and PUCDCO, both `licensed`.
+I merged them with the 13 November journal partition. All 14 tasks completed with exit 0:0 and no
+CSV errors. Outputs are only under `pu_cross_class/private/all_reactions_20261116/`.
+
+Deduplicated pairs:
+- BH ADR 037: 61,466 pairs; 6,587 with max yield ≥ 20 % (5,397 with open support).
+- Amide true-amine core: 403,487 pairs; 59,161 with yield ≥ 20 % (53,903 open).
+- All aryl C–N: 273,591 pairs.
+- SNAr-activated electrophiles in BH scope: typed Pd 20.9 %, Pd agent 36.5 %, pooled 36.2 %,
+  no Pd 76.9 %. ADR 037 holds on the full data.
+
+Yield is now the bottleneck. Pistachio `.smi`, PUCDCO, CJHIF, ORD `ord.csv` and USPTO 2023 have no
+yield column, so 48,707 Pistachio and 45,193 PUCDCO BH pairs cannot pass the 20 % rule. Without the
+yield rule, ADR 037 gives 60,611 pairs.
+
+Checks:
+- data-guardian PASS: no evaluation set read, licences correct, outputs mode 600. I tightened the
+  two log files it flagged.
+- chem-verifier grid of 20 random open rows per class (`private/grid_bh.png`, `grid_amide.png`):
+  amide 20/20 correct. BH 20/20 structurally correct, but 6/20 have an SNAr-capable electrophile,
+  for example 2-chloro-3-nitropyridine. I looked at the BH grid myself and agree.
+
+Limits: the typed-Pd tier comes from journals only, because CHORISO catalyst names were not
+resolved this time; ORDerly forward reads two reactants. Results: `RESULTS.md`.
+Next: decide whether to recover yields from raw Pistachio JSON and ORD records.
+
+---
+
+## 2026-11-16 — The SI-gma journals double the ADR 037 positives
+
+Luka asked about the resolved journal SI on Reaction (`/mnt/datasets/SI-gma/acs/oprd_since_2000`,
+`org_lett_since_2000`, and Springer). All 43,525 resolved files had already been classified on
+13 November (`pu_cross_class/private/datasets/20261113/classified_occurrences.parquet`). My 16
+November view, however, read only the local 12 November table, so it contained the legacy OPRD
+copy and none of Org. Lett. or Springer. I ran the ADR 037 view on the server with
+`scratch/bh_collection_20261116/collection/journals_on_server.py` (copied there, keys only back).
+
+Journal aryl aminations: 9,544 occurrences (Org. Lett. 7,781, Springer 1,062, OPRD 701), and 3,497
+of them have Pd typed as catalyst. True amine + aryl Cl/Br/I + no Cu/Ni: 1,552 pairs with Pd in any
+tier, 1,363 with max yield ≥ 20 %, and 11.5 % with high SNAr susceptibility. The 876 pairs
+without Pd show 50.7 %, the same pattern as ADR 037. Against the 1,404 local pairs, 143 overlap,
+so the union is **2,624 pairs** (819 amines, 1,050 halides). The journal SI is mostly CC BY-NC,
+and 2,155 files have an unknown licence, so these pairs are private/noncommercial, not open.
+
+I also checked the full database files: on Reaction, USPTO 01_16, USPTO 76_16, ORD and CHORISO
+have 1.8–2.4 M rows each (`wc -l`). The local `incomplete_copies` that the 12 November run used
+hold 20–30 % of them, so those counts are still too low.
+
+---
+
+## 2026-11-16 — ADR 037 in stage 7a; ORDerly holds almost no Pd BH
+
+I moved the ADR 037 rule into `src`, not the scratch counting: `positives.required_elements` and
+`positives.excluded_elements` in the class YAML, checked on every agent of the condition key
+(`src/platepu/positives/build.py`). Buchwald–Hartwig now requires `[Pd]` and excludes `[Cu, Ni]`;
+amide coupling has neither. The BH yield threshold now lives only under `positives.min_yield_pct`,
+which `BHValidator` also reads. Eight new tests in `tests/test_positives.py` failed first.
+`uv run pytest tests -q`: 1088 passed, 1 skipped. Ruff and mypy are clean.
+
+Then I ran the real pipeline on full ORDerly (stages 5–6, BH only, new root
+`~/University/Phd/Dataset/Datasets/dev/bh_adr037_2026-11-16`, stage 1 and 4 linked from `derived/`):
+`uv run python scripts/classify.py orderly ROOT --classes configs/classes/buchwald_hartwig.yml`
+and `uv run python scripts/standardise.py orderly ROOT`. Of 21,538 BH-class reactions, 19,734 have
+two dynamic bonds, but only 120 have Pd anywhere in the condition. `build_positives` keeps
+**61 pairs** (rejects: no_required_element 19,614, dynamic_bonds 1,804, no_yield 49,
+below_min_yield 6, yield_out_of_range 2), the same as my direct count. The 12 November scratch
+data agree: ORDerly-condition has 119 Pd-supported occurrences against 18,859 without Pd. I read
+this as ORDerly's own agent cap dropping most Pd reactions (Pd + ligand + base + solvent exceed it).
+So ORDerly-condition is a poor BH source. The 1,404 pairs of ADR 037 come from USPTO, CHORISO,
+Pistachio and CJHIF, which have no `src` adapter yet. I did not run `scripts/positives.py`,
+because no BH benchmark labels exist locally, and a leakage count of 0 would mean "never checked".
+
+Next: decide which source adapter comes first (USPTO/ORD open, then CJHIF), with a design entry
+before code. Nothing was trained or approved.
+
+---
+
+## 2026-11-16 — BH positives: Pd in any role, yield ≥ 20 % (ADR 037)
+
+The strict BH gate (Pd typed as catalyst) left 331 positive pairs. I wanted to know whether the
+gate measured chemistry or only how sources label roles. I built one broad view from the saved
+12 November occurrences, without re-extraction or mapping:
+`uv run python -I scratch/bh_collection_20261116/collection/build.py`. It keeps all 193,865
+graph-confirmed aryl C–N occurrences (72,352 pairs) with the leaving group, nitrogen family, Pd
+tier, Cu/Ni and outcome as columns. My first leaving-group count compared only electrophile →
+product and mislabelled 9,043 rows where the amine itself carried an aryl Cl. I now count
+electrophile + amine against the product.
+
+For true amines + aryl Cl/Br/I without Cu/Ni, the electrophile is SNAr-activated in 16 % of the
+pairs with typed Pd catalyst, 30 % with Pd in another role, 37 % with Pd only pooled, and 80 % with
+no Pd recorded. With Fitzner 2020, ORDerly, PAYN, Genheden and the amide 20 % rule, this gave
+ADR 037: Pd in any role, no Cu/Ni, max usable yield ≥ 20 %, which yields 1,404 pairs. A sensitivity
+view without the yield rule (8,788 pairs) is compared on validation only. `BHValidator` now
+accepts Pd in any step role, and the column is renamed `pd_supported`. A new test,
+`test_pd_recorded_in_another_role_is_supported`, failed first and passes now.
+`uv run pytest tests -q`: 1080 passed, 1 skipped. Ruff and mypy are clean.
+
+Next: move the counting into `src/` with tests, then run the identity-only overlap check against
+the benchmarks and the licence/lineage clearance before any training. Nothing was trained or
+approved.
+
+---
+
+## 2026-11-16 — Second BH document: Pd evidence present, yields missing
+
+I continued the inspected smoke with one metadata-screened nine-step OPRD
+document, DOI 10.1021/acs.oprd.5b00349. I froze the selection/protocol before
+parsing, retained the 16-occurrence bound and unchanged eligibility, and reused
+the existing mapper bundle and amine reaction pipeline. Only the scratch driver
+was parameterised; production chemistry and amide outputs were unchanged.
+
+Job 421719 completed exit 0:0 in 1:18. Nine occurrences were accounted for:
+five adapter records/four rejects, three unique mapping inputs, no mapping
+failures, three structural matches and zero eligible/training-approved rows.
+All three structural matches had recognised Pd; all lacked product-level yield
+fields in the resolved extraction, and two were general procedures. I did not
+infer missing yields or relax the gate. I independently verified the occurrence
+artifact hash, archived the unread original SI with provenance, and registered it.
+
+Four synthetic budget checks and focused Ruff checks passed. The corrected
+regression command passed 199 tests, with one existing skip in 12.55 seconds.
+The initial command named a nonexistent test file and ran no tests. Results,
+hashes and reproduction paths are in scratch/bh_pilot_20261116/EXPANSION_RESULTS.md.
+I stopped expansion at this useful evidence diagnostic: compare source SI with
+the JSON before spending the remaining mapping budget. No global leakage audit,
+training, protected-data access or new security certification was performed.
+
+## 2026-11-16 — Local amine mapping workflow reused for real BH smoke
+
+I followed Luka's direction to extend, not replace, the local amine pipeline.
+After explicit isolated-environment/fresh-mapping approval, I froze the bounded
+protocol in `docs/design/bh-baseline.md` and the scratch pilot protocol. I checked
+the smallest permitted OPRD document against article holds, explicit lineage
+metadata, its saved SHA-256 and an automated title/step provenance screen.
+Its actual participant/product schema fitted the existing adapter. I inferred
+no missing product yield, catalyst, procedure or role.
+
+I provisioned an isolated CPU RXNMapper 0.4.3 environment. Slow NFS small-file
+installation was diagnosed and stopped; local temporary build/cache storage
+resolved that bottleneck. I froze resolved packages/model files, persisted a
+hash-verified private environment bundle and ran it from Slurm node-local storage.
+The main project environment, amide outputs and old mapping cache stayed unchanged.
+
+Job 421718 completed exit 0:0 in 1:25 (MaxRSS 642270K). The existing `to_map`
+reduced two occurrences to one unique mapping input; mapping succeeded without
+failures in 28.969 seconds including cold startup. Both occurrences passed the
+structural substitution check, but neither passed the evidence gate: two lacked
+recognised Pd evidence, one was a general procedure and one lacked eligible yield.
+These are overlapping reasons, not three disjoint groups. I verified the final
+occurrence artifact hash against the manifest. No training positives were approved.
+
+Local regression ran 199 passes/one existing skip in 12.12 seconds; focused Ruff
+and diff checks passed. Reproduction uses the absolute server scratch job script
+and a fresh output generation; complete commands, package/artifact digests and
+limits are in `scratch/bh_pilot_20261116/RESULTS.md`. No protected data, broad
+corpus scan, fitting, commit or additional security delegate was used. The paper
+was registered with its unread/unarchived original status. Next is a frozen small
+experimental-document expansion, not weakening evidence to create positives.
+
+## 2026-11-16 — Bounded fresh mapping authorised; mapper environment missing
+
+I received approval to map at most 1,000 document-cleared BH pilot reactions if
+a compatible cache could not be found. A wider metadata search located the old
+RXNMapper-0.4.3 cache under the server's `University/Phd/Dataset/Datasets/derived`,
+outside the migrated project. Its existing mapping report names software versions
+and an old dirty revision, but not a checkpoint identity or canonicaliser digest.
+I did not fabricate that provenance, load cache rows or declare compatibility.
+
+I checked the project and available base Miniconda Python environments: neither
+has RXNMapper, and the prior separate mapper environment was absent at the
+checked user locations. A metadata-only OPRD filter found 34 possible documents,
+not document-cleared inputs or positives. No reaction source content or held-out
+outcomes were opened. I installed nothing, downloaded no model and performed no
+mapping or fit. I am asking permission for an isolated pinned mapper environment
+before proceeding; the 1,000-reaction cap and private-output restrictions stand.
+
+## 2026-11-16 — BH code deployed and synthetically validated on Reaction
+
+I restored key-based SSH access and verified that extraction job 415539 completed
+with exit 0:0 and a fully disposed 43,525-file inventory. This is extraction
+completion, not training eligibility. I compared 49 existing pipeline/dependency/
+test-configuration files and both instruction files between machines, then
+transferred the nine previously absent BH files using a no-overwrite operation
+and verified their SHA-256 hashes. I changed no existing amide outputs or remote
+source files and installed nothing.
+
+I submitted bounded synthetic acceptance job 421713 (2 CPUs, 4 GiB, three-minute
+limit). It completed with exit 0:0: 199 tests passed, one skipped, 11 dependency
+warnings in 37.96 seconds of pytest runtime; sacct reports 39 seconds elapsed
+and batch MaxRSS 363450K. The log is under the server project's
+`private/bh_validation/20261116/synthetic_421713.log`. Reproduce with the same
+nine test modules listed in the 14 November implementation entry, disabling
+pytest's cache and setting PYTHONPATH to the server project's src and scripts.
+
+I found no artifact-bound pilot-clearance or mapping-compatibility metadata in
+the bounded project-private search. I did not open real reaction content or
+held-out outcomes, generate mappings, run a real-data baseline, fit a model or
+approve positives. The deployment and search boundaries are recorded in
+`scratch/bh_pilot_20261116/STATUS.md`. Next is to locate a reviewed compatible
+cache or ask Luka to approve fresh bounded mapping after document screening.
+
+## 2026-11-14 — Narrow BH baseline implemented and synthetic checks completed
+
+I implemented the agreed bounded BH adapter, cache validation, reaction gate and
+`bh-mol-v1` standardiser, reusing canonicalisation and rxnutils while leaving amide
+behaviour unchanged. I retained occurrence evidence and rejected/unknown states;
+no row is training-approved and evaluation clearance remains not performed.
+The protocol and CLI contracts are in `docs/design/bh-baseline.md`.
+
+I incorporated two independent reviews (Claude and GPT; two security reviewers
+total), fixing formula-metal matching, procedure variants, source-hash-bound
+clearance, duplicate JSON keys and amine scope. The final reviewer found an
+import-before-snapshot provenance gap. I moved project imports behind the initial
+snapshot, required a fresh process, bypassed existing bytecode caches during eager
+imports and checked source again immediately afterwards and after processing.
+CLI tests now use fresh subprocesses; synthetic helper tests cover snapshot
+mismatch, preloaded-module rejection and restoration of import settings.
+
+I ran `.venv/bin/pytest tests/test_bh.py tests/test_bh_cli.py
+tests/test_standardise.py tests/test_standardise_table.py tests/test_clean.py
+tests/test_mapping.py tests/test_classify.py tests/test_reaction_smiles.py
+tests/test_io.py -q --tb=short`: 199 passed, one existing skip in 10.55 seconds,
+with the existing CGRtools/pkg_resources deprecation warning. Focused `ruff check`
+on the seven new source/test files, `mypy --follow-imports=silent` on the five
+source/script files and `git diff --check` passed. These checks establish only
+synthetic correctness/regression coverage, not real-corpus throughput or chemical
+evidence quality. Security review was source-only Cloudflare guidance mode, not a
+dynamic audit pass; no further independent review of the final bootstrap patch
+was requested. I read no production/protected data, ran no mapper or fit, made no
+server change and committed nothing. Next requires an explicitly authorised,
+bounded real-data pilot with verified source and cache clearance.
+
+## 2026-11-14 — Priority methods supplements received and reviewed
+
+I archived the twelve additional user-supplied paths, retaining ten new distinct
+files (four SI PDFs and six HTML supplements) and linking two byte-identical
+article duplicates to existing archived copies. I verified source/archive hashes
+and saved the manifest externally. I reviewed the methods, including rendered
+Fitzner query diagrams, Liu reaction-centre pseudocode and Gimadiev's invalid
+reaction example. I inspected HTML titles/script dependencies without executing
+the files or using embedded observations. I saved the findings in
+`docs/literature/notes/2026-11-14-supplement-methods-addendum.md` and updated the
+register: all three priority missing SI are now available. The strongest useful
+addition is Liu's product-disconnection/isomorphism check; its all-zero-reactant
+fingerprint negatives are not our virtual U. The SI still leave implementation
+details unspecified. I requested an independent Claude Fitzner/Gimadiev review;
+its returned findings will be reconciled separately. I changed no pipeline code,
+corpus or eligibility rule and performed no fits or protected-data reads. Next I
+will consolidate the evidence into the minimal protocol with Luka's scope decisions.
+
+## 2026-11-14 — Supplied extraction and curation papers: usefulness review
+
+I reviewed the supplied seven articles and three SI PDFs for extraction,
+BH/amidation curation, standardisation and PU credibility. I combined a GPT
+methods/integration pass with an independent Claude chemistry-methods review
+and checked disputed claims against the supplied articles. I rendered Genheden
+SI Figure S1, which was absent from the text-only review. I saved page-anchored
+findings and proposed reuse/non-reuse decisions in
+`docs/literature/notes/2026-11-14-extraction-standardisation-paper-review.md`
+and linked the note from the literature register. Text derivatives remain beside
+the originals in the external archive. These papers support a staged adapter
+and evidence-aware pipeline, not automatic approval of the Gemini corpus or
+prospective PU uplift. Fitzner/Liu/Gimadiev SI remain unavailable; Ai SI is also
+absent. I changed no pipeline code, processed no reaction corpus and performed
+no fits, installs, remote operations or protected-data reads. Next I will use
+the missing priority SI and Luka's decisions to freeze the minimal protocol.
+
+## 2026-11-14 — Project literature register and supplied PDF archive
+
+I registered the extraction/standardisation literature in
+`docs/literature/README.md` and added Luka's standing literature-registration
+rule to `AGENTS.md`. I archived the ten supplied Downloads PDFs under
+`/Users/lukapraprotnik/University/Phd/PU_memos/papers/extraction_protocol_20261114/`
+without moving or changing the source files. The import comprises seven main
+articles and three SI PDFs. Each PDF parsed with `pdfinfo`; first-page text was
+checked with `pdftotext -f 1 -l 1`. Original and copied SHA-256 values agree for all
+ten entries in `user_supplied_manifest.json`. None matched the bytes of a PDF
+already in that collection; distinct versions are retained. The archive now has
+13 PDFs plus six repository XML full texts. Recheck any listed pair with
+`shasum -a 256 <source_path> <archive_path>` using the manifest's absolute source
+path and the collection directory plus `archived_file`.
+
+The supplied Fitzner PDF is an accepted manuscript; OpenChemIE's published
+article is retained separately from its preprint. Gimadiev's main article is now
+available. The new PDFs/SI have not received a full methods review. Fitzner,
+Liu and Gimadiev methods SI are still missing. No pipeline, dataset, eligibility
+policy or protected evaluation record was changed. Next: obtain the remaining
+methods supplements and review the newly available methods before implementing
+extraction/standardisation choices. This is an archive/instructions-only change;
+focused review checks hashes, provenance, version labels and external PDF
+routing, not a software security or full scientific-validation certification.
+
+## 2026-11-11 — Supervised fixed-amine acid-transfer workflow implemented
+
+I implemented the user-approved next stage with ChatGPT authoring and two separate
+Claude Opus architecture/code reviews. I kept PAYN as provisional amine nomination
+and left the existing selected twelve-amine/eight-acid pilot unchanged. The new
+experimental workflow lives in `scratch/acid_transfer_20261111/`; the specification
+is `docs/design/payn-acid-transfer.md`. This is software preparation, not a real
+target-outcome fit or a chemistry result.
+
+I separated label-free protocol preparation from outcome access, implemented the
+amine-only/additive/one-interaction logistic ladder, acid-blocked development
+diagnostics, explicit one-time model freezing, new-acid/same-amine prediction and
+panel-conditional tie-aware evaluation. Private Parquet output uses the existing
+licence guard. Source, dependency, protocol, input and prediction hashes check
+accidental drift; local timestamps and a model-choice lock are not independent
+preregistration. Claude's input-serialization and OPEN-sentinel findings were
+addressed, with additional regression tests and shared-writer hashing.
+
+All verification used synthetic outcomes and temporary private artifacts, including
+a synthetic eight-acid/twelve-amine matrix and CLI round-trip. Reproduce with
+the following command (82 tests passed):
+`.venv/bin/python -m pytest scratch/acid_transfer_20261111/test_workflow.py tests/test_io.py -q`;
+lint with `.venv/bin/ruff check scratch/acid_transfer_20261111` and
+`.venv/bin/ruff format --check scratch/acid_transfer_20261111`.
+
+The supplied protocol remains intentionally OPEN: measured outcomes, endpoint,
+identity/descriptor definitions and provenance, recipe, assay/retest policy,
+prospective sampling frame and practical-benefit gate are required before a real
+run. Invalid assays stop the run rather than becoming failures or silently dropped
+cells. No Chemlex TEST/HiTEA, raw corpus or other experiment outcomes were read;
+no production code, prior pilot selection, dependency or Git history was changed.
+Next: resolve and freeze those laboratory inputs, measure the first matrix, then
+make one explicit model choice before a genuinely new-acid panel is unblinded.
+
+
+## 2026-11-11 — GC–MS/Polyarc-FID qualification plan prepared
+
+I prepared the user-agreed analytical follow-up around the Glorius pyGecko workflow (10.1039/D4DD00347K), correcting the earlier assumption that every product requires an individual response curve. I selected six structural challenge cases from the frozen matrix, without reading scores/outcomes, and generated hypothetical neutral amidation formulas, exact masses and carbon counts. Private artifacts: `experiments_20261111/private/payn_gc_compatibility/`; protocol: `docs/design/payn-gc-polyarc-compatibility.md`.
+
+This is a preparation, not an analytical pass: stock recovery, intact-product GC transfer, peak identity/separation and near-threshold reporting must be checked using the lab SOP. No chemistry or injections were run; no model or matrix changed. Exact selected pairs synthesized during qualification must be flagged as previously measured. The20% endpoint remains provisional. Ruff passes and stock identities were read from the frozen selected-compound table only.
+
+Reproduce with `uv run python scratch/payn_gc_compatibility_20261111/prepare.py --compounds /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261111/private/payn_matrix_12x8/selected_compounds.parquet --output NEW_PRIVATE_OUTPUT`. Next: obtain the current analytical SOP/method and available reference material, then carry out the bench qualification outside the96 slots.
+
+
+## 2026-11-11 — Literature-grounded common HATU plate recipe proposed
+
+I recovered all627 HATU-positive linked procedure texts from ORDerly and checked the source-index/dataset-ID join. These are623 flat pairs and97 dataset identifiers, not97 independent papers. Temperature/time are present for457/418 records, jointly335. The25°C/8h numerical mode (88 records) is affected by ORDerly's room-temperature/overnight normalization;239 texts mention overnight. I did not establish a modal complete recipe or manually curate all627 procedures.
+
+I checked a complete published HATU/DIPEA/DMF procedure (Mudasani2025,10.1016/j.bmc.2025.118116, p3) and relevant training-linked patent procedures (EP1989188B1§0254; EP2763990B1§0271). The proposal keeps1:1.2:1.5:3 acid/amine/HATU/DIPEA and2h ambient reaction, operationalizes25°C, and explicitly proposes0.10M instead of the source0.20M for common-stock dispensing. This dilution is not exact replication or demonstrated optimization. Proposed10µmol/100µL stock arithmetic was checked; stock solubility/salt form, timing, quench and quantitative endpoint remain open. Selected chiral protected acids motivate explicit stereochemical limits. No new fit, outcome read, substrate selection or assay execution occurred.
+
+Proposal: `docs/design/hatu-plate-condition-proposal.md`. PDFs and source hashes: external `PU_memos/papers/hatu_conditions_20261111/`; private linked evidence: `experiments_20261111/private/hatu_plate_conditions/`. Reproduce into a new private output with `uv run python scratch/hatu_plate_conditions_20261111/audit.py --data-root /Users/lukapraprotnik/University/Phd/Dataset/Datasets --output NEW_PRIVATE_OUTPUT`. Ruff passes. Next: lab feasibility of proposed stocks/salts and analytical method, then execution freeze; do not reinterpret UV area as assay yield.
+
+
+## 2026-11-11 — Fixed-amine matrix comparison coverage and prospective analysis draft
+
+I checked feasibility of the user-approved comparison holding the twelve selected inventory amines fixed. I froze a coverage protocol before reading only pair-key columns from the frozen matrix and HATU U. None of the twelve amines occurs in that saved roster: 0/96 selected cells and zero complete twelve-amine acid columns are covered. I therefore did not read endpoints or substitute a Chemlex amine group. This exact prospective matrix cannot be evaluated retrospectively from the saved Chemlex data.
+
+I recorded the prospective estimand, missingness reporting, within-amine diagnostics, limits of additive/interaction analysis, substrate-resampling sensitivity and final freeze requirements in `docs/design/payn-matrix-prospective-analysis.md`. The stock/assay/endpoint fields remain open; no lab recipe, physical layout or new fit was invented. Next: obtain assay details and stock confirmation, then freeze execution artifacts. This all-model matrix has no random-policy comparator.
+
+Reproduction: `uv run python scratch/payn_matrix_acid_check_20261111/check.py --selected /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261111/private/payn_matrix_12x8/selected_pairs.parquet --roster /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_hatu/u.parquet`. Script reproduced counts; Ruff passed. Private evidence/report/manifest: `experiments_20261111/private/payn_matrix_acid_check/`.
+
+## 2026-11-10 — ADR035 provisional full-inventory transductive training completed
+
+**Context.** Luka requested execution of literature-P/inventory-U PAYN. Because stock and assay
+remain unconfirmed, I recorded a pre-fit amendment for a provisional historical-inventory run;
+no assay-ready plate is selected. Numerical settings remain those of ADR035.
+
+**Done.** I retained all 11261 frozen P. Before fitting, identity/fingerprint checks
+rejected 11 inventory rows representing 4 flat acids and 1 flat amine; 24 remaining duplicate
+rows were collapsed by deterministic stereo-key representative. The 266247 grid
+pairs lost 231 P overlaps and 34
+development pairs by identity only, leaving 265982 U across 513 acids
+and 519 amines. New P∪U mask: 4094 bits. Five classifier +
+regressor fits used all P and all U, seeds 0–4. U spy weight q=0.042337451; RN regression
+weight=.1q=0.004233745. No old Chemlex model/mask, new endpoint read or tuning.
+
+**Result.** Per-seed RN fractions: [0.942342, 0.949824, 0.947053, 0.932958, 0.935966]. All U per-seed scores and their mean are stored privately.
+Diagnostic top32 includes 8 amines, largest share
+14/32; mean pairwise seed overlap
+19.0/32; cutoff tie mass=1.
+These are label-free diagnostics, not chemical success measurements or final plate membership.
+
+**Verification.** Ten tests pass: spy/threshold/weights, RN=none/all, P restoration, identity
+exclusion/ambiguity, feature mask, actual weight forwarding, synthetic CatBoost run and tamper
+rejection. Ruff passes. Independent feature/model reproduction on 257
+pairs has max errors [0.0, 0.0, 0.0, 0.0, 0.0]; all RN memberships, spy scores,
+means, mask and input/fit manifests verified. P is unchanged; no test/HiTEA access.
+
+**Artifacts.** `/Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_inventory_provisional` contains frozen inputs/source, ten models, full scores, diagnostics,
+independent audit and `presentation/report-sl.md` with regenerating commands. Source is in
+`scratch/payn_inventory_20261110`. New experiment only; historical runs remain immutable.
+
+**Interpretation/next.** The full-U computation is complete; usefulness remains unmeasured.
+Confirm usable stock and assay/endpoint before final prospective selection. Any change in U
+requires a new input freeze and transductive refit. No final M/Q/R selection or laboratory work,
+commit or push occurred.
+
+---
+
+## 2026-11-10 — User selects literature-P / inventory-U transductive pilot
+
+**Context.** Luka explicitly chose literature P plus laboratory inventory U rather than
+transferring the existing Chemlex-U-trained model. I prepared ADR035 and updated the prospective
+pilot accordingly. The objective is user-selected; numerical settings are a proposed protocol,
+not a trained or outcome-validated recipe. Assay conditions and endpoint remain unresolved.
+
+**Done.** I specified all frozen P and all eligible inventory U in every seed (0–4), new spies,
+new feature mask on P∪U, and new CatBoost models. Source weights in the spy classifier are
+P/spies=1, U=q=n_P/n_U. Regression weights are P=1, RN=.1*q, giving total RN/P mass=.1*n_RN/n_U.
+For nominal 11261 P and 284602 U, q=0.03956754, RN per-row weight=0.00395675; final counts must
+come from confirmed stock, identity deduplication and exclusions, not this illustration.
+Exact P–U pairs are removed from U; P remains unchanged. All U is scored in-sample as intended
+for transductive deployment. Old Chemlex-trained models/masks are not reused. No RN/weight tuning,
+new benchmark read, descriptor search or silent U subsampling is part of this protocol.
+
+**Verification.** Nine arithmetic edge cases (equal/unequal source sizes, zero/half/all RN)
+confirm source mass and RN/P ratio formulas. This is not an implementation test or a model fit.
+Historical manifests are untouched; the amended draft is saved separately under
+`experiments_20261110/private/payn_inventory_protocol` with hashes and arithmetic checks.
+
+**Interpretation.** Inventory U, all P and normalized weights are explicit adaptations. The
+65/96 development observation does not validate their combination. Nearly all-RN remains a
+reported degeneracy, not a reason to select another method without a protocol amendment.
+The 32/32/32 prospective pilot and its limited power remain unchanged.
+
+**Next.** Confirm usable inventory and assay/endpoint, then implement/test ADR035 and freeze
+P/U before fitting; freeze models/scores/selection/analysis before assays. No training, compound
+selection, laboratory execution, commit or push occurred.
+
+---
+
+## 2026-11-10 — Prospective planning: 96-slot pilot, assay still unresolved
+
+**Context.** Luka asked me to continue after the same-roster B6 comparison and confirmed 96
+reaction slots excluding controls/technical repeats. Assay conditions and the success endpoint
+are not yet known. I prepared `docs/design/payn-prospective-pilot.md` as a draft, not an accepted
+or assay-frozen protocol.
+
+**Done.** I specified M=top32, Q=random with M's amine quotas, R=global random32. Cross-policy
+overlap is allowed and measured once, preserving membership and covariance; no comparator
+excludes model picks. This is a top32 pilot, not replication of top96. The draft distinguishes
+transferring existing Chemlex-U-trained models from a new inventory-U transductive fit; I asked
+Luka to clarify that target before roster scoring. No stock identities or outcomes were printed.
+Inventory metadata confirms 1067 rows (529 acids, 538 amines), report dated 2026-10-21; schema
+has no amount, purity or usable-stock verification. These counts do not establish current supply.
+
+**Result.** Illustrative two-sided normal-approximation power, independent groups, alpha=.05,
+32/group, baseline .29: +10/+15/+20 percentage points yield powers .133/.236/.372. Independent
+sample sizes per group for 80% are 352/161/93. Baselines .10/.50/.65 and assumed design effects
+1/1.5/2 are retained as sensitivity scenarios, not fitted effects. Three mathematical checks pass;
+Ruff passes. No real endpoint was read or statistical model fitted.
+
+**Interpretation.** 32/32/32 is an effect-estimation/feasibility pilot, not a well-powered modest-
+effect confirmation. Exact cluster/overlap-aware power and analysis coverage require a roster
+and selection. Endpoint, meaningful effect, laboratory conditions and usable inventory remain
+unresolved. No compounds were selected, no new model trained, no assay run and no test/HiTEA read.
+
+**Artifacts/regeneration.** External `experiments_20261110/private/payn_prospective_planning`
+contains a hashed planning snapshot, protocol copy, scripts and `power_scenarios.json`.
+
+```sh
+uv run pytest -q scratch/payn_prospective_20261110/test_power.py
+uv run python scratch/payn_prospective_20261110/power.py --output NEW_PRIVATE_DIR/power_scenarios.json
+```
+
+**Next.** Resolve the transfer target and assay definition, confirm usable stock, then prepare
+label-free roster/scores and a final pre-assay freeze. No commit or push.
+
+---
+
+## 2026-11-10 — Frozen B6 comparison: top-96 advantage remains uncertain
+
+**Context.** Luka authorized the next same-roster B6 comparison after Claude/ChatGPT aggregation.
+**Done.** I reused historical B6 validation scores without reranking or changing the rule, projected
+onto ADR033's 2611 frozen U pairs. Stereo duplicates agree and B6 is constant within flat amine.
+I froze protocol, scores and source before joining only the existing endpoint snapshot. The same
+agreement filter leaves N=2610, successes=761. No training, original Chemlex/test/HiTEA read,
+coefficient changes, seed selection or post-result blending occurred.
+
+**Result.** B6 expected hits96=51.80952, precision=.53968, enrichment=1.85095, pooled AUC=.82301.
+Its top tie contains 189 pairs, with all 96 slots uniformly distributed in expectation across that
+tie (six amines). Within-amine AUC=.5 and matched excess=0, as required. RN0.1=65 hits;
+RN0.1 minus B6=+13.19048, 95% paired acid×amine bootstrap [-28.34700,48.50582].
+P-only minus B6=+3.19048 [-36.42323,37.43355]. All 2000 resamples valid; seed20261110.
+
+**Interpretation.** RN0.1 has a higher observed top-96 yield, but superiority to B6 is unproven,
+not equivalent. B6's stronger pooled AUC does not imply a stronger top-96 policy. The amine-only
+rule's concentrated, tied top makes a distinction between expected tie-broken policy performance
+and one realized plate essential. This remains spent-validation development evidence, conditional
+on historical eligibility and fitted scores; no automatic candidate promotion.
+
+**Verification/artifacts.** Three new synthetic tests pass (duplicate rejection, exact tie/null
+checks, identical-score paired bootstrap); Ruff passes. Frozen outputs: `/Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_b6`.
+Report: `presentation/report-sl.md`; aggregates: `evaluation/results.json`. Regenerate with:
+
+```sh
+uv run pytest -q scratch/payn_b6_20261110/test_b6.py
+uv run python scratch/payn_b6_20261110/compare.py prepare --run NEW_PRIVATE_RUN --improvement /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_improvements --historical /Users/lukapraprotnik/University/Phd/Dataset/Datasets/derived/private/scores/amide_coupling/HATU_DIPEA_DMF/baselines.parquet
+uv run python NEW_PRIVATE_RUN/source/compare.py assess --run NEW_PRIVATE_RUN
+```
+
+**Next.** Design/power a prospective global and amine-quota-matched policy comparison. No new
+assay, cross-fit or descriptor model was run. No commit or push.
+
+---
+
+## 2026-11-10 — More P and lower RN weight: the gain is mainly amine selection
+
+**Context.** Luka authorized the two-candidate experiment selected after independent Claude and
+ChatGPT research: train P-only on all P, and reduce the regression weight of the existing PAYN
+RN to 0.1. I fixed the protocol in ADR034 before fitting and reading the saved endpoints.
+
+**Done.** I reused ADR033's frozen inputs and verified its manifest, keeping its outputs unchanged.
+Candidate A uses every one of the 11,261 literature P pairs in each fit. Candidate B uses exactly
+ADR033's five P draws and their ordering, RN memberships and zero targets; only the RN weight is
+changed from 1 to 0.1. Both use seeds 0–4, the same CatBoost 1.2.10 settings, binary Morgan features
+and column mask. Each primary score is the mean of the five predictions. The old model predictions
+were reproduced from reconstructed features before each new fit (absolute tolerance 1e-12).
+No spy model was refitted, no parameter was tuned and no seed was selected by outcome.
+
+Ten new synthetic tests pass, including actual sample-weight forwarding, all-P inclusion,
+matched-random tie handling, within-amine AUC against explicit weighted pair enumeration and
+replication, paired bootstrap, and a full synthetic fit/freeze/evaluate run. Ruff passes.
+Four reused baseline modules remain byte-identical to the frozen source; the copied evaluator
+only changes imports to package-relative form. Experiment code remains in scratch; no production
+src or project dependency changes were made.
+
+**Freeze.** 36 files frozen at 2026-11-10T13:16:57.750452+00:00, manifest SHA256
+`f270807b9347eb5d56ba60efb14b61282e1ee1c8a4bf55fe3efb0d350fec84a9`.
+After verification, the separate evaluator read ADR033's private endpoint snapshot once. It did
+not reopen original Chemlex, test or HiTEA. The old and new run/evaluation/presentation manifests
+were all verified after completion. N=2,610 and 761 successes remain unchanged.
+
+**Result.** Mean-prediction rankings, k=96:
+
+| Method | Hits | Enrichment | Amine-matched random hits | Excess hits | Within-amine AUC |
+|---|---:|---:|---:|---:|---:|
+| All-P regressor | 47 | 1.6791 | 40.8579 | +6.1421 | .55643 |
+| Frozen sampled-P regressor | 55 | 1.9649 | 46.5401 | +8.4599 | .58138 |
+| PAYN RN weight 0.1 | 65 | 2.3222 | 64.3387 | +0.6613 | .46156 |
+| Frozen PAYN RN weight 1 | 48 | 1.7148 | 52.1167 | -4.1167 | .46047 |
+| Frozen P-vs-U | 45 | 1.6077 | 54.1228 | -9.1228 | .44179 |
+
+Primary paired hits differences (95% substrate bootstrap): all-P minus sampled-P = -8
+[-25.6621, 10.5889]; downweighted PAYN minus original PAYN = +17 [2.0842, 29.6830].
+Downweighted PAYN precision=.67708, 95% [.40541,.87266]; enrichment=2.32219,
+95% [1.46605,3.14390]. Its amine-matched excess interval is [-12.1873,10.6584];
+within-amine AUC interval [.35410,.57432]. Both contain the corresponding null.
+All-P per-seed hits: 44,45,43,44,48. Downweighted PAYN: 54,61,57,59,64.
+No cutoff ties in the five primary rankings. 70 amines permit within-amine positive/negative
+comparisons. All 2,000 resamples were valid for every reported statistic.
+
+**Interpretation.** Downweighting RN improved observed overall top-96 performance against its
+frozen comparator, with the conditional paired interval above zero. However, almost all its
+observed success is matched by random acid selection within the same selected amines. There is
+no demonstrated improvement in acid choice within an amine. More P did not improve the observed
+top-96 count, although that paired difference is uncertain. These are post-result development
+diagnostics, not fresh independent validation or a deployment guarantee. I made no further change.
+
+**Artifacts and regeneration.** `/Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_improvements` holds source, ten new models, frozen input projections,
+reference and new scores, config, manifests and diagnostics. `evaluation/results.json` contains
+all seed results, matched analyses and paired intervals; `presentation/report-sl.md` is the report.
+`presentation/comparison.png` and `.svg` are the scientific plots.
+
+```sh
+uv run --with catboost==1.2.10 pytest -q scratch/payn_improvements_20261110/test_candidates.py
+uv run ruff check scratch/payn_improvements_20261110
+uv run --with catboost==1.2.10 python scratch/payn_improvements_20261110/train.py --baseline /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_transductive --output /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_improvements
+uv run python /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_improvements/source/assess.py --run /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_improvements
+uv run --with catboost==1.2.10 python /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_improvements/source/present.py --run /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_improvements
+```
+
+A rerun needs a fresh output directory. **Next:** report the result and its amine-selection
+limitation; any new method change is a separate experiment. No commit or push was made.
+
+---
+
+## 2026-11-10 — Original-style PAYN transductive development diagnostic
+
+**Context.** Luka authorized execution of the Claude/ChatGPT aggregated protocol (ADR 033):
+literature P, existing Chemlex validation pairs as U, original in-sample spies and final yield
+regression, followed by a single frozen-score outcome join. This is spent-validation development
+diagnostics, conditional on the historical outcome-dependent selection of the validation population.
+
+**Done.** I counted allowed input projections before coding, wrote the protocol and 14 synthetic
+tests, and implemented the experiment in `scratch/payn_transductive_20261110/`. All tests pass,
+including the unmodified upstream PAYN threshold/RN methods, deterministic synthetic CatBoost fits,
+and an end-to-end synthetic fit/freeze/join. Ruff passes. CatBoost 1.2.10 is used via uv --with,
+without editing project dependencies or production src. I preserved the pre-existing journal edits.
+
+I deduplicated P 11,396 -> 11,261 and U 2,615 -> 2,611 on flat pairs; P/U overlap is zero.
+Five seeded P samples of 2,611 pairs use seeds 0–4, 20% spies, tolerance .05, depth 6,
+1,000 trees, learning rate .05 and no validation set, early stopping or optimization. All models
+score the complete U in sample. Primary scores are means across draws, never selected draws.
+The old derived/ root is read-only; an attempted output mkdir there failed before any training.
+I left it protected and used a new dated private output root instead.
+
+**Freeze.** 41 files were frozen at 2026-11-10T12:33:31.600382+00:00, before outcomes.
+Freeze manifest SHA256: `265e60bffde702c75efa78e568024c4a8e5439ec802178f20b4f4d480449bb24`.
+The separate evaluator verified all hashes and read the validation endpoints once. No test or
+HiTEA file was accessed. The run and evaluation manifests were verified again after completion.
+
+**Result.** One duplicate flat pair has conflicting existing labels and was excluded by the
+predeclared rule. N=2,610; 761 successes; prevalence 29.1571%; random expected hits@96=27.9908.
+
+| Method | Hits@96 | Precision@96 | Enrichment@96 | ROC-AUC |
+|---|---:|---:|---:|---:|
+| PAYN | 48 | .5000 | 1.71485 | .58792 |
+| P-only yield regressor | 55 | .57292 | 1.96493 | .55954 |
+| P-vs-U classifier | 45 | .46875 | 1.60767 | .58639 |
+
+PAYN enrichment 95% pigeonhole interval [0.97222, 2.53408]; precision [0.27167, 0.73363].
+Paired precision differences: PAYN-random [-.00740, .42539], PAYN-P-only [-.33430, .21759],
+PAYN-P-vs-U [-.14117, .16467]. All 2,000 bootstrap resamples were valid. No cutoff ties in the
+three primary rankings. RN shares over the draws: .997319, .995787, .998085, .996936, .995787.
+PAYN per-draw hits: 43,47,43,48,52; P-only: 20,44,48,41,32; P-vs-U: 47,50,49,47,49.
+Mean-prediction rankings are not averages of per-draw hit counts.
+
+**Interpretation.** PAYN descriptively enriches the top 96 versus random by 1.71x, despite almost
+all U being RN. The substrate-bootstrap interval includes no enrichment, and this read establishes
+no clear advantage over P-only or P-vs-U. P-only has the largest observed top-96 count. This is
+neither calibrated yield prediction nor independent confirmation; no protocol is retuned afterward.
+
+**Artifacts and regeneration.** Private run: `/Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_transductive`.
+Frozen code: `source/`; models, input projections, seed membership, scores, config and environment
+are in the run. `evaluation/` contains results and the private endpoint snapshot;
+`presentation/report-sl.md` gives the user-facing report and `presentation/top96.png` the chart.
+Commands from the repository root (a rerun must use a new output directory):
+
+```sh
+uv run --with catboost==1.2.10 pytest -q scratch/payn_transductive_20261110/test_protocol.py
+uv run ruff check scratch/payn_transductive_20261110
+uv run --with catboost==1.2.10 python scratch/payn_transductive_20261110/fit.py --datasets /Users/lukapraprotnik/University/Phd/Dataset/Datasets --output /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_transductive
+uv run python /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_transductive/source/evaluate.py --run /Users/lukapraprotnik/University/Phd/Dataset/Datasets/experiments_20261110/private/payn_transductive
+```
+
+**Next.** Report this diagnostic as executed; any further method comparison is a new development
+experiment. No commit or push was made, and historical scores were not overwritten.
+
+---
+
+## 2026-11-08 — Two candidate designs pass the label-free gates; none is shown to carry chemistry (the day's second entry)
+
+**Context.** The entry below showed that PAYN's spy rule, with literature P and the plate as U, calls all of the
+plate negative. Luka asked for different designs to be tried, using the papers in his Downloads folder. I gave one
+brief to a Claude agent and a GPT agent, who worked independently: `scratch/briefs/phase2c_designs_brief.md`. The
+setting was set (a), five draws, PAYN in-sample, labels not read. Each agent added a random-feature control, to show
+what a blind design looks like on the gates.
+
+**Done.** The code and aggregates are in `scratch/claude/designs/` (see its `out/summary.md`) and in
+`scratch/gpt/designs/`. For example:
+
+    uv run --with catboost --with optuna python scratch/gpt/designs/run_designs.py --design NAME
+
+**Result.** Values are medians of G1 / G2 / G3 / G4. The gates are G1 0.05–0.70, G2 ≥ 0.50, G3 ≥ 0.50 and
+G4 ≤ 0.70. Where both agents ran a design, the values are Claude | GPT.
+
+| design | gates (G1 / G2 / G3 / G4) | P vs plate AUC |
+|---|---|---|
+| ECFP (control) | 0.998 / 0.036 / 0.850 / 0.415 \| 0.997 / 0.036 / 0.879 / 0.534, G1 and G2 fail | 1.000 |
+| random features (control) | 0.057 / 0.634 / −0.004 / 0.013 \| 0.056 / 0.696 / 0.057 / 0.011, G3 fails | 0.50 |
+| random code per substrate (Claude) | 0.999 / 0.018, fail | 1.000 |
+| `morgan_centre` | 0.802 / 0.321 \| 0.792 / 0.330, fail | 0.97 |
+| `morgan_near`, descriptors, neighbourhood P on ECFP (t 0.2–0.35) | G1 0.87–0.997, fail | 0.995–1.000 |
+| mixed U (plate + literature U k10), ECFP | 0.269 / 0.732 / 0.493 \| 0.221 / 0.527 / 0.487, G3 fails | 0.9999 |
+| **mixed U, `morgan_centre`** (Claude) | **0.236 / 0.768 / 0.637 / 0.133, all pass**; set (b): 0.266 / 0.769 / – / 0.195 | 0.965 |
+| **neighbourhood P t = 0.4, `morgan_centre`** (GPT) | **0.571 / 0.795 / 0.946 / 0.148, all pass**; set (b): 0.428 / 0.802 / – / 0.130 | 0.886 |
+| adversarial feature pruning (Claude) | 0.122 / 0.446 / 0.769 / 0.043, G2 fails; scores almost constant | 0.80 |
+
+**Interpretation.** Where the agents overlap, they agree. Claude's random code per substrate is the clearest result:
+a code that only tells substrates apart, with no chemistry, already separates P from the plate at AUC 1.000. Because
+P and the plate share almost no substrates, no choice of features alone can close the gap. The two designs that pass
+change something else. One changes what U is (mixed U). The other narrows what P is: only 166 literature pairs whose
+acid and amine both have a plate neighbour at Tanimoto ≥ 0.4, against 2,615 U on set (a) and 2,929 on set (b).
+
+Neither is shown to carry chemistry, and the gates cannot show that. The random control passes G1 and G2 while
+knowing nothing. Mixed U puts about 100,000 literature U against 2,615 P, which is far from PAYN's 1:1. It is close
+to the old pipeline, whose within-amine AUC was 0.50. Its plate scores barely vary within an amine (SD 0.003 against
+0.008 overall), so I expect it to repeat that 0.5. The neighbourhood design rests on 166 positives. A label-free gate
+passed by a weak model is not a working model.
+
+**Next.** Luka decides. My proposal: each agent reruns the other's candidate. Then a labelled control on open data
+with a built-in shift between P and U, so that I can see whether either candidate ranks positives above negatives
+where the answer is known. Only then an ADR 033 with one design, and the single declared development read on
+validation.
+
+## 2026-11-08 — PAYN's spy rule marks almost all of the plate as reliable negative (label-free)
+
+**Context.** The entry below predicted from P against U AUC 0.9999 that the spy rule would put nearly all of the
+plate U below the threshold. A prediction is not a measurement, so I measured it. I gave one brief to a Claude
+agent and a GPT agent, who worked independently: `scratch/briefs/phase2b_rn_share_brief.md`. Each followed PAYN's
+code: 20 % spies, threshold = the spy score at index `int(n * 0.05)`, clip at 0.5, RN when score `<=` threshold.
+Each used ECFP r=2 with 2 × 2,048 bits and CatBoost at depth 6, 1,000 iterations, learning rate 0.05, no Optuna.
+There were five draws, seeds 0–4, and two variants: PAYN in-sample, and cross-fit (ADR 016). Labels were not read.
+
+**Done.** For example, for the GPT agent:
+
+    uv run --with catboost --with optuna python scratch/gpt/rn_share/measure.py --set validation
+    uv run --with catboost --with optuna python scratch/gpt/rn_share/measure.py --set inventory
+
+**Result.** The two agents agree to within the draw range on every gate. Values are median over five draws, Claude
+/ GPT.
+
+| U | variant | G1 RN share (gate 0.05–0.70) | G2 mixed amines (≥ 0.50) | G3 stability (≥ 0.50) | G4 size (≤ 0.70) |
+|---|---|---|---|---|---|
+| validation 2,615 | in-sample | 0.999 / 0.999 fail | 0.027 / 0.027 fail | 0.851 / 0.851 pass | 0.455 / 0.441 pass |
+| validation 2,615 | cross-fit | 1.000 / 1.000 fail | 0.000 / 0.000 fail | 0.827 / 0.837 pass | 0.423 / 0.418 pass |
+| inventory 11,396 | in-sample | 0.929 / 0.935 fail | 0.444 / 0.406 fail | not measurable | 0.016 / 0.024 pass |
+| inventory 11,396 | cross-fit | 0.954 / 0.956 fail | 0.340 / 0.346 fail | not measurable | 0.025 / 0.034 pass |
+
+The clip at 0.5 was never used. On validation, the 99th percentile of U scores (0.11–0.16) lies below the 5th
+percentile of spy scores (0.16–0.42). Before drawing, 335 inventory rows whose flat pair is also in P were dropped.
+
+**Interpretation.** The prediction holds, now as a measurement. The threshold is not the cause; the gap between
+spies and U is. On the plate, the spy step calls all of U negative and leaves nothing to learn. Cross-fitting raises
+the threshold and makes it worse, not better. G3 and G4 pass, but a stable ranking that sends all of U to negative
+picks no wells. This is a spike with fixed settings, not the formal phase 6 run. Optuna would change the depth and
+the learning rate, not the 0.9999 separation it rests on. **The port as designed, with literature P, ECFP bits and
+the plate as U, cannot work.**
+
+**Next.** Luka decides between a redesign (a new ADR before any measurement under it) and stopping, with B6 and the
+negative results as the outcome.
+
 ## 2026-11-07 — Literature P and plate U are almost perfectly separable (phase 2 counts, label-free)
 
 **Context.** Before any code of the PAYN port (U = the plate's candidate pairs), the plan asks for counts, a
@@ -2540,3 +3442,28 @@ uv run python scripts/recount_condition_bins.py ~/University/Phd/Dataset/Dataset
 without merging). Open: counter-ion acids as false amides; carboxylate/ammonium blind spots; whether the
 ~4,000 couplings with unrecorded conditions can be positives; final standardisation choice (rxnutils vs
 chython) is still ADR 001 in `docs/design/rebuild.md`.
+
+
+## 2026-11-10 — HATU-restricted literature PAYN development read
+
+User authorized restriction to HATU/DIPEA/DMF P. Frozen brief in `scratch/payn_hatu_20261110/protocol.md`; private run `experiments_20261110/private/payn_hatu`. P 627→623 flat pairs; no U overlap. Same frozen U2611, evaluate2610/761 successes; original mask/settings/RN weight1. Five seeds use all623 HATU P; size control draws623 from all11261 P, no replacement. No time/temperature matching, extra agents allowed, family-specific max yields.
+
+PAYN HATU hits96=38 (AUC .5679), size control48 (.6453), original48 (.5879). Primary HATU−size difference −10, paired 2000 acid×amine bootstrap95% [−39.39,+14.08]; HATU−original [−38.27,+18.77]. HATU P-only16 vs size-control39. HATU PAYN amine-matched expectation40.13, excess−2.13, within-amine AUC .4564. No demonstrated benefit from condition restriction; differences uncertain and spent-validation only.
+
+15 synthetic tests pass. Independent full-U reproduction of30 prediction vectors and10 RN sets exact. Inputs/source frozen before fit, scores before one saved endpoint join. No test/HiTEA, tuning, RN.1 or promotion. Report and regeneration commands: private `payn_hatu/presentation/report-sl.md`.
+
+
+## 2026-11-11 — Provisional 12-amine × 8-acid inventory matrix
+
+User confirmed full model-selected96 matrix, replacing first-plate M/Q/R allocation. New design `docs/design/payn-matrix-pilot.md`; historical three-policy draft marked superseded. No retraining or endpoint reads. Frozen inventory mean scores, eligible U only, deterministic258-start alternating best-subset search. Selected8 acids/12 amines, all96 pairs eligible. Mean score75.1994 (uncalibrated), range70.6707–82.1210; valid upper-bound gap0.290639 score units/cell, no global-optimality claim. Per-seed optimizations share70–80 pairs with primary matrix.
+
+Three synthetic optimizer tests pass including exhaustive small-grid checks, forbidden cells, negative scores and determinism. Ruff passes; post-refactor selection exactly reproduces frozen keys/objective, manifest verified. Compound identities and96 scores in external private `experiments_20261111/private/payn_matrix_12x8/report.md` and keyed Parquets. Logical matrix only, not dispensing positions: stock quantities, physical forms, assay and endpoint remain unconfirmed. This matrix has no random-policy comparator and does not by itself establish prospective enrichment.
+
+
+## 2026-11-11 — Matched HATU PAYN local-descriptor experiment
+
+Authorized scoped ADR036 experiment: same P623/U2611, five seeds/spies/settings and RN weight1; append22 local graph/charge/missingness columns to Morgan4094 for both stages. One unsupported sodium-containing amine charge retained as NaN plus flag; no structural or roster changes.
+
+On the same2610/761 saved endpoints, PAYN hits96 38→49, AUC .568→.720. Paired2000 acid×amine bootstrap difference +11,95% [-4.12,+34.63]. P-only16→16; P-vs-U27→52 (+25,[+2.06,+45.51]). Random expectation27.99. Augmented PAYN amine-matched expectation57.88, excess−8.88, within-amine AUC .473 [.362,.587]: no demonstrated acid-ranking improvement or unique spy benefit. Spent-validation development result, no promotion or inventory refit.
+
+Three feature tests and Ruff pass; original seed0 parity exact. Audit reproduced15 score vectors/five RN sets/thresholds exactly, with unchanged original P/spies/Morgan. Inputs/source and then scores frozen before saved endpoint join. Private report: experiments_20261111/private/payn_hatu_descriptors/presentation/report.md.
