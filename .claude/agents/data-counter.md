@@ -42,7 +42,7 @@ counts.
 - Write only inside `scratch/` (git-ignored). Never create or edit anything in `src/`, `tests/`,
   `scripts/`, `configs/` or `docs/`.
 - Never write under `Datasets/raw/`. Anything derived from Pistachio goes under a `private/` folder.
-- Never read Chemlex rows with `both_unseen == "test"` (the TEST side) and never read HiTEA; count on
+- Never read Chemlex rows with `both_unseen == "test"` (the TEST side) and never read outcomes of bh-hte-ood (its `labels`/yield columns; ADR 041 allows structure only); count on
   the train side or on the full file's aggregate columns only when the brief says the count is
   split-agnostic. If the brief asks for the test side, refuse and say why (CLAUDE.md §6, §8).
 - Never print Pistachio rows into the conversation; counts only.

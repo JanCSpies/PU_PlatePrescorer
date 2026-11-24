@@ -22,7 +22,7 @@ the ADRs in `docs/decisions/`, and the newest `LAB_JOURNAL.md` entry for the cur
 - One standardisation function for P, U and TEST; every row carries `std_version`.
 - Identity by canonical SMILES + InChIKey and by canonical reaction key, never by string.
 - Licensed data (Pistachio) only under `private/`; Chemlex-derived tables never committed; TEST
-  (Chemlex both-unseen test side, HiTEA) is read once at the end and never tuned on.
+  (Chemlex both-unseen test side; JnJ25 of bh-hte-ood, ADR 041) is read once at the end and never tuned on.
 - Plain functions and frozen dataclasses; a class only for shared state; no registries, factories,
   ABCs or "generic" helpers before a third concrete case exists; functions about 40 lines, five
   parameters, modules about 300 lines.

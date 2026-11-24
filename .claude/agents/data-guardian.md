@@ -42,7 +42,7 @@ Read CLAUDE.md §2, §4, §6, §8, §9 first. Then run the checklist. Quote comm
 - No secrets, tokens, or e-mail addresses other than the author field in `pyproject.toml`.
 
 **C. Leakage and test discipline**
-- `grep -rn '"test"' src scripts` and `grep -rn "both_unseen\|hitea\|HiTEA" src scripts`: every
+- `grep -rn '"test"' src scripts` and `grep -rn "both_unseen\|bh_hte\|labels\|JnJ25" src scripts`: every
   read of a test split must be inside the final-evaluation path described in
   `docs/design/modeling.md`, not in feature building, model selection, thresholding or counting.
   A test-side read anywhere else is BLOCK.

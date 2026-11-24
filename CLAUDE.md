@@ -19,7 +19,7 @@ the plate hit rate** — including for reaction classes with **no existing HTE d
 feasibility from positive-only data (under revision). This project uses real literature positives,
 a virtual U and real reporting bias, and validates **prospectively**.
 
-**Validation:** validation split → held-out public HTE test, touched once (Chemlex, HiTEA) →
+**Validation:** validation split → held-out public HTE test, touched once (Chemlex; JnJ25 of bh-hte-ood, ADR 041) →
 **prospective plate, model-picked vs random**, model and scores frozen and committed before any
 well is run.
 
@@ -141,7 +141,7 @@ The prototype became unreadable through leftover files. These rules prevent it.
 
 ## 9. Data and licences
 
-- Raw HTE sets (Chemlex, HiTEA) and literature corpora are **never committed**; read in place.
+- Raw HTE sets (Chemlex, bh-hte-ood) and literature corpora are **never committed**; read in place.
 - Open: ORD, ORDerly, USPTO, CHORISO, CJHIF, NiCOlit (MIT).
 - **Chemlex is CC BY-NC-ND 4.0** (its authors' licence): free to use; no row of it or table derived
   from it goes into git or a fixture; at publication we ship the code that rebuilds them.
@@ -193,7 +193,7 @@ three rounds and security auditing at two subagents total.
 **Order for a piece of work:** scout → counter → architect (if the design is missing) → Luka agrees
 the rule → verifier writes tests → main session writes code → verifier runs the gates → pr-reviewer →
 guardian → scribe → git-curator (on Luka's word) → repo-steward before "ready". A guardian BLOCK or a
-reviewer BLOCKER stops the commit. Agents never read the Chemlex test side or HiTEA.
+reviewer BLOCKER stops the commit. Agents never read the Chemlex test side, nor bh-hte-ood beyond its structure (ADR 041).
 
 **Provenance.** Split from a shared Glorius-group working tree; foundational commits by
 **Florian Boser** remain attributed in `git log`.
