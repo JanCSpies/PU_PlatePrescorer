@@ -6,7 +6,7 @@ Status: draft · 2026-10-01 · restructured 2026-10-09 (ADR 002)
 
 Turn any literature reaction file into positives `P`: pairs of substrates per reaction class × condition
 family, every molecule in one consistent form, deduplicated across sources, with provenance. HTE sets
-(Chemlex, HiTEA) go through the same stages and become benchmark labels; they are never training data.
+(Chemlex; JnJ25 of bh-hte-ood, ADR 041) go through the same stages and become benchmark labels; they are never training data.
 The model side (unlabeled space `U`, features, models, plate design) starts from these tables.
 
 ## Principles
@@ -256,15 +256,21 @@ limit; codex found it, `free -g` alone shows 460 GB). Hence:
 
 ## Mapping — global, cached
 
+**Literature run, stages 3–5 per distinct reaction (ADR 043, 2026-11-18).** For the literature,
+stages 3, 4 and 5 (and 6) run once per `rsmi_hash` in one table for all sources
+(`reactions/3_mapped`, `reactions/4_clean`, `reactions/5_classified`, `reactions/6_standardised`),
+with no `record_id` or `licence`. Stage 7a joins back to records through `<source>/2_rsmi`
+(`record_id → rsmi_hash`) and `<source>/1_records` (yield, year, source, licence). Benchmarks keep
+the per-source layout below. The sections below describe the functions, which both layouts call.
+
 - `rxnutils/data/mapping.py` (rxnmapper 0.4.3) is called directly with the RXNMapper environment's
   Python (3.12, torch, transformers, `setuptools<81`, rxnutils installed without dependencies), so its
   `confidence`, `--batch` and `--mapper_batch_size` are kept.
 - The cache is append-only files `derived/cache/rxnmapper-<version>/part-*.parquet` with
-  `rsmi_hash, rsmi, mapped_rsmi, confidence`; licensed reactions go to
-  `derived/private/cache/…`. Lookup: open cache, then private.
+  `rsmi_hash, rsmi, mapped_rsmi, confidence`; one cache for all sources (ADR 040).
 - `scripts/map_shard.py` maps one shard (one SLURM array task) and writes one new part file; no file is
   ever edited, so parallel tasks are safe.
-- `to_map(stage2_tables, cache)` lists the reactions not yet in the cache, and
+- `to_map(stage2_batches, cache)` yields the reactions not yet in the cache, once each, and
   `map_reactions(items, mapper)` maps them with the mapper as an argument: tests use a fake; a small fixture of
   open rows is mapped once for real and kept in `tests/data/`; one test marked `rxnmapper` runs only when
   `RXNMAPPER_PYTHON` is set.
@@ -272,6 +278,34 @@ limit; codex found it, `free -g` alone shows 460 GB). Hence:
   unchanged); counted per source. Token length (RXNMapper's limit is 512 tokens) is not recorded
   yet: 15 failures in 625,664 ORDerly reactions did not call for it.
 - Verified on 500 Chemlex rows (2026-10-09): 0 failures, 500/500 roles, ~20 reactions/s on CPU.
+
+**At full scale (agreed with Luka 2026-11-18, counted by both agents).** Of 10,677,454 distinct
+literature reactions, 515,019 are cached and 10,162,435 are to map; about 10.6k (0.1 %) exceed 512
+tokens. Measured: 271 reactions/s on one A40 at batch 64, model load about 10–15 s.
+1. **One cache** `derived/cache/rxnmapper-<version>/` (ADR 040): no open/private split; no
+   `private/cache` exists on either machine (checked 2026-11-18), so none is read.
+2. `scripts/map_missing.py SOURCE... --paths P [--shard-size 100000]` reads only `rsmi_hash, rsmi`
+   of each source's `2_rsmi`, in batches, and only the `rsmi_hash` column of the cache. Each missing
+   hash goes once, first-seen order, into `todo/shard-NNNNN.parquet` of 100,000 rows (about 102
+   shards). Numbering starts after the highest existing part; if `todo/` already holds shards, it
+   stops (they would be queued twice).
+3. `scripts/map_shard.slurm`: a SLURM GPU array, task `i` maps shard `FIRST + i` with
+   `map_shard.py` (A40, 4 cores, `--mem=16G`, at most 6 at a time). `configs/paths/cluster.yml`
+   sets `mapper_batch_size: 64`.
+4. **Pilot first:** one shard of 100,000 mixed reactions; it measures reactions/s, the failure
+   share and the cost of reactions over 512 tokens. Only then is the array released, and a
+   `too_long` reason or a different `TIMEOUT` (now 1800 s per shard) is decided from the pilot.
+   **Pilot result (2026-11-19).** The full shard-00150 (Pistachio) on a 3090 hit the 1800 s timeout,
+   nothing cached. Measured on its first 10,000 rows through the production path
+   (`scratch/phaseA_pilot_20261119/probe.py`): A40 178 reactions/s, A6000 32, 3090 33 (both on
+   worker.product_1, so the node, not the card); 1 failure in 10,000 on each. Decided: A40 only,
+   `TIMEOUT` stays (100,000 rows ≈ 560 s), no `too_long` reason (its cost is already in the speed).
+5. **Stage 3 for the literature** (ADR 043): `scripts/mapped.py --reactions SOURCE... --paths P`
+   writes `reactions/3_mapped.parquet` (`rsmi_hash, rsmi, mapped_rsmi, confidence`), one row per
+   distinct hash of the sources, read part by part from the cache with Arrow (no Python dict).
+   Failed mappings go to `reactions/3_mapped.rejected.parquet` with `record_id = rsmi_hash`,
+   reason `mapping_failed`. A hash missing from the cache stops the run; a hash cached twice stops
+   it too. The per-source mode (`mapped.py SOURCE`) stays for benchmarks.
 
 ## Stage 4 — clean (rxnutils)
 
@@ -282,6 +316,45 @@ reaction keys come later from standardised molecules, so both are left out. Reje
 `no_reactant`, `no_cgr`; one-reactant reactions go on (classify rejects them as `no_formed_bond`). Desalting and neutralising stay off (ADR 001). After `reactants2reagents`, every
 molecule that gives no atom to the product is a reagent (Schneider; Gimadiev 2021): this is where roles
 and the reagent side come from for every source.
+
+**At full scale (agreed with Luka 2026-11-19, counted by both agents,
+`scratch/phaseB_counts_20261119/`).** One core cleans 49–72 reactions/s (the CGR step), about 54
+core-hours for 10.68 M; peak RSS about 0.5 GB per 20k rows. USPTO rejects 4.5 % (`no_product`
+4.4 %), ORDerly 0–0.005 %, `no_cgr` 1 in 80k, no silent loss. The CPU queue is full (about 2,000
+jobs pending), so many small tasks fill the gaps better than one large job.
+1. Input `reactions/3_mapped.parquet` (ADR 043); it holds no failed mapping, so a null
+   `mapped_rsmi` stops the run (ValueError) instead of becoming a new reason.
+2. `clean_table(mapped, pipeline, ids=...)`: `ids` are the identity columns kept, the first is the
+   reject key. Benchmarks keep `("record_id", "licence", "rsmi_hash")`; the literature passes
+   `("rsmi_hash",)`, so its rejects have `record_id = rsmi_hash`, as in stage 3.
+3. `scripts/clean.py --reactions ROOT --task I [--rows 100000]`: one SLURM array task cleans rows
+   `[I·rows, (I+1)·rows)` of `3_mapped`, read in batches of 20,000 (one progress line each), with
+   rxnutils' `global_apply.max_workers = 1` (its default, swifter, would spread over the node). It
+   writes `reactions/4_clean/part-IIIII.parquet`, `part-IIIII.rejected.parquet` and
+   `part-IIIII.report.json`, each atomically (`.partial`); an existing part stops the task.
+4. `scripts/clean.slurm`: partitions `CPU_Express,CPU`, 1 core, `--mem=4G`, no concurrency cap
+   (as many cores as the queue gives), about 107 tasks of about 30 minutes.
+5. `scripts/clean.py --reactions ROOT --check` sums the parts: kept + rejected = rows of
+   `3_mapped`, every hash once, and writes `reactions/4_clean.report.json`. Stage 5 reads the
+   folder of parts.
+6. Two tasks first, checked, then the rest.
+
+**After review (both agents, 2026-11-19).**
+- A task holds `fcntl.flock` on `part-IIIII.lock`: `srun` without `-n 1` started one task twice
+  on the cluster, and both wrote the same `.partial`. A second copy now stops ("already running").
+- The task report, written last and atomically (`write_report` renames a `.partial`), marks a
+  finished task. A part without a report is discarded on retry; part and report together stop it.
+- Each task report records `stage3` (rows, bytes, `mtime_ns` of `3_mapped`). `--check` removes an
+  old `4_clean.report.json` first, and requires: unique hashes in `3_mapped`; every part with a
+  report naming a config and the current `stage3`; one config for all parts, written as
+  `part_configs`; every hash once.
+- A task skips the row groups before its range using the footer row counts, instead of decoding
+  all earlier rows from the shared disk.
+- **Pilot (2026-11-19, 200k USPTO rows, old code):** 2 tasks of 100k, 26 and 29 minutes, 0.38 and
+  0.46 GB; kept 96,317 and 96,348, `no_product` 3,615 and 3,480, `no_reactant` 67 and 47, `no_cgr`
+  1 and 1. The new code was then run end to end on 4,000 rows (lock, sbatch task, `--check`).
+- Not coded (no case in the data): a zero-row `3_mapped`; an empty per-source input; a config
+  edited while a task runs (only I change configs; its hash is read after parsing).
 
 `cgr_dynamic_bonds` counts bonds formed + broken (not bond-order or charge changes). Verified
 2026-10-09: 498/500 Chemlex at 2, the 2 mis-mapped ones at 4. Also to count here (Gimadiev 2021):
@@ -318,6 +391,53 @@ Verified by cases (acid + amine, carboxylate, ammonium, sulfonamide, Weinreb, hy
 samples: ORDerly 141 couplings (121 at 2 dynamic bonds); the old crude rule's 137 differ by 6
 non-couplings it counted (reductive methylation, alkylation, Boc protection, oxadiazole, imide) and
 NH4+ couplings it missed. Chemlex 9,370 (9,356 at 2; 6 mis-mapped ones are `no_class` here).
+
+**At full scale (agreed with Luka 2026-11-23, counted by both agents,
+`scratch/phaseC_counts_20261123/`).** On the 10,548,989 rows of `reactions/4_clean`: amide 531,642,
+BH 304,496, both 670, `no_formed_bond` 3,213,233, `no_class` 6,484,119, and 16,169 rows the old
+parser crashed on because a dative bond (`->`) contains the field delimiter. All 16,169 have three
+intact fields through stages 3 and 4 (`scratch/phaseC_counts_20261123/dative_audit.py`).
+1. **One reaction splitter.** `ingest/record.py` gets `reaction_fields(rsmi)`: splits on `>` not
+   preceded by `-`, and raises ValueError unless there are exactly three fields. Every
+   `split(">")` in `src/` calls it. Dative rows are kept: expected to add 586 BH, 9 amide, 3,534
+   `no_formed_bond` and 12,040 `no_class` (sum 16,169).
+2. **Identity columns.** `classify_table(cleaned, rules, ids=...)` follows `clean_table`: benchmarks
+   keep `("record_id", "licence")`, the literature passes `("rsmi_hash",)` and its rejects have
+   `record_id = rsmi_hash`.
+3. **BH graph check is recorded here and applied in stage 7.** A class YAML may set
+   `exact_product_check: true` (BH). The check moves from `standardise/bh.py` to `classify/`, since
+   imports point one way, and its behaviour does not change. New column `graph_status`:
+   `not_checked` (classes without the check), `confirmed`, or the check's reject reason. Stage 5
+   rejects nothing on it. Stage 7 uses `confirmed` for the primary BH positives (ADR 037); a
+   pre-registered validation view also admits `[2]` with the same constitution ignoring stereo
+   and allowing a salt coproduct (about 8,687 reactions). Anchor on the old rows: of the 251,508
+   BH rows at two dynamic bonds, 240,817 are confirmed.
+4. **Layout.** `scripts/classify.py --reactions ROOT --task I` classifies `4_clean/part-IIIII`
+   into `reactions/5_classified/part-IIIII.{parquet,rejected.parquet,report.json}`. Same safeguards
+   as stage 4 (lock, report written last, unfinished part discarded), in one shared helper rather
+   than a copy. `--check` requires every part present, one set of class configs, the current
+   `4_clean` part identity, and that matched and rejected hashes together equal `4_clean`, each
+   hash in exactly one of the two. About 45 s and 0.4 GB per part; `scripts/classify.slurm`.
+5. **Not in stage 5.** No scope widening (acid chlorides, esters, azoles, aryl fluorides,
+   triflates; charged BH amines would add 513 reactions). Mapper confidence and NameRxn are audits,
+   not filters. The amide "new R–C(=O)–N in the product" check belongs to stage 7, so `fits_roles`
+   and Chemlex do not change; its effect after `[2]` is counted before it is coded.
+
+**After review (both agents, 2026-11-23).** `--check` needs `4_clean.report.json` to agree with the
+parts on disk, the same part names in both folders, each part's files to match the identity in its
+report, and each part to cover exactly its own `4_clean` part (one part in memory at a time). A task
+stops if its input part or a class file changes while it runs. A retry removes an orphan report.
+
+**Result (2026-11-23, 107 tasks, at most 1 min 3 s and 0.40 GB each, `--check` passed).** Of
+10,548,989 reactions: 836,063 matched (amide 531,651, BH 305,082, both 670), `no_formed_bond`
+3,216,767, `no_class` 6,496,159; every anchor above holds exactly. 842,684 rows, because a reaction
+can match with more than one substrate pair. BH at two dynamic bonds: 251,972, of which 241,266
+`confirmed` and 10,706 not; no reaction is `confirmed` at another count
+(`scratch/phaseC_counts_20261123/stage5_final_audit.py`).
+
+**Open for stage 6.** A dative Pd reagent gets `no_inchikey`, which nulls the whole condition key, so
+stage 7 would find no Pd and reject the recovered reaction as `no_required_element`. Count and agree
+the fix in Phase D. Stage 6 also still expects `record_id` and `licence` and drops `graph_status`.
 
 ## Stage 6 — standardise
 
@@ -369,9 +489,68 @@ condition key means no reagent was reported (ORDerly sample: 62 of 141 couplings
 or solvents at all, 11 only HCl); null means a reagent could not be read.
 
 **BH through stage 6 (agreed 2026-11-17).** `scripts/standardise.py` picks the standardiser from the
-class YAML's `std_version` (`bh-mol-v1` → `standardise/bh.py`), so BH positives from the new adapters
-reach 7a through the same pipeline; the narrow `bh_run.py` flow is then retired. Needs its own count
-and tests before code.
+class YAML's `std_version` (`bh-mol-v2` → `standardise/bh.py`, ADR 045), so BH positives from the new
+adapters reach 7a through the same pipeline; the narrow `bh_run.py` flow is then retired.
+
+### Stage 6 at full scale (agreed with Luka 2026-11-24)
+
+Counted first by two independent agents on the 842,684 rows of `reactions/5_classified`
+(`scratch/phaseD_counts_20261123/{claude,codex}/memo.md`); both agreed on every number below. The
+rules implement those counts and nothing more.
+
+1. **A rejects table replaces `required()` stopping the stage.** `required()` would stop on 399 amide
+   and 7,516 BH rows, mostly BH products written with a `.`; none of them is among the BH rows
+   confirmed at two dynamic bonds. A row that fails standardisation is written to
+   `6_standardised.rejected.parquet` with its reason and its `rsmi_hash`, and the stage continues.
+   The counts in `rebuild.md` Stage 6 above, which said no row fails, were measured on ORDerly and
+   Chemlex only and do not hold for the full corpus.
+2. **The BH element rule reads the raw reagent side of the mapped reaction**, not the condition key.
+   The condition key drops counter-ions and is null when any reagent is unparsable, which loses Pd on
+   4,714 of the confirmed two-bond BH rows, 2,388 of them with a yield of at least 20. Reading the
+   raw reagent side instead raises the BH pairs from 24,434 to 26,518, which is 8.5 %. The condition
+   key itself is unchanged. Stage 6 writes a new column `reagent_elements`, the sorted distinct
+   element symbols of the raw reagent side, and **null when any reagent fragment cannot be parsed**.
+   **The element rule of stage 7a point 1b then fails closed on null:** a class that names
+   `required_elements` or `excluded_elements` rejects the row with `unreadable_reagents`, so an
+   unreadable reagent side is never read as "no Pd" and never as "Pd present". Amide names neither,
+   so it is unaffected.
+3. **The amide product check runs at the formed bond**, and it lives where the formed bond is already
+   known: stage 5, as a class rule beside BH's `exact_product_check`, recorded in `graph_status` and
+   gated in stage 7. The SMARTS is `[#6][#6X3](=O)[#7]` and it must match the bond the reaction
+   forms, not anywhere in the product. Checking the whole product (P1) fails 2,472 of 416,205 rows;
+   the formed-bond check (P2) removes 774 of about 133,800 pairs, 637 of them formamides. This means
+   stage 5 is re-run; it costs about one minute per task over 107 tasks.
+   **Interface.** The amide YAML gets one key, `formed_bond_smarts: "[#6][#6X3:1](=O)[#7:2]"`.
+   Atom `:1` is role A's reacting atom (the acyl carbon), `:2` role B's (the nitrogen), and the two
+   must be bonded in the pattern; a pattern without exactly those two marked, bonded atoms stops the
+   load. Stage 5 writes `graph_status = "confirmed"` when, for some formed bond the class's roles fit,
+   the product has a match of the pattern with `:1` and `:2` on that bond's two atoms, and
+   `formed_bond_not_amide` otherwise. A class with neither this key nor `exact_product_check` stays
+   `not_checked`; a class with both stops the load. Duplicate non-zero atom maps give
+   `invalid_atom_mapping`. The status is per (reaction, class), not per substrate pair as the count
+   was. The two differ only when one reaction holds two role bonds belonging to different pairs, one
+   an amide and one not. A two-dynamic-bond row can form two bonds (Codex's review, 2026-11-24:
+   formic acid and ethylenediamine closing a ring), so this is not ruled out by construction. It is
+   ruled out by measurement instead: **after the stage-5 re-run, the per-pair verdict of the count is
+   recomputed on the same frozen inputs and proxy filters, keyed by reaction and ordered substrate
+   pair, and every disagreement is listed.** If there are any, the status moves to per pair.
+   **Stage 7a gates on it:** a class with a product check keeps a row as a positive only when
+   `graph_status == "confirmed"`; a missing status fails closed. `positives/build.py` does not read
+   `graph_status` yet, so until stage 7a is rebuilt the 774 pairs are not yet removed.
+4. **Formamides stay out of the amide class.** They match the amide SMARTS but their acid is formic
+   acid, which is not the chemistry the plate will run. 637 pairs.
+5. **Ammonia counts as an amine.** `NH4+` appears as the amine of 10,742 amide rows; after
+   neutralisation it is ammonia, and an ammonia coupling is a real amide coupling.
+6. **The ids are `rsmi_hash`** (ADR 043), and `graph_status` and `clean_rsmi` are carried through
+   unchanged for stage 7 to gate on (ADR 037).
+7. **A BH product written as a salt is read by the same `bh-mol-v2` policy as the substrates**
+   (agreed with Luka 2026-11-24, `scratch/bh_product_salts_20261124/memo.md`). Of 7,478 BH products
+   with a `.`, v2 accepts 4,927; the rest stay rejected. None of them is `confirmed` (all are
+   `unsupported_component_count`), so stage 7a gains no positive pair. They are kept because they
+   are known reactions: their 4,182 pairs, 3,375 of them new, are subtracted from U as known pairs.
+
+Verification: rows in equals rows out plus rejected, per part and in total; the reject reasons are
+counted and reported; the Phase C and Phase D anchors above are reproduced exactly.
 
 ## Stage 7a — positives
 
@@ -425,6 +604,31 @@ one molecule now merge (a sulfonate and its acid; acarbose). Class amide_couplin
 1,942, 39.2 %. Chemlex's own `one_unseen` split treats acarbose as two amines (one train, one test):
 4 split conflicts. A noise ceiling as ROC-AUC is left for the baseline step.
 
+### Validation sets, and what may be decided on them (ADR 046, 2026-11-24)
+
+Each class has one validation set we may read as often as needed, and one test read once on a frozen
+model: amide AIChemEco → Chemlex, BH JACS.25 (`Merck 2025` in the bh-hte-ood CSV) → JnJ25. **This
+list is written before the first read; anything not on it is not decided on a validation set.**
+
+1. Which unlabeled space to use: the ADR 015 literature sampler, uniform, popularity, or (if ADR 047's
+   open item is adopted) the size-matched variant.
+2. The number of draws to average, and whether eight is enough for a stable top 96.
+3. Whether the BH single-reactive-site rule of ADR 047 item 4 helps or only costs positives.
+4. The feature set and the learner, among the candidates already named in `docs/design/modeling.md`.
+5. Whether the model beats the named baselines: popularity, nearest neighbour, TACIT (ADR 044), and —
+   if ADR 047's open item is adopted — heavy-atom count alone.
+
+Not decided on a validation set: any threshold or rule belonging to a test set, and anything about
+the prospective plate after the model is frozen. **Every read is logged in `LAB_JOURNAL.md` with its
+date and reason.** Before AIChemEco is read at all, its acids and amines are compared with Chemlex's
+by InChIKey; a large overlap sends the question back to Luka (ADR 046 point 5). The same report
+covers JACS.25 against JnJ25, where the overlap is already measured as zero of 357 aryl halides and
+zero of 348 amines.
+
+A failure means different things in the two BH sets: in JACS.25 a pair failed under its one condition
+set, in JnJ25 under all 4 to 672 of them. A validation score is never quoted as an estimate of the
+test score.
+
 ## Work plan
 
 Each step: count the cases in the data first, then tests, then code; verified on samples; LAB_JOURNAL
@@ -443,7 +647,7 @@ entry; commit only when Luka asks.
 | 7 | `benchmarks/labels.py`, `benchmarks/measurements.py`, `configs/benchmarks/chemlex.yml`, `scripts/benchmark.py` | done 2026-10-09 (8,735 / 28.1 %; old check 8,454 rows / 28.3 % reproduced; old script deleted) |
 | 8 | `positives/`, `io.write_table`, leakage counts | done for open sources 2026-10-09 (full ORDerly: 28,158 pairs, 1,177 HATU_DIPEA_DMF); the private run waits for Pistachio |
 | 9 | adapters uspto, choriso, journals (`read_journals`), pistachio; `yield_from_text`; `run_pipeline.py`; `configs/paths/cluster.yml`; sharded GPU mapping; BH via stage 6 | each adapter verified on a sample and its count; the positives per class compared with a re-runnable scratch count by InChIKey pair, every scratch-only pair with an `src` reject reason; grid of 20 scratch-only and 20 src-only pairs per class checked by hand |
-| 10 | HiTEA adapter + `classes/buchwald_hartwig.yml` | end to end; allowed dynamic bonds set from HiTEA counts; licence of each HTE source in `docs/literature/notes/` (ADR 005; HiTEA rows were in the prototype's training corpus, the rebuild reads no prototype table) |
+| 10 | bh-hte-ood adapter (JnJ25 only, ADR 041) + `configs/benchmarks/bh_hte.yml` + `classes/buchwald_hartwig.yml` | structure count first (no outcomes); replicate rule; authors' 10 % label; main test and both-substrates-unseen subset; training reactions of the eight source papers removed by DOI; overlap by InChIKey at substrate, pair and reaction level (HiTEA is no longer a separate test) |
 
 ## Open questions
 
@@ -468,7 +672,7 @@ fitting; no test/HiTEA reads, no historical-output replacement. See ADR 033 for 
 - Cluster: RXNMapper environment, GPU and SLURM setup for the mapping shards.
 - Stage 4 runs ~150–280 reactions/s on one core (CGR via SDF): ~1–1.5 days for 20 M reactions, so it
   needs sharding on the cluster too.
-- Allowed dynamic bonds for Buchwald–Hartwig: from HiTEA counts in step 10.
+- Allowed dynamic bonds for Buchwald–Hartwig: from counts in step 10 (literature positives, or the test set's structure only; ADR 041).
 
 ## Narrow BH baseline (14 November 2026)
 
