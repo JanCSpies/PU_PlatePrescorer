@@ -5,6 +5,203 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-24 — Unlabeled-space counts, ADRs 045–047, amide formed-bond check, stage 6 on all 842,684 rows
+
+**Context.** Stage 6 was designed for a corpus in which no row fails standardisation. That was
+measured on ORDerly and Chemlex only. Before running it on `reactions/5_classified`, I wanted three
+things settled: how the unlabeled space is built (asked 2026-11-23), whether the amide class gets a
+product check like BH has, and what happens to BH products written as salts. Two agents (Claude,
+Codex) counted independently each time; I reconcile.
+
+**Done.**
+- Read four papers (agent summaries, not yet checked by me, in `docs/literature/notes/`):
+  `kato-2019-pu-selection-bias.md`, `sakai-2019-pu-covariate-shift.md`, `wierich-2026-tacit.md`,
+  `neves-2026-bh-ood.md`.
+- Counts for the unlabeled space: `scratch/u_space_counts_20261124/{claude,codex}/memo.md`
+  (briefing in `brief.md`). BH product salts: `scratch/bh_product_salts_20261124/memo.md`. Amide
+  parity: `scratch/amide_check_parity_20261124/memo.md`.
+- Three ADRs, accepted today:
+  - 045: `bh-mol-v2` reads salts (replaces `bh-mol-v1` for BH substrates and products).
+  - 046: each class gets one open validation set and one test read once (amide: AIChemEco, then
+    Chemlex; BH: JACS.25, then JnJ25).
+  - 047: the training U comes from the literature, the plate frame is only the target. Items 8
+    (size-matched U) and 9 (size-only baseline as a mandatory guard) I decided later the same day;
+    ADR 047 says so in its own section.
+- Code, as described, not pasted:
+  - `bh-mol-v2` in `src/platepu/standardise/bh.py`: counter-ion allowlist in
+    `configs/classes/buchwald_hartwig.yml`, accepted only when one neutral fragment is left.
+    Unreadable SMILES give `unparsable` first. A typo in the allowlist stops the load.
+  - Amide formed-bond check: `formed_bond_smarts` in `configs/classes/amide_coupling.yml`, in
+    `src/platepu/classify/{matching,graph,engine}.py`.
+  - Stage 6 table, rejects and parts: `src/platepu/standardise/table.py`, `reagent_elements` in
+    `molecule.py`, `scripts/standardise.py`, `scripts/standardise.slurm`.
+- Two reviews, pr-reviewer and Codex, independent. Reconciled: `uniquify=False`, a match cap,
+  duplicate atom maps give `invalid_atom_mapping`, strict YAML, `unparsable` first. One mistake was
+  mine: `rebuild.md` claimed a two-bond amide row forms exactly one bond. It can form two (formic acid
+  with ethylenediamine closing a ring). Corrected in `docs/design/rebuild.md`, Stage 6 at full scale,
+  point 3.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest`.
+- Stage 5 re-run on Reaction: `sbatch --array=0-106%32 scripts/classify.slurm` (job 447179), then
+  `scripts/classify.py --reactions ROOT --check`. Old output kept as
+  `reactions/5_classified.pre-amide-check-20261124`.
+- Parity of the new amide status against the per-pair count: `scratch/amide_check_parity_20261124/parity.py`.
+- Stage 6 pilot on part 0, then the full run: `sbatch --array=1-106%32 scripts/standardise.slurm`
+  (job 447474), then `scripts/standardise.py --reactions ROOT --check`.
+
+**Result.**
+
+Gates (`uv run pytest`):
+
+| | n |
+|---|---:|
+| passed | 1,424 |
+| skipped | 1 |
+
+Unlabeled space, from `scratch/u_space_counts_20261124/{claude,codex}/memo.md` and
+`scratch/research_u_space_20261123/`; the figures are the ones written in ADR 047:
+
+| finding | number |
+|---|---|
+| Spearman, record count vs median yield, amide per source | +0.02 to +0.04 |
+| same, BH per source | +0.05 to +0.08 |
+| same, BH with Pd and no Cu/Ni (31,303 pairs) | −0.03 to +0.07 |
+| CHORISO `yield_pct` exactly 0.0 | 984,893 of 2,224,239 |
+| effective sample size of full-structure importance weights | 0.03–0.24 % (Codex), 0.02–6 % (Claude) |
+| effective sample size of weights on heavy-atom count only | 9–21 % |
+| ROC-AUC, literature frame vs stock frame, all features | 0.93–0.97 |
+| same, heavy-atom count alone | 0.86–0.92 |
+| top-96 overlap of two U draws, amide / BH | 48 % / 20 % |
+| same, mean of 8 draws | 69 % / 75 % |
+| BH pairs with the single-reactive-site rule | 26,043 → 18,028 |
+
+Command for the CHORISO check: `scratch/u_space_counts_20261124/main/choriso_yield.py`. The pooled
+Spearman +0.17 I saw first was a composition effect, so it is not used.
+
+BH salts in the stockroom (ADR 045, count C of the same memos). The two agents do not agree on the
+total, and I do not pick one:
+
+| | Claude | Codex |
+|---|---:|---:|
+| BH role rows | 1,316 | 1,323 |
+| refused by `bh-mol-v1` (`fragment_ambiguous`) | 104 | 111 |
+| recovered by stripping and neutralising | 98 | 89 |
+| literature pairs that merge under v2 | 15 of 207,755 | 12 of 215,003 |
+| pairs that split | 0 | 0 |
+
+BH product salts (`scratch/bh_product_salts_20261124/memo.md`, snapshot of the working tree, md5s in
+`snapshot.md5`):
+
+| | rows |
+|---|---:|
+| BH rows | 307,465 |
+| product with a `.` | 7,478 |
+| of these in the confirmed two-bond set | 0 |
+| accepted by v2 | 4,927 |
+| refused, one non-neutral fragment left | 101 |
+| refused, more than one fragment left | 2,450 |
+| single-fragment rows refused for no InChIKey (not touched by v2) | 38 |
+
+7,478 + 38 = 7,516, the number the design note had. The 4,927 are all
+`unsupported_component_count`, so stage 7a gains no pair from them.
+
+Stage 5 re-run (`5_classified.report.json` and the `.pre-amide-check-20261124` copy):
+
+| | before | after |
+|---|---:|---:|
+| rows in | 10,548,989 | 10,548,989 |
+| rows out | 842,684 | 842,684 |
+| BH confirmed | 241,266 | 241,266 |
+| BH `invalid_atom_mapping` | 3,530 | 3,530 |
+| BH `product_inconsistent_or_ambiguous` | 34,165 | 34,165 |
+| BH `unsupported_component_count` | 28,504 | 28,504 |
+| amide `not_checked` | 535,219 | 0 |
+| amide `confirmed` | 0 | 502,837 |
+| amide `formed_bond_not_amide` | 0 | 32,382 |
+| amide `invalid_atom_mapping` | 0 | 0 |
+
+All 107 tasks COMPLETED; `--check` passed. BH is identical, as it must be.
+
+Per-pair parity (`scratch/amide_check_parity_20261124/parity.py`):
+
+| | rows |
+|---|---:|
+| amide rows with two dynamic bonds | 416,205 |
+| count fails | 2,388 |
+| stage 5 disagrees | 3 |
+| real disagreements | 0 |
+
+The 3 are rows the count marks `no_formed_bond_in_product`. That comes from the count's own
+substrate matching (peptide product, noted in the 2026-11-23 memo), and stage 5 is right there. For
+dynamic-bond counts other than two there are 1,161 disagreements, 1,091 of them stage-5 `confirmed`.
+They cannot become positives because stage 7a keeps two bonds only.
+
+Stage 6, pilot on part 0: 10,494 rows, 53 s, 0 rejected. Parts 0–4 have no dotted products; part 5 has
+371. Full run (`sbatch --array=1-106%32 scripts/standardise.slurm`, job 447474, 106 tasks COMPLETED,
+`scripts/standardise.py --reactions ROOT --check` passed):
+
+| | rows |
+|---|---:|
+| in | 842,684 |
+| out | 839,696 |
+| rejected | 2,988 |
+| amide out | 534,820 |
+| amide rejected | 399 |
+| BH out | 304,876 |
+| BH rejected | 2,589 |
+
+BH rejected 2,589 = 7,516 − 4,927 rescued salts. Amide 399 as predicted. Reject reasons:
+
+| reason | rows |
+|---|---:|
+| product_fragment_ambiguous | 2,551 |
+| substrate_b_no_inchikey | 207 |
+| substrate_a_no_inchikey | 86 |
+| product_no_inchikey | 72 |
+| substrate_a_no_inchikey + substrate_b_no_inchikey | 68 |
+| substrate_a_neutralise_failed + product_neutralise_failed | 3 |
+| substrate_b_neutralise_failed + product_neutralise_failed | 1 |
+
+2,551 = 7,478 − 4,927. Rows with `no_condition_key`: 5,481. Rows with `no_reagent_elements`: 0. Row
+conservation: 839,696 + 2,988 = 842,684. The config sha256 in the report equal the local files
+(read from the stage-6 report and compared with the local files).
+
+**Interpretation.**
+- Reporting bias does not help me. Popularity does not follow yield in my own literature, and the
+  measurement only covers pairs that were reported, so it cannot refute the assumption either. No
+  claim of the paper will rest on it.
+- The plate frame is mostly a small-molecule corner of the literature. Heavy-atom count alone
+  separates the frames at 0.86–0.92. That is why the size-only baseline (ADR 047 item 9) is a
+  mandatory guard and not an extra. If the real model does not beat it, ADR 047 is wrong and U moves to the
+  plate frame; ADR 047 says so.
+- A single U draw is not stable (20 % top-96 overlap for BH), so eight draws.
+- v2 costs little on the literature side (12–15 merged pairs, none split) and keeps the amine salts of
+  the plate frame. The stockroom numbers differ between the two counters; the implementation will
+  define the count, and the report will carry it.
+- The product salts rescued by v2 give no positive. They matter because they are known reactions and
+  go into the known pairs that are subtracted from U.
+- Stage 5 now checks the amide bond like BH. Per-(reaction, class) status holds: zero real
+  disagreements with the per-pair count, so the rule "if there are any, move to per pair" in
+  `rebuild.md` is not triggered.
+- Every predicted reject count came out exactly. Nothing in stage 6 surprised me.
+- Dead end: importance weighting on full structures (the PUc route). Effective sample size is far too
+  small. Only the size-only form is usable.
+- Caveat on provenance: the `git_commit` in the stage-6 report is the cluster copy's
+  (`2e28d43…-dirty`), not the Mac's, because I rsync the code. The numbers do not depend on it, but
+  the stamp is wrong for a reviewer.
+- The ADR 046 validation layer is not yet read by anything. No validation read happened today.
+
+**Next.**
+- Stage 7a: gate on `graph_status == confirmed`; element rule from `reagent_elements`, with
+  `unreadable_reagents` failing closed; BH single reactive site; leakage against Chemlex and JnJ25;
+  parity with the scratch targets (BH 27,707 pairs, amide 148,989 pairs).
+- AIChemEco: overlap with Chemlex substrates (InChIKey only), ORD, licence and a pinned version,
+  before it is read (ADR 046 point 5).
+- Fix the provenance stamp so the report carries the Mac's commit.
+- Fix in writing, before the first validation read, the margin by which the real model must beat the
+  size-only baseline (ADR 047 item 9).
+
+---
+
 ## 2026-11-18 — Stage 2 (rsmi) in batches with workers, run on all five stage-1 tables
 
 **Context.** Stage 2 turns each stage-1 record into a reaction SMILES and counts distinct reactions.
