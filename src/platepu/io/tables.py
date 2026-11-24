@@ -77,10 +77,15 @@ def write_parts(tables: Iterable[pa.Table], path: Path, schema: pa.Schema) -> in
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".partial")
     n_rows = 0
-    with pq.ParquetWriter(partial, schema) as writer:
-        for table in tables:
-            writer.write_table(table)
-            n_rows += table.num_rows
+    try:
+        with pq.ParquetWriter(partial, schema) as writer:
+            for table in tables:
+                writer.write_table(table)
+                n_rows += table.num_rows
+    except Exception:
+        # A part that failed is not kept half-written; the error itself goes on unchanged.
+        partial.unlink(missing_ok=True)
+        raise
     partial.replace(path)
     return n_rows
 

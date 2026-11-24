@@ -3,16 +3,17 @@
 RXNMapper runs in its own environment (torch, transformers); ``rxnmapper()`` calls rxnutils' mapping
 script there and returns a plain function, so everything else is tested with a fake mapper. The cache
 is append-only parquet part files keyed by ``rsmi_hash``; a failed mapping is cached too (as None), so
-it is not retried on every run.
+it is not retried on every run. One cache serves every source (ADR 040).
 """
 
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from platepu.io import REJECTED_SCHEMA
@@ -20,8 +21,9 @@ from platepu.io import REJECTED_SCHEMA
 # rsmis -> one (mapped reaction SMILES, confidence) per rsmi, in the same order
 Mapper = Callable[[Sequence[str]], list[tuple[str, float]]]
 
-# Wall-clock limit for one RXNMapper batch. Without it a hung mapper holds a cluster array job
-# open for its whole allocation; 30 minutes is far above the minutes a batch of 16 takes.
+# Wall-clock limit for one RXNMapper call, which maps a whole shard. Without it a hung mapper holds a
+# cluster array job open for its whole allocation. A 100,000-reaction shard takes about 370 s at the
+# 271 reactions/s measured on an A40; the pilot shard decides whether 30 minutes stays.
 TIMEOUT = 1800
 CACHE_SCHEMA = pa.schema(
     [
@@ -69,25 +71,28 @@ def map_reactions(items: Sequence[tuple[str, str]], mapper: Mapper) -> pa.Table:
 
 def read_cache(folders: Iterable[Path]) -> pa.Table:
     """All cached mappings from the ``part-*.parquet`` files in the given folders."""
-    parts = [
-        part for folder in folders for part in sorted(folder.glob("part-*.parquet"))
-    ]
+    parts = [part for folder in folders for part in cache_parts(folder)]
     if not parts:
         return CACHE_SCHEMA.empty_table()
     return pa.concat_tables(pq.read_table(part, schema=CACHE_SCHEMA) for part in parts)
 
 
-def to_map(stage2_tables: Iterable[pa.Table], cache: pa.Table) -> list[tuple[str, str]]:
-    """The ``(rsmi_hash, rsmi)`` pairs not yet in the cache, each once, in first-seen order."""
-    done = set(cache["rsmi_hash"].to_pylist())
-    missing: dict[str, str] = {}
-    for table in stage2_tables:
-        for rsmi_hash, rsmi in zip(
-            table["rsmi_hash"].to_pylist(), table["rsmi"].to_pylist(), strict=True
-        ):
-            if rsmi_hash not in done:
-                missing.setdefault(rsmi_hash, rsmi)
-    return list(missing.items())
+def to_map(
+    stage2_batches: Iterable[pa.Table | pa.RecordBatch], cache: pa.Table
+) -> Iterator[tuple[str, str]]:
+    """The ``(rsmi_hash, rsmi)`` pairs not yet in the cache, each once, in first-seen order.
+
+    A generator over batches, so the 29 M literature records never sit in memory at once: only the
+    set of hashes already seen does (about 1 GB for 10.7 M).
+    """
+    seen = set(cache["rsmi_hash"].to_pylist())
+    for batch in stage2_batches:
+        hashes = batch.column("rsmi_hash").to_pylist()
+        rsmis = batch.column("rsmi").to_pylist()
+        for rsmi_hash, rsmi in zip(hashes, rsmis, strict=True):
+            if rsmi_hash not in seen:
+                seen.add(rsmi_hash)
+                yield rsmi_hash, rsmi
 
 
 def join_mapped(stage2: pa.Table, cache: pa.Table) -> tuple[pa.Table, pa.Table]:
@@ -116,6 +121,65 @@ def join_mapped(stage2: pa.Table, cache: pa.Table) -> tuple[pa.Table, pa.Table]:
         pa.Table.from_pylist(rows, schema=MAPPED_SCHEMA),
         pa.Table.from_pylist(rejected, schema=REJECTED_SCHEMA),
     )
+
+
+def cached_rows(hashes: pa.ChunkedArray | pa.Array, parts: Sequence[Path]) -> pa.Table:
+    """The cache rows of the given hashes, one per distinct hash.
+
+    Each cache part is read and filtered on its own with Arrow, so only the rows kept are held:
+    the cache grows to 10.7 M rows, and a Python lookup of all of it would need 10-15 GB.
+
+    Raises:
+        ValueError: if a part does not have the cache schema, or a hash is not in the cache (the
+            mapping step has not finished), or is in it twice (two rows for one reaction).
+    """
+    wanted = pc.unique(hashes)
+    kept = []
+    for part in parts:
+        # Reading with schema= would fill a missing column with nulls, and every row of a broken
+        # part would pass as an honest mapping failure.
+        if not pq.read_schema(part).equals(CACHE_SCHEMA):
+            raise ValueError(f"{part} does not have the cache schema {CACHE_SCHEMA}")
+        table = pq.read_table(part)
+        kept.append(table.filter(pc.is_in(table["rsmi_hash"], value_set=wanted)))
+    found = pa.concat_tables([CACHE_SCHEMA.empty_table(), *kept])
+    n_distinct = pc.count_distinct(found["rsmi_hash"]).as_py()
+    if n_distinct != found.num_rows:
+        raise ValueError(
+            f"{found.num_rows - n_distinct:,} reactions are cached twice; "
+            "two parts hold the same hash"
+        )
+    if found.num_rows != len(wanted):
+        raise ValueError(
+            f"{len(wanted) - found.num_rows:,} reactions not mapped yet; "
+            "run the mapping step first"
+        )
+    return found
+
+
+def mapped_reactions(
+    hashes: pa.ChunkedArray, parts: Sequence[Path]
+) -> tuple[pa.Table, pa.Table]:
+    """Stage 3 for the literature (ADR 043): one cache row per distinct hash, failures rejected.
+
+    Returns:
+        The mapped rows (``CACHE_SCHEMA``) and the rejects, ``record_id`` = ``rsmi_hash``,
+        reason ``mapping_failed``.
+
+    Raises:
+        ValueError: as ``cached_rows``.
+    """
+    found = cached_rows(hashes, parts)
+    is_failed = pc.is_null(found["mapped_rsmi"])
+    failed_hashes = found.filter(is_failed)["rsmi_hash"]
+    rejected = pa.table(
+        {
+            "record_id": failed_hashes,
+            "reason": pa.array(["mapping_failed"] * len(failed_hashes), pa.string()),
+        },
+        schema=REJECTED_SCHEMA,
+    )
+    return found.filter(pc.invert(is_failed)), rejected
 
 
 def rxnmapper(python: Path, batch_size: int) -> Mapper:
@@ -175,6 +239,17 @@ def mapper_tag(python: Path) -> str:
     return f"rxnmapper-{result.stdout.strip()}"
 
 
-def cache_dirs(root: Path, tag: str) -> tuple[Path, Path]:
-    """Open and private cache folders; reactions only licensed sources have go to the private one."""
-    return root / "cache" / tag, root / "private" / "cache" / tag
+def cache_dir(root: Path, tag: str) -> Path:
+    """The one mapping cache folder for every source (ADR 040)."""
+    return root / "cache" / tag
+
+
+def cache_parts(folder: Path) -> list[Path]:
+    """The cache's ``part-*.parquet`` files, in name order."""
+    return sorted(folder.glob("part-*.parquet"))
+
+
+def next_part_number(parts: Iterable[Path]) -> int:
+    """One above the highest part number, so new shards never reuse a part's name."""
+    numbers = [int(part.stem.removeprefix("part-")) for part in parts]
+    return max(numbers, default=-1) + 1

@@ -36,8 +36,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     mapper = rxnmapper(paths.rxnmapper_python, paths.mapper_batch_size)
     table = map_reactions([(row["rsmi_hash"], row["rsmi"]) for row in shard], mapper)
     part = args.shard.parent.parent / args.shard.name.replace("shard-", "part-")
-    # Shards are numbered from zero on every run, so a second source would otherwise replace the
-    # first source's part and silently lose every mapping in it.
+    # map_missing.py numbers shards after the highest part; this check still guards a shard made by
+    # hand or by an older run, which would otherwise replace a part and lose every mapping in it.
     if part.exists():
         raise FileExistsError(
             f"{part} already holds mappings from an earlier run; "
@@ -58,7 +58,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"above {FAILED_SHARE:.0%}; nothing was cached and the shard was kept. "
             "Check the RXNMapper environment before re-running."
         )
-    write_table(table, part, root=paths.root)
+    # Written under another name and renamed when complete: a task killed mid-write leaves only a
+    # .partial (which no reader globs and a retry overwrites), never a truncated part.
+    partial = part.with_name(part.name + ".partial")
+    write_table(table, partial, root=paths.root)
+    partial.replace(part)
     args.shard.unlink()
     seconds = time.perf_counter() - start
     print(f"{part.name}: {table.num_rows:,} mapped, {failed:,} failed, {seconds:.0f} s")

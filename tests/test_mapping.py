@@ -58,7 +58,7 @@ def test_to_map_skips_cached_and_repeated_reactions() -> None:
         ]
     )
     cache = map_reactions([("h1", AMIDE)], fake_mapper)
-    assert to_map([stage2], cache) == [("h2", BROKEN)]
+    assert list(to_map([stage2], cache)) == [("h2", BROKEN)]
 
 
 def test_cache_is_read_from_all_part_files(tmp_path: Path) -> None:

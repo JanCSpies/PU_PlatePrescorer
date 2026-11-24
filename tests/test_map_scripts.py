@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from pathlib import Path
 
+import map_shard as map_shard_module
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -13,7 +14,7 @@ from map_shard import main as map_shard
 def test_shards_hold_at_most_size_rows(tmp_path: Path) -> None:
     """Five reactions with size 2 give three shards (2, 2, 1), numbered from 0."""
     items = [(f"h{i}", f"C{i}>>C") for i in range(5)]
-    assert write_shards(items, tmp_path / "cache", 2, root=tmp_path) == 3
+    assert write_shards(items, tmp_path / "cache", 2, root=tmp_path, first=0) == 3
     shards = sorted((tmp_path / "cache" / "todo").glob("shard-*.parquet"))
     assert [pq.read_table(s).num_rows for s in shards] == [2, 2, 1]
     assert shards[0].name == "shard-00000.parquet"
@@ -21,7 +22,7 @@ def test_shards_hold_at_most_size_rows(tmp_path: Path) -> None:
 
 def test_nothing_to_map_writes_nothing(tmp_path: Path) -> None:
     """An up-to-date cache gives no shard and no todo folder."""
-    assert write_shards([], tmp_path / "cache", 2, root=tmp_path) == 0
+    assert write_shards([], tmp_path / "cache", 2, root=tmp_path, first=0) == 0
     assert not (tmp_path / "cache" / "todo").exists()
 
 
@@ -120,4 +121,49 @@ def test_shard_with_a_few_failed_reactions_is_written(
     _run(tmp_path, shard, stub_rxnmapper("failing_first:2"))
     part = pq.read_table(_part(tmp_path, 0))
     assert (part.num_rows, part["mapped_rsmi"].null_count) == (100, 2)
+    assert not shard.exists()
+
+
+def test_shards_are_numbered_from_first(tmp_path: Path) -> None:
+    """After part-00006 the next shard is shard-00007, so its part never replaces an earlier one."""
+    items = [(f"h{i}", f"C{i}>>C") for i in range(3)]
+    assert write_shards(items, tmp_path / "cache", 2, root=tmp_path, first=7) == 2
+    shards = sorted((tmp_path / "cache" / "todo").glob("shard-*.parquet"))
+    assert [s.name for s in shards] == ["shard-00007.parquet", "shard-00008.parquet"]
+
+
+def test_write_failure_leaves_no_part_and_keeps_the_shard(
+    tmp_path: Path,
+    stub_rxnmapper: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task killed or a disk full in the middle of the write left a truncated part-NNNNN.parquet;
+    map_missing then numbered new shards after it and stage 3 read a corrupt part. The table must
+    go to part-NNNNN.parquet.partial and be renamed only when complete, so a failed write leaves no
+    part-*.parquet and the shard stays in todo/ for the retry."""
+
+    def broken_write(table: pa.Table, path: Path, **kwargs: object) -> None:
+        path.write_bytes(b"half a table")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(map_shard_module, "write_table", broken_write)
+    shard = _shard(tmp_path, ["CC>>CO"])
+    with pytest.raises(OSError, match="disk full"):
+        _run(tmp_path, shard, stub_rxnmapper("ok"))
+    assert list(_part(tmp_path, 0).parent.glob("part-*.parquet")) == []
+    assert shard.exists()
+
+
+def test_leftover_partial_file_does_not_block_a_retry(
+    tmp_path: Path, stub_rxnmapper: Callable[[str], Path]
+) -> None:
+    """A killed earlier task leaves part-00000.parquet.partial. The retry of the same shard must
+    overwrite it, publish part-00000.parquet, remove the shard and leave no .partial behind."""
+    leftover = Path(f"{_part(tmp_path, 0)}.partial")
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"half a table")
+    shard = _shard(tmp_path, ["CC>>CO", "CCC>>CCO"])
+    _run(tmp_path, shard, stub_rxnmapper("ok"))
+    assert pq.read_table(_part(tmp_path, 0)).num_rows == 2
+    assert list(leftover.parent.glob("*.partial")) == []
     assert not shard.exists()

@@ -1,36 +1,56 @@
 """Mapping, step 1: write every reaction not yet in the mapping cache as shards to map.
 
-Reads ``2_rsmi.parquet`` of each given source, skips hashes already cached, and writes shards to
-``<cache>/todo/shard-NNNNN.parquet``. A reaction that any open source has goes to the open cache;
-reactions only licensed sources have go to the private cache. Map each shard with map_shard.py
-(on the cluster: one array task per shard).
+Reads ``rsmi_hash, rsmi`` of each given source's ``2_rsmi.parquet`` in batches, skips hashes already
+cached, and writes each missing reaction once to ``<cache>/todo/shard-NNNNN.parquet``, numbered after
+the highest existing part (docs/design/rebuild.md, "Mapping", "At full scale"). Map each shard with
+map_shard.py (on the cluster: scripts/map_shard.slurm, one array task per shard).
 
 Usage:
     uv run python scripts/map_missing.py SOURCE [SOURCE ...] --paths configs/paths/local.yml
 """
 
 import argparse
-from collections.abc import Sequence
+import itertools
+import shlex
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from platepu.io import PRIVATE_SOURCES, load_paths, source_dir, write_table
-from platepu.reactions.mapping import cache_dirs, mapper_tag, read_cache, to_map
+from platepu.io import load_paths, source_dir, write_table
+from platepu.reactions.mapping import (
+    cache_dir,
+    cache_parts,
+    mapper_tag,
+    next_part_number,
+    to_map,
+)
+
+# Stage-2 rows read at a time; two string columns of a million rows are a few hundred MB.
+BATCH_ROWS = 1_000_000
 
 
 def write_shards(
-    items: list[tuple[str, str]], folder: Path, size: int, root: Path
+    items: Iterable[tuple[str, str]], folder: Path, size: int, *, root: Path, first: int
 ) -> int:
-    """Write ``(rsmi_hash, rsmi)`` pairs as shards of at most ``size`` rows; return the count."""
-    shards = [items[start : start + size] for start in range(0, len(items), size)]
-    for number, shard in enumerate(shards):
+    """Write ``(rsmi_hash, rsmi)`` pairs as shards of at most ``size`` rows, numbered from ``first``.
+
+    Returns:
+        The number of shards written.
+    """
+    n_shards = 0
+    for shard in itertools.batched(items, size):
         table = pa.table(
-            {"rsmi_hash": [h for h, _ in shard], "rsmi": [r for _, r in shard]}
+            {
+                "rsmi_hash": [rsmi_hash for rsmi_hash, _ in shard],
+                "rsmi": [rsmi for _, rsmi in shard],
+            }
         )
-        write_table(table, folder / "todo" / f"shard-{number:05d}.parquet", root=root)
-    return len(shards)
+        name = f"shard-{first + n_shards:05d}.parquet"
+        write_table(table, folder / "todo" / name, root=root)
+        n_shards += 1
+    return n_shards
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -38,29 +58,46 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("sources", nargs="+")
     parser.add_argument("--paths", type=Path, required=True)
-    parser.add_argument("--shard-size", type=int, default=10_000)
+    parser.add_argument("--shard-size", type=int, default=100_000)
     args = parser.parse_args(argv)
 
     paths = load_paths(args.paths)
-    open_dir, private_dir = cache_dirs(paths.root, mapper_tag(paths.rxnmapper_python))
-    cache = read_cache([open_dir, private_dir])
-    tables = {
-        s: pq.read_table(source_dir(paths.root, s) / "2_rsmi.parquet")
-        for s in args.sources
-    }
-    open_items = to_map(
-        [t for s, t in tables.items() if s not in PRIVATE_SOURCES], cache
+    folder = cache_dir(paths.root, mapper_tag(paths.rxnmapper_python))
+    queued = sorted((folder / "todo").glob("shard-*.parquet"))
+    if queued:
+        raise FileExistsError(
+            f"{len(queued)} shards are already queued in {folder / 'todo'}; "
+            "map them first, or their reactions would be queued twice"
+        )
+    parts = cache_parts(folder)
+    cached = pa.concat_tables(
+        [pa.table({"rsmi_hash": pa.array([], pa.string())})]
+        + [pq.read_table(part, columns=["rsmi_hash"]) for part in parts]
     )
-    licensed = [t for s, t in tables.items() if s in PRIVATE_SOURCES]
-    taken = {h for h, _ in open_items}
-    private_items = [(h, r) for h, r in to_map(licensed, cache) if h not in taken]
-
-    n_open = write_shards(open_items, open_dir, args.shard_size, paths.root)
-    n_private = write_shards(private_items, private_dir, args.shard_size, paths.root)
-    print(f"to map: {len(open_items):,} open in {n_open} shards -> {open_dir / 'todo'}")
+    first = next_part_number(parts)
+    batches = _stage2_batches([source_dir(paths.root, s) for s in args.sources])
+    n_shards = write_shards(
+        to_map(batches, cached), folder, args.shard_size, root=paths.root, first=first
+    )
+    if not n_shards:
+        print("nothing to map: every reaction is cached")
+        return
     print(
-        f"to map: {len(private_items):,} licensed in {n_private} shards -> {private_dir / 'todo'}"
+        f"{n_shards} shards to map -> {folder / 'todo'}; on Reaction, from the repository:"
     )
+    print(
+        f"mkdir -p scratch/map_logs && FIRST={first} CACHE={shlex.quote(str(folder))} "
+        f"sbatch --array=0-{n_shards - 1}%6 --export=ALL scripts/map_shard.slurm"
+    )
+
+
+def _stage2_batches(folders: Iterable[Path]) -> Iterator[pa.RecordBatch]:
+    """``rsmi_hash, rsmi`` of each folder's ``2_rsmi.parquet``, in folder order and file order."""
+    for folder in folders:
+        stage2 = pq.ParquetFile(folder / "2_rsmi.parquet")
+        yield from stage2.iter_batches(
+            batch_size=BATCH_ROWS, columns=["rsmi_hash", "rsmi"]
+        )
 
 
 if __name__ == "__main__":

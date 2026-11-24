@@ -1,0 +1,4 @@
+# Paths on Reaction (reaction.uni-muenster.de), full corpora. Code is synced one way from the Mac.
+root: ~/University/Phd/Dataset/Datasets/derived   # output root; the mapping cache is root/cache/rxnmapper-<version>
+rxnmapper_python: ~/University/Phd/envs/rxnmapper/bin/python   # Python 3.12 env with rxnmapper 0.4.3
+mapper_batch_size: 64   # reactions per RXNMapper call on an A40: 271 reactions/s measured 2026-11-18

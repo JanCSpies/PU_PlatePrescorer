@@ -7,6 +7,7 @@ from typing import Any
 import pyarrow as pa
 from rdkit import Chem, rdBase
 
+from platepu.ingest.record import reaction_fields
 from platepu.reactions.mapping import CACHE_SCHEMA, join_mapped
 from platepu.reactions.smiles import strip_atom_maps
 
@@ -23,10 +24,11 @@ def _side(smiles: str) -> tuple[str, ...]:
 
 
 def _same_graph(source: str, mapped: str) -> bool:
-    if len(mapped.split(">")) != 3:
+    try:
+        left, agents, right = reaction_fields(mapped)
+    except ValueError:
         return False
-    left, agents, right = mapped.split(">")
-    source_left, _, source_right = source.split(">")
+    source_left, _, source_right = reaction_fields(source)
     with rdBase.BlockLogs():
         return _side(".".join(filter(None, [left, agents]))) == _side(
             source_left

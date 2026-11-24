@@ -12,6 +12,7 @@ _SMILES_FIELDS = ("reactants", "agents", "solvents", "products")
 
 # A plain decimal: digits with at most one decimal point; no sign, range, "~" or ">".
 _PLAIN_DECIMAL = re.compile(r"\d+(\.\d+)?")
+_REACTION_DELIMITER = re.compile(r"(?<!-)>")
 
 RECORD_SCHEMA = pa.schema(
     [
@@ -172,6 +173,21 @@ def yield_from_text(text: str | None) -> float | None:
     return float(number)
 
 
+def reaction_fields(rsmi: str) -> tuple[str, str, str]:
+    """``reactants, agents, products`` of a reaction SMILES.
+
+    The delimiter is a ``>`` not preceded by ``-``: a dative bond (``->``, common in metal
+    complexes) contains the same character. The one place a reaction string is split.
+
+    Raises:
+        ValueError: unless there are exactly three fields.
+    """
+    fields = _REACTION_DELIMITER.split(rsmi)
+    if len(fields) != 3:
+        raise ValueError(f"not a three-field reaction SMILES: {rsmi}")
+    return fields[0], fields[1], fields[2]
+
+
 def split_reaction_smiles(
     reaction_smiles: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] | str:
@@ -189,8 +205,9 @@ def split_reaction_smiles(
         ``"malformed reaction smiles"`` (not three fields), ``"no reactants"`` or
         ``"no products"``.
     """
-    fields = reaction_smiles.split(" ")[0].split(">")
-    if len(fields) != 3:
+    try:
+        fields = reaction_fields(reaction_smiles.split(" ")[0])
+    except ValueError:
         return "malformed reaction smiles"
     reactants, agents, products = (
         tuple(smiles for smiles in field.split(".") if smiles) for field in fields

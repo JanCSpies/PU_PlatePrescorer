@@ -6,6 +6,16 @@ The lowest layer of the package (CLAUDE.md §5): it imports no pipeline stage. C
 
 from platepu.io.digest import table_digest
 from platepu.io.manifest import FileEntry, file_manifest
+from platepu.io.parts import (
+    PART_GLOB,
+    common_configs,
+    discard_unfinished,
+    file_identity,
+    one_writer,
+    rejected_path,
+    report_path,
+    same_hashes,
+)
 from platepu.io.paths import Paths, load_paths, source_dir
 from platepu.io.report import PACKAGES, git_commit, sha256, write_report
 from platepu.io.tables import (
@@ -23,14 +33,22 @@ __all__ = [
     "LICENCE_PRECEDENCE",
     "OPEN_LICENCE",
     "PACKAGES",
+    "PART_GLOB",
     "PRIVATE_SOURCES",
     "REJECTED_SCHEMA",
     "FileEntry",
     "Paths",
+    "common_configs",
+    "discard_unfinished",
+    "file_identity",
     "file_manifest",
     "git_commit",
     "load_paths",
+    "one_writer",
     "read_table",
+    "rejected_path",
+    "report_path",
+    "same_hashes",
     "sha256",
     "source_dir",
     "strictest_licence",

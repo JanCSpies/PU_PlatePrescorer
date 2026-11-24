@@ -23,9 +23,13 @@ def write_report(
         "written_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    # Written under another name and renamed: a run killed mid-write never leaves a truncated
+    # report, which stages that use a report as "finished" (stage 4 parts) would misread.
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(
         json.dumps(full, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    partial.replace(path)
 
 
 def sha256(path: Path) -> str:

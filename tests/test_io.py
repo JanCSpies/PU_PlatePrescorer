@@ -59,6 +59,34 @@ def test_report_records_counts_and_provenance(tmp_path: Path) -> None:
     assert "rdkit" in report["versions"]
 
 
+def test_failed_report_write_leaves_the_existing_report_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that dies half-way (kill, full disk) must not damage the report already there:
+    write_report writes a .partial file and renames it over the final path."""
+    path = tmp_path / "1_records.report.json"
+    write_report(path, {"stage": "ingest", "rows_out": 5})
+    before = path.read_bytes()
+    real_write_text = Path.write_text
+
+    def dies_half_way(self: Path, data: str, *args: object, **kwargs: object) -> int:
+        real_write_text(self, data[: len(data) // 2], *args, **kwargs)  # type: ignore[arg-type]
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", dies_half_way)
+    with pytest.raises(OSError, match="disk full"):
+        write_report(path, {"stage": "ingest", "rows_out": 6})
+    assert path.read_bytes() == before
+
+
+def test_report_write_leaves_no_partial_file(tmp_path: Path) -> None:
+    """After a successful write_report only the report itself is in the folder."""
+    path = tmp_path / "1_records.report.json"
+    write_report(path, {"stage": "ingest", "rows_out": 5})
+    assert [p.name for p in tmp_path.iterdir()] == ["1_records.report.json"]
+    assert json.loads(path.read_text(encoding="utf-8"))["rows_out"] == 5
+
+
 def test_paths_file_expands_home(tmp_path: Path) -> None:
     """``~`` in a paths file means the user's home, as in configs/paths/local.yml."""
     path = tmp_path / "local.yml"
@@ -409,6 +437,7 @@ def test_write_parts_error_midway_leaves_no_finished_file(tmp_path: Path) -> Non
     with pytest.raises(RuntimeError, match="batch 3 failed"):
         io_module.write_parts(_two_parts_then_error(), path, PARTS_SCHEMA)
     assert not path.exists()
+    assert not path.with_name("out.parquet.partial").exists()
 
 
 def test_write_parts_error_midway_keeps_the_older_file(tmp_path: Path) -> None:
