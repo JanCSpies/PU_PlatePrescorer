@@ -29,6 +29,11 @@ roles:
       - {name: aliphatic_primary, smarts: "[NX3;H2;!$(N-a):1][#6]"}
 formed_bond: [acid, amine]   # the bond formed between the two reacting atoms
 allowed_dynamic_bonds: [2]   # positives only: C-O broken, C-N formed (Chemlex 11,642/11,662)
+# The product must show R-C(=O)-N at the formed bond, R a carbon (rebuild.md, Stage 6 at full scale,
+# points 3 and 4; agreed 2026-11-24). :1 is the acid's acyl carbon, :2 the amine N. Any N, so an
+# aminothiazole amide drawn as its imino tautomer passes. Formamides, ureas and carbamates fail:
+# 774 of 133,778 positive pairs, 637 of them formamides. Stage 5 records it as graph_status.
+formed_bond_smarts: "[#6][#6X3:1](=O)[#7:2]"
 
 # Condition families for positives (stage 7a). A reaction is in a family when its condition key
 # contains every listed reagent; extra reagents are allowed (decided 2026-10-09) and the full key is
