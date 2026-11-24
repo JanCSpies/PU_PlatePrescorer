@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from platepu.standardise import molecule
 from platepu.standardise.molecule import (
     StdConfig,
     condition_from_text,
@@ -192,3 +193,57 @@ def test_condition_text_reads_back(key: tuple[str, ...] | None) -> None:
     condition (no reagent reported) and the unreadable one included. SMILES hold no spaces, so
     " + " cannot occur inside one."""
     assert condition_from_text(condition_text(key)) == key
+
+
+# --- reagent_elements (stage 6 at full scale, agreed with Luka 2026-11-24) ------------------------
+# The element rule of stage 7a reads the raw reagent side, not the condition key: the key drops
+# counter-ions and is null when anything is unparsable, which loses Pd on 4,714 two-bond BH rows.
+
+DATIVE_PD = (
+    "CP(C)C->[Pd]"  # trimethylphosphine bound to Pd; RDKit gives no InChIKey for it
+)
+
+
+def test_dative_pd_reagent_is_read_for_its_elements() -> None:
+    """The ``->`` of a dative bond is in the string; the elements are those of both atoms' sides."""
+    assert molecule.reagent_elements(f"{DATIVE_PD}.{DMF}") == ["C", "N", "O", "P", "Pd"]
+
+
+def test_dative_pd_nulls_the_condition_key_but_not_the_elements(
+    config: StdConfig,
+) -> None:
+    """The condition key keeps its own null (no_inchikey); only the new column recovers Pd."""
+    assert condition_key((DATIVE_PD,), (DMF,), config) is None
+    assert molecule.reagent_elements(DATIVE_PD) is not None
+    assert "Pd" in molecule.reagent_elements(DATIVE_PD)  # type: ignore[operator]
+
+
+def test_pd_dropped_as_a_counter_ion_still_shows_in_the_elements() -> None:
+    """A config that lists [Pd] as a counter-ion empties the condition key; the elements keep Pd."""
+    drops_pd = StdConfig("test", {}, frozenset({"[Pd]"}))
+    assert condition_key(("[Pd]",), (), drops_pd) == ()
+    assert molecule.reagent_elements("[Pd]") == ["Pd"]
+
+
+def test_hydrochloride_counter_ion_is_in_the_elements(config: StdConfig) -> None:
+    """The condition key drops HCl (config counter_ion); the raw side still has Cl."""
+    assert condition_key(("Cl", DMF), (), config) == (DMF,)
+    assert molecule.reagent_elements(f"Cl.{DMF}") == ["C", "Cl", "N", "O"]
+
+
+def test_elements_are_sorted_and_distinct() -> None:
+    """Two DMF molecules and Pd: each symbol once, in alphabetical order."""
+    assert molecule.reagent_elements(f"[Pd].{DMF}.{DMF}") == ["C", "N", "O", "Pd"]
+
+
+def test_no_reagents_is_an_empty_list_not_null() -> None:
+    """Nothing reported is known (empty list); an unreadable reagent is not (null)."""
+    assert molecule.reagent_elements("") == []
+
+
+def test_one_unparsable_reagent_makes_the_elements_null(config: StdConfig) -> None:
+    """Pd next to ``C(=O`` (unclosed): the side cannot be read, so it is never read as 'no Pd'."""
+    assert molecule.reagent_elements("[Pd].C(=O") is None
+    assert (
+        condition_key(("[Pd]", "C(=O"), (), config) is None
+    )  # the key's own null, unchanged

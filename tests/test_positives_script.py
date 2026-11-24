@@ -27,12 +27,16 @@ def prepare(tmp_path: Path) -> pa.Table:
     mapped = pq.read_table(DATA / "mapped_12rows.parquet")
     mapped = mapped.filter(pc.starts_with(mapped["record_id"], "orderly:"))
     cleaned, _ = clean_table(mapped, load_pipeline(ROOT / "configs" / "clean.yml"))
-    classified, _ = classify_table(
-        cleaned, [load_class(ROOT / "configs" / "classes" / "amide_coupling.yml")]
+    amide = load_class(ROOT / "configs" / "classes" / "amide_coupling.yml")
+    classified, _ = classify_table(cleaned, [amide])
+    table, rejected = standardise_table(
+        classified,
+        load_std_config(ROOT / "configs" / "standardise.yml"),
+        {amide.name: amide},
     )
-    table = standardise_table(
-        classified, load_std_config(ROOT / "configs" / "standardise.yml")
-    )
+    assert (
+        rejected.num_rows == 0
+    )  # a silent new reject in the ORDerly fixture must show up
     write_table(table, tmp_path / "orderly" / "6_standardised.parquet", root=tmp_path)
     return table
 

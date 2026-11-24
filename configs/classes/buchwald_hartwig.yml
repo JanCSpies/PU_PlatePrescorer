@@ -6,7 +6,36 @@ roles:
     smarts: "[N;X3;+0;H1,H2;!a;$(N-[#6]);!$(N-C=[O,S,N]);!$(N-C#N);!$(N~[!#6]);!$(N=*):1]"
 formed_bond: [electrophile, amine]
 allowed_dynamic_bonds: [2]
-std_version: bh-mol-v1
+exact_product_check: true   # stage 5 records graph_status; stage 7 gates on it (ADR 037)
+std_version: bh-mol-v2
+# ADR 045 (2026-11-24): v2 drops these fragments and keeps the single fragment left, then
+# deprotonates a protonated nitrogen. v1 refused every salt, which lost 13.7 % of the stockroom's
+# amine roles. Nothing outside this list is ever stripped, so a metal complex written as ions stays
+# refused. Hydrogen chloride appears as `Cl`, as `[H+].[Cl-]` and as a neutral `[Cl]`; all three.
+counter_ions:
+  # Hydrogen halides, in the three spellings the data uses: neutral acid, ion pair, bare atom.
+  - "Cl"
+  - "[Cl-]"
+  - "[Cl]"
+  - "[H+]"
+  - "Br"
+  - "[Br-]"
+  - "I"
+  - "[I-]"
+  # Water of crystallisation; a lone O fragment is never a BH substrate.
+  - "O"
+  # Acids that amines are sold as, each in both spellings: a salt drawn with [NH3+] must write
+  # its counter-ion as the anion, and only the neutral form was listed until 2026-11-24.
+  - "O=C(O)C(F)(F)F"
+  - "[O-]C(=O)C(F)(F)F"
+  - "O=S(=O)(O)O"
+  - "O=S(=O)([O-])O"
+  - "O=S(=O)(O)C"
+  - "CS(=O)(=O)[O-]"
+  - "O=C(O)O"
+  - "O=C([O-])O"
+  # No alkali cation: stripping one leaves an anion, and v2 then refuses the row anyway, because
+  # a carboxylate must not become a second key for a substrate we also hold as the free acid.
 condition_families: {}
 positives:
   # ADR 037 (2026-11-16): Pd recorded anywhere in the condition, no Cu/Ni, max usable yield >= 20 %.

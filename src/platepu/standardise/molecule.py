@@ -146,6 +146,34 @@ def condition_key(
     return tuple(sorted(parts))
 
 
+def reagent_elements(reagents: str) -> list[str] | None:
+    """Sorted distinct element symbols of the raw reagent side of a mapped reaction.
+
+    The element rule of stage 7a (ADR 037) asks whether palladium, copper or nickel was present.
+    It cannot ask the condition key: the key drops counter-ions and is null whenever any reagent is
+    unreadable, which loses palladium on 4,714 of the confirmed two-bond BH rows (counted
+    2026-11-23). This reads the reagent side as written instead, and the key is left alone.
+
+    Returns None when any fragment cannot be read, so stage 7a fails closed rather than reading an
+    unreadable reagent side as "no palladium". An empty reagent side is ``[]``: nothing was reported.
+    """
+    with rdBase.BlockLogs():
+        return _reagent_elements(reagents)
+
+
+def _reagent_elements(reagents: str) -> list[str] | None:
+    """``reagent_elements`` without the log block.
+
+    The whole field is read at once rather than split on ``"."``: RDKit already treats a dot as a
+    fragment separator, and a ring bond may be written across one (``C1.[Pd]1`` is one molecule).
+    A field that does not parse as a whole is None, which is what stage 7a fails closed on.
+    """
+    mol = Chem.MolFromSmiles(reagents)
+    if mol is None:
+        return None
+    return sorted({atom.GetSymbol() for atom in mol.GetAtoms()})
+
+
 def in_family(condition: Iterable[str] | None, members: AbstractSet[str]) -> bool:
     """A condition is in a family when it contains every member; extra reagents are allowed.
 
