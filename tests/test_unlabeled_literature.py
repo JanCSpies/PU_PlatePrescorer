@@ -15,16 +15,24 @@ and no inventory row. Keys are made-up short strings except where the case is an
 two of the five leaks found on 2026-10-23). The flat key of a made-up key is the part before
 the first "-", as the first InChIKey block is.
 
-Section 10 (written 2026-10-29, before the code) pins the second sampling rule,
+Section 10 (written 2026-10-29) pins the second sampling rule,
 ``size_stratified_both_sides``: the same U with no anchor, so that "does the model read the anchor?"
 is an ablation of one thing. The one-side rule is pinned there to the draw, so the comparison
 cannot drift.
 
 The scripts' command line is pinned here too: ``unlabeled_literature.py CLASS ROOT --config YAML``.
+
+Section 11 (written 2026-11-27) pins "Stage U at full scale": sizes come from P
+itself through ``substrate_sizes`` (no stage F table), ``draws`` independent draws are written
+under ``<stem>/draw-<i>.parquet`` after all of them pass the gate, and the report names gate roles
+after the class (``acid``/``amine``, ``electrophile``/``amine``) and carries size diagnostics.
+The script tests use P tables with real SMILES (a chain of n carbons has n heavy atoms), because
+the script now reads the heavy-atom count from the SMILES.
 """
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +41,7 @@ import pytest
 import unlabeled_literature as script_module
 from unlabeled_literature import main as unlabeled_script
 
+import platepu.positives.unlabeled as unlabeled_module
 from platepu.positives.unlabeled import (
     MATCH,
     UnlabeledConfig,
@@ -78,6 +87,7 @@ def make_config(**changes: object) -> UnlabeledConfig:
         "gate_rank_auc_tolerance": 0.02,
         "gate_marginal_tv_multiple": 2.0,
         "gate_null_draws": 200,
+        "draws": 1,
     }
     return UnlabeledConfig(**{**settings, **changes})  # type: ignore[arg-type]
 
@@ -624,14 +634,14 @@ def test_load_unlabeled_config_reads_the_yaml(tmp_path: Path) -> None:
         "k: 10\nseed: 20261023\nsize_bins: 10\np_width: all\n"
         f"subtract_p_on: key_flat\nmatch: {ONE_SIDE}\n"
         "gate_rank_auc_tolerance: 0.02\ngate_marginal_tv_multiple: 2.0\n"
-        "gate_null_draws: 200\n",
+        "gate_null_draws: 200\ndraws: 8\n",
         encoding="utf-8",
     )
     assert load_unlabeled_config(path) == UnlabeledConfig(
         k=10, seed=20261023, size_bins=10, p_width="all",
         subtract_p_on="key_flat", match=ONE_SIDE,
         gate_rank_auc_tolerance=0.02, gate_marginal_tv_multiple=2.0,
-        gate_null_draws=200,
+        gate_null_draws=200, draws=8,
     )  # fmt: skip
 
 
@@ -673,43 +683,25 @@ def test_licence_is_the_strictest_of_the_positives() -> None:
 
 def test_script_writes_u_outside_private(tmp_path: Path) -> None:
     """Every substrate is from the open positives, so the table is publishable: <root>/unlabeled/,
-    never <root>/private/unlabeled/. The feature table is read from private/ (it holds library
-    rows), but none of them reach U. The report carries counts that add up and the config hash."""
-    (tmp_path / "positives" / "amide_coupling").mkdir(parents=True)
-    LOPSIDED_P.to_parquet(
-        tmp_path / "positives" / "amide_coupling" / "positives.parquet"
-    )
-    reported_of(LOPSIDED_P).to_parquet(
-        tmp_path / "positives" / "amide_coupling" / "reported.parquet"
-    )
-    features = tmp_path / "private" / "features" / "amide_coupling"
-    features.mkdir(parents=True)
-    LOPSIDED_SUBSTRATES.assign(licence="internal").to_parquet(
-        features / "substrates.parquet"
-    )
-    config = tmp_path / "k10.yml"
-    # This test pins paths and counts, not the match, so the tolerances are opened here. The gate
-    # has its own tests in section 8.
-    config.write_text(
-        config_text(gate_rank_auc_tolerance=0.5, gate_marginal_tv_multiple=100.0),
-        encoding="utf-8",
+    never <root>/private/unlabeled/. Sizes now come from P's own SMILES, so there is no feature
+    table at all under the root. The report carries counts that add up and the config hash."""
+    config = write_inputs(
+        tmp_path, gate_rank_auc_tolerance=0.5, gate_marginal_tv_multiple=100.0
     )
 
-    unlabeled_script(["amide_coupling", str(tmp_path), "--config", str(config)])
+    run_script(tmp_path, config)
 
     out = tmp_path / "unlabeled" / "amide_coupling"
-    table = pd.read_parquet(out / "k10.parquet")
-    rejected = pd.read_parquet(out / "k10.rejected.parquet")
+    table = pd.read_parquet(out / "k10" / "draw-0.parquet")
+    rejected = pd.read_parquet(out / "k10" / "draw-0.rejected.parquet")
     report = json.loads((out / "k10.report.json").read_text(encoding="utf-8"))
+    draw = draw_report(report, 0)
     assert list(table.columns) == OUTPUT_COLUMNS
-    assert not (tmp_path / "private" / "unlabeled").exists()
-    assert report["draws"]["requested"] == 10 * len(LOPSIDED_P)
-    assert report["draws"]["out"] == int(table["n_draws"].sum())
-    assert (
-        report["draws"]["requested"]
-        == report["draws"]["out"] + report["draws"]["rejected"]["pair_reported_flat"]
-    )
-    assert report["draws"]["rejected"]["pair_reported_flat"] == len(rejected) > 0
+    assert not (tmp_path / "private").exists()
+    assert draw["requested"] == 10 * len(LOPSIDED_P)
+    assert draw["out"] == int(table["n_draws"].sum())
+    assert draw["requested"] == draw["out"] + draw["rejected"]["pair_reported_flat"]
+    assert draw["rejected"]["pair_reported_flat"] == len(rejected) > 0
     assert str(config) in report["configs"]
 
 
@@ -809,26 +801,56 @@ def config_text(**changes: object) -> str:
         "gate_rank_auc_tolerance": 0.02,
         "gate_marginal_tv_multiple": 2.0,
         "gate_null_draws": 200,
+        "draws": 1,
         **changes,
     }
     return "".join(f"{name}: {value}\n" for name, value in settings.items())
 
 
-def write_inputs(root: Path, **changes: object) -> Path:
-    """The lopsided P and its feature table under ``root`` as stage U reads them; the config path."""
-    (root / "positives" / "amide_coupling").mkdir(parents=True)
-    LOPSIDED_P.to_parquet(root / "positives" / "amide_coupling" / "positives.parquet")
-    reported_of(LOPSIDED_P).to_parquet(
-        root / "positives" / "amide_coupling" / "reported.parquet"
+def with_real_smiles(positives: pd.DataFrame, sizes: dict[str, int]) -> pd.DataFrame:
+    """``positives`` with parsable SMILES: a substrate of ``n`` heavy atoms is a chain of n carbons,
+    so its heavy-atom count is its size in ``sizes`` and nothing needs counting by eye."""
+    return positives.assign(
+        substrate_a=positives["key_a_stereo"].map(lambda key: "C" * sizes[key]),
+        substrate_b=positives["key_b_stereo"].map(lambda key: "C" * sizes[key]),
     )
-    features = root / "private" / "features" / "amide_coupling"
-    features.mkdir(parents=True)
-    LOPSIDED_SUBSTRATES.assign(licence="internal").to_parquet(
-        features / "substrates.parquet"
+
+
+# The lopsided P with every substrate at 10 heavy atoms (as LOPSIDED_SUBSTRATES), as a script reads it.
+LOPSIDED_P_SMILES = with_real_smiles(
+    LOPSIDED_P, {key: 10 for key in LOPSIDED_SUBSTRATES["key_stereo"]}
+)
+# The same pairs with sizes that differ: the two popular substrates are big (30 heavy atoms), the
+# rest 5 to 8, so a draw that ignores popularity cannot match P's size distribution.
+SIZED_SIZES = {HOT_A: 30, HOT_N: 30} | {
+    key: 5 + i % 4
+    for i, key in enumerate(
+        sorted(set(LOPSIDED_SUBSTRATES["key_stereo"]) - {HOT_A, HOT_N})
     )
+}
+SIZED_P = with_real_smiles(LOPSIDED_P, SIZED_SIZES)
+OPEN_GATE = {"gate_rank_auc_tolerance": 1.0, "gate_marginal_tv_multiple": 1000.0}
+
+
+def write_class_inputs(
+    root: Path, name: str, positives: pd.DataFrame, **changes: object
+) -> Path:
+    """``positives`` and the reported table of class ``name`` under ``root``, and the config path.
+
+    Nothing else is written: stage U reads the positives and the reported table, no feature table.
+    """
+    folder = root / "positives" / name
+    folder.mkdir(parents=True)
+    positives.to_parquet(folder / "positives.parquet")
+    reported_of(positives).to_parquet(folder / "reported.parquet")
     config = root / "k10.yml"
     config.write_text(config_text(**changes), encoding="utf-8")
     return config
+
+
+def write_inputs(root: Path, **changes: object) -> Path:
+    """The lopsided amide P (real SMILES) under ``root`` as stage U reads it; the config path."""
+    return write_class_inputs(root, "amide_coupling", LOPSIDED_P_SMILES, **changes)
 
 
 def run_script(root: Path, config: Path) -> None:
@@ -893,7 +915,9 @@ def test_a_tolerance_the_sampler_comfortably_meets_lets_the_run_through(
         tmp_path, gate_rank_auc_tolerance=1.0, gate_marginal_tv_multiple=1000.0
     )
     run_script(tmp_path, config)
-    assert (tmp_path / "unlabeled" / "amide_coupling" / "k10.parquet").exists()
+    assert (
+        tmp_path / "unlabeled" / "amide_coupling" / "k10" / "draw-0.parquet"
+    ).exists()
 
 
 def test_the_error_names_the_role_the_measured_value_the_multiple_and_the_null(
@@ -944,7 +968,12 @@ def test_the_error_names_the_role_and_the_measured_rank_auc(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "missing",
-    ["gate_rank_auc_tolerance", "gate_marginal_tv_multiple", "gate_null_draws"],
+    [
+        "gate_rank_auc_tolerance",
+        "gate_marginal_tv_multiple",
+        "gate_null_draws",
+        "draws",
+    ],
 )
 def test_load_unlabeled_config_raises_when_a_gate_key_is_missing(
     tmp_path: Path, missing: str
@@ -960,12 +989,19 @@ def test_load_unlabeled_config_raises_when_a_gate_key_is_missing(
         load_unlabeled_config(path)
 
 
+def draw_report(report: dict[str, object], i: int) -> dict[str, object]:
+    """The section of draw ``i``: ``report["draws"]`` is a list, one section per draw."""
+    sections = report["draws"]
+    assert isinstance(sections, list)
+    return sections[i]
+
+
 def test_the_report_carries_the_gate_with_rank_auc_and_total_variation_per_role(
     tmp_path: Path,
 ) -> None:
-    """Provenance for the numbers quoted in ADR 017: under ``gate``, per role, the rank-AUC and the
-    total variation, equal to what the sampler measures, and each inside its tolerance. The old
-    ``marginals`` key and its substrate-valued ``largest_on`` are gone."""
+    """Provenance for the numbers quoted in ADR 017: under each draw's ``gate``, per role, the
+    rank-AUC and the total variation, equal to what the sampler measures, and each inside its
+    tolerance. With one draw the draw is seed 7 itself. The old top-level ``gate`` is gone."""
     config = write_inputs(
         tmp_path, gate_rank_auc_tolerance=0.5, gate_marginal_tv_multiple=1000.0
     )
@@ -978,13 +1014,15 @@ def test_the_report_carries_the_gate_with_rank_auc_and_total_variation_per_role(
     expected = measured_gate(
         make_config(gate_rank_auc_tolerance=0.5, gate_marginal_tv_multiple=1000.0)
     )
-    assert set(report["gate"]) == {"acid", "amine"}
+    gate = draw_report(report, 0)["gate"]
+    assert set(gate) == {"acid", "amine"}  # type: ignore[arg-type]
     for role in ("acid", "amine"):
-        assert report["gate"][role] == expected[role]
-        assert report["gate"][role]["rank_auc_tolerance"] == 0.5
-        assert report["gate"][role]["total_variation_allowed"] == pytest.approx(
+        assert gate[role] == expected[role]  # type: ignore[index]
+        assert gate[role]["rank_auc_tolerance"] == 0.5  # type: ignore[index]
+        assert gate[role]["total_variation_allowed"] == pytest.approx(  # type: ignore[index]
             1000.0 * expected[role]["null_total_variation"], rel=1e-3
         )
+    assert "gate" not in report
     assert "marginals" not in report
     assert "largest_on" not in json.dumps(report)
 
@@ -1337,3 +1375,565 @@ def test_a_pair_drawn_more_than_int16_can_hold_raises(match: str) -> None:
     assert "a0" in message
     assert "b1" in message
     assert any(int(n) > 32_767 for n in re.findall(r"\d+", message))
+
+
+# ---------------------------------------------------------------------- 11. stage U at full scale
+#
+# Agreed with Luka 2026-11-27 (docs/design/modeling.md, "Stage U at full scale"). Sizes come from P,
+# eight independent draws are gated together and written together, role names come from the class.
+
+ROOT = Path(__file__).parents[1]
+CONFIGS = ROOT / "configs" / "models"
+HYDROXYPYRIDINE_ACID = "O=C(O)c1ccnc(O)c1"  # 10 heavy atoms
+PYRIDONE_ACID = "O=C(O)c1cc[nH]c(=O)c1"  # its tautomer: one InChIKey, also 10
+TAUTOMER_KEY = "BXHCJLRTXPHUGH-UHFFFAOYSA-N"
+
+
+def key_sizes(
+    pairs: list[tuple[str, str, str, str]],
+) -> pd.DataFrame:
+    """A positives table of (key_a, smiles_a, key_b, smiles_b) rows, family "all"."""
+    table = positives_table([(a, b) for a, _, b, _ in pairs])
+    return table.assign(
+        substrate_a=[smiles for _, smiles, _, _ in pairs],
+        substrate_b=[smiles for _, _, _, smiles in pairs],
+    )
+
+
+def test_heavy_atom_count_of_each_substrate_comes_from_its_own_smiles() -> None:
+    sizes = unlabeled_module.substrate_sizes(
+        key_sizes([("benzoic", "OC(=O)c1ccccc1", "aniline", "Nc1ccccc1")])
+    )
+    assert list(sizes.columns) == ["key_stereo", "n_heavy_atoms"]
+    assert dict(zip(sizes["key_stereo"], sizes["n_heavy_atoms"], strict=True)) == {
+        "benzoic": 9,
+        "aniline": 7,
+    }
+
+
+def test_a_substrate_in_many_pairs_is_one_row_of_sizes() -> None:
+    sizes = unlabeled_module.substrate_sizes(
+        key_sizes(
+            [
+                ("acetic", "CC(=O)O", "aniline", "Nc1ccccc1"),
+                ("acetic", "CC(=O)O", "morpholine", "C1COCCN1"),
+                ("pivalic", "CC(C)(C)C(=O)O", "aniline", "Nc1ccccc1"),
+            ]
+        )
+    )
+    assert sorted(sizes["key_stereo"]) == [
+        "acetic",
+        "aniline",
+        "morpholine",
+        "pivalic",
+    ]
+    assert not sizes["key_stereo"].duplicated().any()
+
+
+def test_tautomers_of_one_key_with_the_same_count_are_one_row() -> None:
+    """The pyridone and hydroxypyridine acids share an InChIKey and have 10 heavy atoms each."""
+    sizes = unlabeled_module.substrate_sizes(
+        key_sizes(
+            [
+                (TAUTOMER_KEY, HYDROXYPYRIDINE_ACID, "n1", "NCC"),
+                (TAUTOMER_KEY, PYRIDONE_ACID, "n2", "NCC"),
+            ]
+        )
+    )
+    row = sizes[sizes["key_stereo"] == TAUTOMER_KEY]
+    assert len(row) == 1
+    assert row.iloc[0]["n_heavy_atoms"] == 10
+
+
+@pytest.mark.parametrize("side", ["a", "b"])
+def test_one_key_with_two_different_heavy_atom_counts_stops_the_stage(
+    side: str,
+) -> None:
+    """Ethanol (3) and propanol (4) under one key: two molecules, so the key is wrong. Both sides."""
+    pairs = (
+        [("KEY", "CCO", "n1", "NCC"), ("KEY", "CCCO", "n2", "NCC")]
+        if side == "a"
+        else [("a1", "CC(=O)O", "KEY", "CCO"), ("a2", "CC(=O)O", "KEY", "CCCO")]
+    )
+    with pytest.raises(ValueError, match="KEY"):
+        unlabeled_module.substrate_sizes(key_sizes(pairs))
+
+
+def test_an_unparsable_smiles_in_p_stops_the_stage() -> None:
+    with pytest.raises(ValueError):
+        unlabeled_module.substrate_sizes(
+            key_sizes([("a1", "not a smiles", "n1", "NCC")])
+        )
+
+
+def test_substrate_sizes_feed_the_sampler_as_the_feature_table_did() -> None:
+    """The same draw from sizes read off SMILES and from the hand-written size table."""
+    sizes = {key: SIZED_SIZES[key] for key in SIZED_SIZES}
+    from_smiles = unlabeled_module.substrate_sizes(SIZED_P)
+    config = make_config(size_bins=3)
+    drawn, _ = unlabeled_pairs(SIZED_P, reported_of(SIZED_P), from_smiles, config)
+    by_hand, _ = unlabeled_pairs(
+        SIZED_P, reported_of(SIZED_P), substrate_table(sizes), config
+    )
+    pd.testing.assert_frame_equal(drawn, by_hand)
+
+
+@pytest.mark.parametrize(
+    "stem", ["unlabeled_literature_k10", "unlabeled_both_sides_k10"]
+)
+def test_both_shipped_configs_set_eight_draws(stem: str) -> None:
+    assert load_unlabeled_config(CONFIGS / f"{stem}.yml").draws == 8
+
+
+@pytest.mark.parametrize("value", [0, -3])
+def test_load_unlabeled_config_refuses_fewer_than_one_draw(
+    tmp_path: Path, value: int
+) -> None:
+    path = tmp_path / "k10.yml"
+    path.write_text(config_text(draws=value), encoding="utf-8")
+    with pytest.raises(ValueError, match="draws"):
+        load_unlabeled_config(path)
+
+
+@pytest.mark.parametrize("value", ["7.9", "true"])
+def test_load_unlabeled_config_refuses_a_draws_that_is_not_an_integer(
+    tmp_path: Path, value: str
+) -> None:
+    """YAML 7.9 would become 7 draws and ``true`` one draw, without a word."""
+    path = tmp_path / "k10.yml"
+    path.write_text(config_text(draws=value), encoding="utf-8")
+    with pytest.raises(ValueError, match="draws"):
+        load_unlabeled_config(path)
+
+
+def test_draws_is_read_from_the_config(tmp_path: Path) -> None:
+    path = tmp_path / "k10.yml"
+    path.write_text(config_text(draws=3), encoding="utf-8")
+    assert load_unlabeled_config(path).draws == 3
+
+
+def stem_folder(root: Path, name: str = "amide_coupling") -> Path:
+    return root / "unlabeled" / name
+
+
+def test_script_needs_no_feature_table_and_writes_one_file_pair_per_draw(
+    tmp_path: Path,
+) -> None:
+    config = write_inputs(tmp_path, draws=3, **OPEN_GATE)
+    assert not (tmp_path / "private").exists()
+
+    run_script(tmp_path, config)
+
+    out = stem_folder(tmp_path)
+    for i in range(3):
+        assert (out / "k10" / f"draw-{i}.parquet").exists()
+        assert (out / "k10" / f"draw-{i}.rejected.parquet").exists()
+    assert not (out / "k10" / "draw-3.parquet").exists()
+    assert (out / "k10.report.json").exists()
+
+
+def test_script_no_longer_writes_the_single_file_u(tmp_path: Path) -> None:
+    """A later stage expecting one U must fail on a missing file, not pool eight silently."""
+    config = write_inputs(tmp_path, draws=2, **OPEN_GATE)
+    run_script(tmp_path, config)
+    assert not (stem_folder(tmp_path) / "k10.parquet").exists()
+    assert not (stem_folder(tmp_path) / "k10.rejected.parquet").exists()
+
+
+@pytest.mark.parametrize("match", [ONE_SIDE, BOTH_SIDES])
+def test_draw_i_is_the_sampler_run_with_seed_plus_i(tmp_path: Path, match: str) -> None:
+    """Determinism: draw i of the script equals ``unlabeled_pairs`` with ``seed + i``."""
+    config = write_class_inputs(
+        tmp_path,
+        "amide_coupling",
+        SIZED_P,
+        draws=3,
+        size_bins=3,
+        match=match,
+        **OPEN_GATE,
+    )
+    run_script(tmp_path, config)
+
+    base = make_config(size_bins=3, match=match, draws=3)
+    sizes = unlabeled_module.substrate_sizes(SIZED_P)
+    for i in range(3):
+        expected, expected_rejected = unlabeled_pairs(
+            SIZED_P, reported_of(SIZED_P), sizes, replace(base, seed=base.seed + i)
+        )
+        out = stem_folder(tmp_path) / "k10"
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(out / f"draw-{i}.parquet").reset_index(drop=True),
+            expected.reset_index(drop=True),
+        )
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(out / f"draw-{i}.rejected.parquet").reset_index(drop=True),
+            expected_rejected.reset_index(drop=True),
+        )
+
+
+def test_the_draws_differ_from_each_other(tmp_path: Path) -> None:
+    config = write_class_inputs(
+        tmp_path, "amide_coupling", SIZED_P, draws=3, size_bins=3, **OPEN_GATE
+    )
+    run_script(tmp_path, config)
+    out = stem_folder(tmp_path) / "k10"
+    pairs = [pair_set(pd.read_parquet(out / f"draw-{i}.parquet")) for i in range(3)]
+    assert pairs[0] != pairs[1]
+    assert pairs[0] != pairs[2]
+    assert pairs[1] != pairs[2]
+
+
+def read_report(root: Path, name: str = "amide_coupling") -> dict[str, object]:
+    path = stem_folder(root, name) / "k10.report.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_report_has_a_section_per_draw_with_its_seed(tmp_path: Path) -> None:
+    config = write_inputs(tmp_path, draws=3, **OPEN_GATE)
+    run_script(tmp_path, config)
+    report = read_report(tmp_path)
+    assert [draw_report(report, i)["seed"] for i in range(3)] == [7, 8, 9]
+    assert len(report["draws"]) == 3  # type: ignore[arg-type]
+    assert str(config) in report["configs"]  # type: ignore[operator]
+
+
+def test_each_draw_is_gated_under_the_roles_of_the_class(tmp_path: Path) -> None:
+    config = write_inputs(tmp_path, draws=2, **OPEN_GATE)
+    run_script(tmp_path, config)
+    report = read_report(tmp_path)
+    for i in range(2):
+        gate = draw_report(report, i)["gate"]
+        assert list(gate) == ["acid", "amine"]  # type: ignore[call-overload]
+
+
+def size_diagnostics(root: Path, i: int) -> dict[str, object]:
+    return draw_report(read_report(root), i)["size"]  # type: ignore[return-value]
+
+
+def size_total_variation(
+    p_sizes: pd.Series, u_sizes: pd.Series, u_weight: pd.Series
+) -> float:
+    """Total variation between P's size distribution (one row per pair) and U's (``n_draws``)."""
+    share_p = p_sizes.value_counts(normalize=True)
+    share_u = u_weight.groupby(u_sizes).sum()
+    share_u = share_u / share_u.sum()
+    both = share_p.index.union(share_u.index)
+    gap = share_p.reindex(both, fill_value=0) - share_u.reindex(both, fill_value=0)
+    return float(gap.abs().sum() / 2)
+
+
+def weighted_pearson(x: pd.Series, y: pd.Series, weight: pd.Series) -> float:
+    mean_x, mean_y = np.average(x, weights=weight), np.average(y, weights=weight)
+    covariance = np.average((x - mean_x) * (y - mean_y), weights=weight)
+    spread = np.sqrt(
+        np.average((x - mean_x) ** 2, weights=weight)
+        * np.average((y - mean_y) ** 2, weights=weight)
+    )
+    return float(covariance / spread)
+
+
+def test_the_report_carries_size_total_variation_and_both_correlations(
+    tmp_path: Path,
+) -> None:
+    """Per draw: ``size.total_variation`` per role name, ``size.pearson_p`` and ``size.pearson_u``,
+    each recomputed here from the raw heavy-atom counts (the draw's U weighted by ``n_draws``)."""
+    config = write_class_inputs(
+        tmp_path, "amide_coupling", SIZED_P, draws=2, size_bins=3, **OPEN_GATE
+    )
+    run_script(tmp_path, config)
+
+    p_a = SIZED_P["key_a_stereo"].map(SIZED_SIZES)
+    p_b = SIZED_P["key_b_stereo"].map(SIZED_SIZES)
+    for i in range(2):
+        u = pd.read_parquet(stem_folder(tmp_path) / "k10" / f"draw-{i}.parquet")
+        u_a, u_b = (
+            u["key_a_stereo"].map(SIZED_SIZES),
+            u["key_b_stereo"].map(SIZED_SIZES),
+        )
+        size = size_diagnostics(tmp_path, i)
+        assert set(size["total_variation"]) == {"acid", "amine"}  # type: ignore[call-overload]
+        assert size["total_variation"]["acid"] == pytest.approx(  # type: ignore[index]
+            size_total_variation(p_a, u_a, u["n_draws"]), abs=1e-4
+        )
+        assert size["total_variation"]["amine"] == pytest.approx(  # type: ignore[index]
+            size_total_variation(p_b, u_b, u["n_draws"]), abs=1e-4
+        )
+        assert size["pearson_p"] == pytest.approx(
+            float(np.corrcoef(p_a, p_b)[0, 1]), abs=1e-4
+        )
+        assert size["pearson_u"] == pytest.approx(
+            weighted_pearson(u_a, u_b, u["n_draws"]), abs=1e-4
+        )
+
+
+def test_a_draw_with_a_large_size_total_variation_is_still_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size numbers are reported, never gated (design item 4). A uniform draw ignores that the
+    two popular substrates are big, so its size distribution is far from P's; with the gate opened
+    the run must write and report the distance."""
+    config = write_class_inputs(
+        tmp_path, "amide_coupling", SIZED_P, size_bins=3, **OPEN_GATE
+    )
+
+    def uniform_sampler(
+        positives: pd.DataFrame,
+        reported: pd.DataFrame,
+        substrates: pd.DataFrame,
+        settings: UnlabeledConfig,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        drawn = uniform_unlabeled(positives, 400, seed=settings.seed)
+        drawn = drawn.groupby(["key_a_stereo", "key_b_stereo"], as_index=False).agg(
+            n_draws=("n_draws", "sum")
+        )
+        return drawn.assign(
+            key_a_flat=drawn["key_a_stereo"].map(flat),
+            key_b_flat=drawn["key_b_stereo"].map(flat),
+            substrate_a=drawn["key_a_stereo"].map(lambda key: "C" * SIZED_SIZES[key]),
+            substrate_b=drawn["key_b_stereo"].map(lambda key: "C" * SIZED_SIZES[key]),
+            n_draws=drawn["n_draws"].astype("int16"),
+            licence="open",
+            std_version=STD,
+        )[OUTPUT_COLUMNS], pd.DataFrame(
+            columns=["key_a_stereo", "key_b_stereo", "reason"]
+        )
+
+    monkeypatch.setattr(script_module, "unlabeled_pairs", uniform_sampler)
+    run_script(tmp_path, config)
+
+    assert (stem_folder(tmp_path) / "k10" / "draw-0.parquet").exists()
+    size = size_diagnostics(tmp_path, 0)
+    assert size["total_variation"]["acid"] > 0.15  # type: ignore[index]
+
+
+def test_one_failing_draw_out_of_three_writes_nothing_at_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All draws are drawn and gated before the first file. The config's gate is open, so draws 0
+    and 1 (the real sampler) pass for sure; draw 2 is the naive uniform draw, and only its gate
+    check uses the tight tolerances. No folder, no report, no draw-0."""
+    config = write_inputs(tmp_path, draws=3, **OPEN_GATE)
+    real_sampler = script_module.unlabeled_pairs
+    real_check = script_module.check_gate
+    checked: list[int] = []
+
+    def sampler(
+        positives: pd.DataFrame,
+        reported: pd.DataFrame,
+        substrates: pd.DataFrame,
+        settings: UnlabeledConfig,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        if settings.seed == 7 + 2:
+            return uniform_unlabeled(positives, 400, seed=0), pd.DataFrame()
+        return real_sampler(positives, reported, substrates, settings)
+
+    def check_gate(
+        gate: dict[str, dict[str, float]], settings: UnlabeledConfig, i: int
+    ) -> None:
+        checked.append(i)
+        tight = replace(settings, gate_rank_auc_tolerance=0.02)
+        real_check(gate, tight if i == 2 else settings, i)
+
+    monkeypatch.setattr(script_module, "unlabeled_pairs", sampler)
+    monkeypatch.setattr(script_module, "check_gate", check_gate)
+    with pytest.raises(ValueError, match="draw 2:") as raised:
+        run_script(tmp_path, config)
+    assert "nothing was written" in str(raised.value)
+    assert checked == [0, 1, 2]
+    assert not (tmp_path / "unlabeled").exists()
+
+
+def test_a_vanishing_tolerance_with_several_draws_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    config = write_inputs(
+        tmp_path,
+        draws=3,
+        gate_rank_auc_tolerance=1.0,
+        gate_marginal_tv_multiple=1e-9,
+    )
+    with pytest.raises(ValueError, match="nothing was written"):
+        run_script(tmp_path, config)
+    assert not (tmp_path / "unlabeled").exists()
+
+
+def tree_state(folder: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file under ``folder`` as relative path -> (bytes, mtime in ns)."""
+    return {
+        str(path.relative_to(folder)): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize(
+    "leftover", ["k10.parquet", "k10.report.json", "k10", "k10.incomplete"]
+)
+def test_existing_output_of_either_layout_is_refused_and_left_untouched(
+    tmp_path: Path, leftover: str
+) -> None:
+    """A legacy file, a report, a finished folder or an interrupted one: move it aside first."""
+    config = write_inputs(tmp_path, draws=2, **OPEN_GATE)
+    out = stem_folder(tmp_path)
+    out.mkdir(parents=True)
+    if leftover in ("k10", "k10.incomplete"):
+        (out / leftover).mkdir()
+        (out / leftover / "draw-0.parquet").write_bytes(b"old draw")
+    else:
+        (out / leftover).write_bytes(b"old output")
+    before = tree_state(out)
+
+    with pytest.raises(ValueError, match="move it aside"):
+        run_script(tmp_path, config)
+
+    assert tree_state(out) == before
+
+
+def test_a_second_run_on_the_same_root_is_refused_not_overwritten(
+    tmp_path: Path,
+) -> None:
+    config = write_inputs(tmp_path, draws=2, **OPEN_GATE)
+    run_script(tmp_path, config)
+    before = tree_state(stem_folder(tmp_path))
+
+    with pytest.raises(ValueError, match="move it aside"):
+        run_script(tmp_path, config)
+
+    assert tree_state(stem_folder(tmp_path)) == before
+
+
+def test_a_finished_run_has_no_incomplete_folder_and_exactly_its_draws(
+    tmp_path: Path,
+) -> None:
+    config = write_inputs(tmp_path, draws=3, **OPEN_GATE)
+    run_script(tmp_path, config)
+
+    out = stem_folder(tmp_path)
+    assert not (out / "k10.incomplete").exists()
+    assert sorted(path.name for path in (out / "k10").iterdir()) == sorted(
+        f"draw-{i}{suffix}.parquet" for i in range(3) for suffix in ("", ".rejected")
+    )
+    assert sorted(path.name for path in out.iterdir()) == ["k10", "k10.report.json"]
+
+
+def test_every_draw_a_reported_pair_stops_the_stage_with_nothing_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty U would pass the gate on NaN; it must stop the run instead."""
+    config = write_inputs(tmp_path, **OPEN_GATE)
+
+    def all_reported(
+        positives: pd.DataFrame,
+        reported: pd.DataFrame,
+        substrates: pd.DataFrame,
+        settings: UnlabeledConfig,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        rejected = positives[["key_a_stereo", "key_b_stereo"]].assign(
+            reason="pair_reported_flat"
+        )
+        return pd.DataFrame(columns=OUTPUT_COLUMNS), rejected
+
+    monkeypatch.setattr(script_module, "unlabeled_pairs", all_reported)
+    with pytest.raises(ValueError, match="U is empty") as raised:
+        run_script(tmp_path, config)
+    assert "nothing was written" in str(raised.value)
+    assert not (tmp_path / "unlabeled").exists()
+
+
+def test_weighted_pearson_is_none_for_a_single_row() -> None:
+    result = script_module._weighted_pearson(
+        np.array([3.0]), np.array([4.0]), np.array([1.0])
+    )
+    assert result is None
+
+
+def test_weighted_pearson_is_none_when_one_side_has_a_single_size() -> None:
+    result = script_module._weighted_pearson(
+        np.array([5.0, 5.0, 5.0]), np.array([1.0, 2.0, 3.0]), np.ones(3)
+    )
+    assert result is None
+
+
+def test_weighted_pearson_is_a_float_for_two_varying_sides() -> None:
+    result = script_module._weighted_pearson(
+        np.array([1.0, 2.0, 3.0]), np.array([3.0, 2.0, 1.0]), np.ones(3)
+    )
+    assert result == pytest.approx(-1.0)
+
+
+# Buchwald-Hartwig, hand-written and open: aryl halides with one halide each and amines with one NH
+# site each, coupled with a popular bromobenzene and a popular morpholine so that popularity is
+# lopsided as in the literature. Eight electrophiles and six amines, 21 pairs.
+BH_ELECTROPHILES = {
+    "bromobenzene": "Brc1ccccc1",
+    "chlorobenzene": "Clc1ccccc1",
+    "bromotoluene": "Cc1ccc(Br)cc1",
+    "chlorotoluene": "Cc1ccc(Cl)cc1",
+    "bromoanisole": "COc1ccc(Br)cc1",
+    "chloropyridine": "Clc1ccccn1",
+    "bromonaphthalene": "Brc1cccc2ccccc12",
+    "bromobenzonitrile": "N#Cc1ccc(Br)cc1",
+}
+BH_AMINES = {
+    "morpholine": "C1COCCN1",
+    "piperidine": "C1CCNCC1",
+    "aniline": "Nc1ccccc1",
+    "butylamine": "CCCCN",
+    "benzylamine": "NCc1ccccc1",
+    "pyrrolidine": "C1CCNC1",
+}
+BH_PAIRS = (
+    [("bromobenzene", amine) for amine in BH_AMINES]
+    + [
+        (halide, "morpholine")
+        for halide in BH_ELECTROPHILES
+        if halide != "bromobenzene"
+    ]
+    + [("chlorobenzene", "piperidine"), ("bromotoluene", "aniline")]
+    + [("bromoanisole", "butylamine"), ("chlorotoluene", "pyrrolidine")]
+    + [("chloropyridine", "benzylamine"), ("bromonaphthalene", "aniline")]
+    + [("bromobenzonitrile", "piperidine"), ("bromotoluene", "pyrrolidine")]
+)
+
+
+def bh_positives() -> pd.DataFrame:
+    """The BH P above in the positives layout, class ``buchwald_hartwig``, real SMILES."""
+    table = positives_table(BH_PAIRS).assign(**{"class": "buchwald_hartwig"})
+    return table.assign(
+        substrate_a=table["key_a_stereo"].map(BH_ELECTROPHILES),
+        substrate_b=table["key_b_stereo"].map(BH_AMINES),
+    )
+
+
+def test_bh_run_writes_draws_and_gates_under_electrophile_and_amine(
+    tmp_path: Path,
+) -> None:
+    config = write_class_inputs(
+        tmp_path, "buchwald_hartwig", bh_positives(), draws=2, **OPEN_GATE
+    )
+
+    unlabeled_script(["buchwald_hartwig", str(tmp_path), "--config", str(config)])
+
+    out = stem_folder(tmp_path, "buchwald_hartwig")
+    for i in range(2):
+        assert (out / "k10" / f"draw-{i}.parquet").exists()
+    report = read_report(tmp_path, "buchwald_hartwig")
+    for i in range(2):
+        section = draw_report(report, i)
+        assert list(section["gate"]) == ["electrophile", "amine"]  # type: ignore[call-overload]
+        assert set(section["size"]["total_variation"]) == {"electrophile", "amine"}  # type: ignore[index, call-overload]
+
+
+def test_bh_gate_error_names_the_electrophile_role(tmp_path: Path) -> None:
+    """The role in the message is the class's, not a hard-coded ``acid``."""
+    config = write_class_inputs(
+        tmp_path,
+        "buchwald_hartwig",
+        bh_positives(),
+        gate_rank_auc_tolerance=1.0,
+        gate_marginal_tv_multiple=1e-9,
+    )
+    with pytest.raises(ValueError, match="electrophile|amine") as raised:
+        unlabeled_script(["buchwald_hartwig", str(tmp_path), "--config", str(config)])
+    assert "acid" not in str(raised.value)
+    assert not (tmp_path / "unlabeled").exists()

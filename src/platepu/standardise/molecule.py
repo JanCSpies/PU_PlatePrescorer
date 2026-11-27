@@ -174,6 +174,21 @@ def _reagent_elements(reagents: str) -> list[str] | None:
     return sorted({atom.GetSymbol() for atom in mol.GetAtoms()})
 
 
+def heavy_atom_count(smiles: str) -> int:
+    """Heavy atoms of a standardised substrate: the size stage U stratifies on and stage F reports.
+
+    One function for both, so U's size bins and the size-only baseline of ADR 047 item 9 read the
+    same number for the same molecule.
+
+    Raises:
+        ValueError: the SMILES does not parse.
+    """
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError(f"unparsable SMILES: {smiles}")
+    return int(mol.GetNumHeavyAtoms())
+
+
 def in_family(condition: Iterable[str] | None, members: AbstractSet[str]) -> bool:
     """A condition is in a family when it contains every member; extra reagents are allowed.
 

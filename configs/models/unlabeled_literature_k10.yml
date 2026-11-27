@@ -2,6 +2,8 @@
 # k is the P:U ratio: the marginals are matched, so there is no second knob.
 k: 10
 seed: 20261028
+# Independent draws of U (ADR 047 item 3); draw i uses seed + i. All are gated before any is written.
+draws: 8
 # Quantile bins of n_heavy_atoms over the distinct P substrates of each role. A replacement comes
 # from the bin of the substrate it replaces, which keeps the literature's size anti-correlation
 # (-0.388); drawing both sides freely gives +0.003 and opens a 0.640 shortcut on two numbers.

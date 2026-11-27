@@ -21,6 +21,7 @@ from rdkit.Chem import rdFingerprintGenerator
 from platepu.classify.engine import ClassRule, parse_smarts
 from platepu.classify.groups import reacting_group, subclass_of
 from platepu.io import strictest_licence
+from platepu.standardise.molecule import heavy_atom_count
 
 DESCRIPTORS = (
     "n_heavy_atoms",
@@ -123,6 +124,7 @@ def substrate_features(
     group, centre = reacting_group(mol, role, rule)
     return {
         **_descriptors(mol, group, centre, config.electron_withdrawing),
+        "n_heavy_atoms": heavy_atom_count(smiles),
         "subclass": subclass_of(smiles, role, rule),
         "morgan": _morgan(mol, smiles, config.morgan_radius, config.morgan_bits),
         "morgan_centre": _morgan(
@@ -213,7 +215,8 @@ def substrate_table(
 def _descriptors(
     mol: Chem.Mol, group: frozenset[int], centre: int, patterns: tuple[Chem.Mol, ...]
 ) -> dict[str, int]:
-    """The ten descriptors around R; atoms of the group G are never counted."""
+    """The descriptors around R but ``n_heavy_atoms`` (``heavy_atom_count``, shared with stage U);
+    atoms of the group G are never counted."""
     alpha = [
         atom
         for atom in mol.GetAtomWithIdx(centre).GetNeighbors()
@@ -227,7 +230,6 @@ def _descriptors(
         if atom.GetIdx() not in group and atom.GetAtomicNum() > 1
     ]
     return {
-        "n_heavy_atoms": mol.GetNumHeavyAtoms(),
         "centre_in_ring": int(mol.GetAtomWithIdx(centre).IsInRing()),
         "n_alpha": len(alpha),
         "alpha_n_aromatic": sum(int(atom.GetIsAromatic()) for atom in alpha),

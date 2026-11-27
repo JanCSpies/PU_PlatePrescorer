@@ -24,6 +24,7 @@ from platepu.features.substrate import (
     substrate_features,
     substrate_table,
 )
+from platepu.standardise import molecule
 
 ROOT = Path(__file__).parents[1]
 RULE = load_class(ROOT / "configs" / "classes" / "amide_coupling.yml")
@@ -930,3 +931,37 @@ def test_morgan_refuses_an_empty_list_of_roots() -> None:
     )
     with pytest.raises(ValueError, match="roots"):
         _morgan(mol, ETHYLAMINE, 2, 2048, roots=[])
+
+
+# Stage U reads sizes from P with the same function stage F uses (docs/design/modeling.md, "Stage U
+# at full scale", item 2). Counts are by hand: benzoic acid 6 ring C + C + 2 O = 9, aniline 6 + N = 7.
+
+
+@pytest.mark.parametrize(
+    ("smiles", "n_heavy"),
+    [(BENZOIC_ACID, 9), (ANILINE, 7), (ETHANOL, 3), (BOC_PROLINE, 15), ("[H][H]", 0)],
+)
+def test_heavy_atom_count_counts_atoms_other_than_hydrogen(
+    smiles: str, n_heavy: int
+) -> None:
+    assert molecule.heavy_atom_count(smiles) == n_heavy
+
+
+def test_heavy_atom_count_refuses_an_unparsable_smiles() -> None:
+    with pytest.raises(ValueError):
+        molecule.heavy_atom_count("not a smiles")
+
+
+@pytest.mark.parametrize(
+    ("smiles", "role"),
+    [
+        (BENZOIC_ACID, "acid"),
+        (BOC_PROLINE, "acid"),
+        (PYRIDONE_ACID, "acid"),
+        (ANILINE, "amine"),
+        (MORPHOLINE, "amine"),
+    ],
+)
+def test_stage_f_n_heavy_atoms_equals_heavy_atom_count(smiles: str, role: str) -> None:
+    features = substrate_features(smiles, role, RULE, CONFIG)
+    assert features["n_heavy_atoms"] == molecule.heavy_atom_count(smiles)

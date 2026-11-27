@@ -11,8 +11,8 @@ classifier separates P from U by how often a molecule gets reported rather than 
 fits. Drawing replacements in proportion to P frequency removes it: a probe seeing one side's
 frequency scores 0.497.
 
-**The pair structure.** The literature is disassortative in size, ``corr(size_a, size_b) = -0.388``,
-because a complex fragment is coupled to a simple building block. Replacing both sides **from the
+**The pair structure.** The literature is disassortative in size, ``corr(size_a, size_b) = -0.388``
+on ORDerly alone (-0.137 amide and -0.041 BH on all six sources, 2026-11-27), because a complex fragment is coupled to a simple building block. Replacing both sides **from the
 marginals** destroys that and lets two numbers -- the heavy-atom counts -- separate P from U at
 0.640, above B2 and B7. So the default replaces one side at a time, from the same heavy-atom bin.
 
@@ -41,6 +41,7 @@ import pandas as pd
 import yaml
 
 from platepu.io import strictest_licence
+from platepu.standardise.molecule import heavy_atom_count
 
 ONE_SIDE = "size_stratified_one_side"
 BOTH_SIDES = "size_stratified_both_sides"
@@ -62,7 +63,9 @@ class UnlabeledConfig:
     Attributes:
         k: Counter-pairs drawn per positive pair. It *is* the P:U ratio, because the marginals are
             matched; there is no second knob.
-        seed: The draw's stream, stamped on the report so a run is reproducible from it.
+        seed: The first draw's stream; draw ``i`` uses ``seed + i``, stamped on the report so a
+            run is reproducible from it.
+        draws: Independent draws of U (ADR 047 item 3: eight, ranked by mean rank downstream).
         size_bins: Quantile bins of ``n_heavy_atoms``, cut over the distinct P substrates of each
             role. A replacement comes from the bin of the substrate it replaces.
         p_width: The ``family`` of the positives to read; ``"all"`` is the class width (ADR 008
@@ -88,6 +91,7 @@ class UnlabeledConfig:
 
     k: int
     seed: int
+    draws: int
     size_bins: int
     p_width: str
     subtract_p_on: str
@@ -104,6 +108,7 @@ def load_unlabeled_config(path: Path) -> UnlabeledConfig:
         return UnlabeledConfig(
             k=int(config["k"]),
             seed=int(config["seed"]),
+            draws=_at_least_one(config, "draws"),
             size_bins=int(config["size_bins"]),
             p_width=str(config["p_width"]),
             subtract_p_on=str(config["subtract_p_on"]),
@@ -116,6 +121,17 @@ def load_unlabeled_config(path: Path) -> UnlabeledConfig:
         raise ValueError(f"{path} is not a stage U config: {error}") from error
 
 
+def _at_least_one(config: dict[str, object], key: str) -> int:
+    """A count from the config that must be 1 or more; zero draws would write an empty stage."""
+    value = config[key]
+    # A YAML 7.9 or true would otherwise become 7 or 1 draws without a word.
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{key} must be an integer, not {value!r}")
+    if value < 1:
+        raise ValueError(f"{key} must be at least 1, not {value}")
+    return value
+
+
 def _positive(config: dict[str, object], key: str) -> float:
     """A gate tolerance from the config; zero or negative would reject every run with a confusing
     error, so it is refused where it is read rather than where it bites."""
@@ -123,6 +139,33 @@ def _positive(config: dict[str, object], key: str) -> float:
     if value <= 0:
         raise ValueError(f"{key} must be positive, not {value}")
     return value
+
+
+def substrate_sizes(positives: pd.DataFrame) -> pd.DataFrame:
+    """``key_stereo`` and ``n_heavy_atoms`` of every substrate of ``positives``, both sides.
+
+    Stage U reads sizes from P itself, not from the stage F table, which also holds library and
+    validation rows the stage must not read (docs/design/modeling.md, "Stage U at full scale").
+    A key written with two SMILES (tautomers merged by the InChIKey) is one row when both give the
+    same count.
+
+    Raises:
+        ValueError: a SMILES does not parse, or one key has two different heavy-atom counts.
+    """
+    sides = [
+        positives[[key, f"substrate_{side}"]].set_axis(["key_stereo", "smiles"], axis=1)
+        for side, key, _ in SIDES
+    ]
+    written = pd.concat(sides).drop_duplicates()
+    sizes = written.assign(
+        n_heavy_atoms=[heavy_atom_count(smiles) for smiles in written["smiles"]]
+    )[["key_stereo", "n_heavy_atoms"]].drop_duplicates()
+    repeated = sizes["key_stereo"][sizes["key_stereo"].duplicated()]
+    if not repeated.empty:
+        raise ValueError(
+            f"substrate keys with two heavy-atom counts: {sorted(set(repeated))[:5]}"
+        )
+    return sizes.reset_index(drop=True)
 
 
 def unlabeled_pairs(
@@ -142,9 +185,9 @@ def unlabeled_pairs(
             of this class are reported with no usable yield and 1,121 are known to fail, and a
             reported reaction drawn as unlabeled is the contamination this subtraction exists to
             prevent.
-        substrates: The stage F table, read for ``key_stereo`` and ``n_heavy_atoms`` alone. It also
-            holds inventory rows, which never reach U because the draw pools are built from the
-            positives' own substrates.
+        substrates: ``key_stereo`` and ``n_heavy_atoms`` of every P substrate
+            (``substrate_sizes``). Extra rows never reach U, because the draw pools are built from
+            the positives' own substrates.
         config: The sampling rule.
 
     Returns:
@@ -267,7 +310,7 @@ def _pools(
     missing = sorted(set(counts.index) - set(size.index))
     if missing:
         raise ValueError(
-            f"positives substrate missing from the feature table: {missing[:5]}"
+            f"positives substrate missing from the size table: {missing[:5]}"
         )
     heavy = size.reindex(counts.index)
     labels = pd.qcut(heavy, bins, labels=False, duplicates="drop")
@@ -307,8 +350,8 @@ def _table(
 ) -> pd.DataFrame:
     """The unlabeled table: one row per distinct pair, with its draws as the weight.
 
-    Repeats are **not** dropped but counted. About 19 % of draws repeat a pair at k = 10, and
-    repeats concentrate on popular substrates, so deduplicating them would pull exactly those below
+    Repeats are **not** dropped but counted. At k = 10 they are 19 % of draws on ORDerly alone and
+    4.8 % (amide) and 7.2 % (BH) on all six sources (2026-11-27), and repeats concentrate on popular substrates, so deduplicating them would pull exactly those below
     their P frequency and reopen the shortcut this stage exists to close (ADR 015 item 2).
     """
     pairs = pd.DataFrame(drawn, columns=["key_a_stereo", "key_b_stereo"])

@@ -8,10 +8,12 @@
 # the construction under suspicion and measuring what moved. This is that rebuild.
 #
 # Identical to unlabeled_literature_k10.yml in every key but `match`, so the comparison is an
-# ablation of exactly one thing. There is no inheritance between configs: all nine keys are repeated
+# ablation of exactly one thing. There is no inheritance between configs: all ten keys are repeated
 # here on purpose, and the two files must be changed together.
 k: 10
 seed: 20261028
+# Independent draws of U (ADR 047 item 3); draw i uses seed + i. All are gated before any is written.
+draws: 8
 # Quantile bins of n_heavy_atoms over the distinct P substrates of each role. Under this rule BOTH
 # replacements come from the bin of the side each replaces, so the literature's size
 # anti-correlation (-0.388) is kept. That is what separates this from the sampler ADR 015 rejected,
