@@ -706,6 +706,92 @@ Counted on structure only by two agents on 2026-11-18 (`scratch/bh_hte_structure
    JnJ25 is test, and nobody sees an outcome before the frozen model is scored (ADR 041 point 6).
 6. Output `private/benchmarks/bh_hte/labels.parquet`; stage 7a for BH is then re-run against it.
 
+### JACS.25 of bh-hte-ood, the BH validation set (agreed with Luka 2026-11-27, ADR 046, ADR 049)
+
+**Counted first** by two agents, structure columns only (`scratch/jacs25_counts_20261127/`), and in
+agreement: the rows with `Source == "Merck 2025"` are 4,204, one per pair (357 aryl halides, 348
+amines), one condition set, no missing value, integer unique `Unnamed: 0`, no standardisation
+failure, every row fits the class roles, no repeated reaction. 740 rows (17.6 %) fail the single-site
+rule, all on the aryl side. **12 aryl halides are JnJ25 substrates** (436 rows; ADR 049); no amine
+and no pair is. With literature BH P: 35 aryl halides, 21 amines, 1 pair (reported, never removed).
+
+1. **One adapter for both sources.** `ingest/bh_hte.py` reads the rows of one named source:
+   `bh_hte` → `JNJ HTE 2024` (the test), `jacs25` → `Merck 2025` (the validation). Each name has its
+   own records (`record_id` prefix), its own stage-1 folder, label table and report, so the two never
+   mix. Everything else is JnJ25's rule above: structure columns only, read as text, source filter
+   first; the authors' `labels` column, read separately from the pinned bytes; the class's substrate
+   policy; one row per reaction, nothing dropped, `in_class` kept; a repeated reaction stops the stage.
+2. **`split` in the benchmark YAML** says what a set is: `test` (JnJ25; the report and printed line
+   hold structure counts only) or `validation` (JACS.25; shares may be shown and every read is
+   journalled, ADR 046 point 7).
+3. **Test substrates are flagged** (ADR 049): a JACS.25 row whose aryl halide or amine has the flat
+   InChIKey of a JnJ25 substrate of the same role gets `shares_test_substrate = True`. The JnJ25 keys
+   come from the JnJ25 rows of the same pinned bytes through the same policy; no JnJ25 label is read.
+4. **Scored rows** are those in class, inside the single-site rule and not sharing a test substrate.
+   The others stay in the table and are counted.
+5. **Report** (validation): the JnJ25 structure counts, plus `rows_sharing_test_substrate`,
+   `rows_scored` and the positive share of the scored rows.
+
+### AIChemEco, the amide validation set (agreed with Luka 2026-11-27, ADR 046)
+
+**Source, pinned.** Zhang et al., *Chem. Sci.* 2025, doi:10.1039/d5sc03364k. File
+`data/all_HTE_with_condition.csv` of GitHub `aichemeco/amide_coupling` at commit
+`fa29d551e732c22186a158b536d0579cf40cc03a`, sha256 `5085e1ae50ee26173bd170a4b10a99c4e3101a46b706d115e425aff17c091b41`,
+read in place from `Datasets/raw/AIChemEco/` (TACIT's README points to the same file and commit).
+**Licence:** the repository's `LICENSE.md` licenses its code (OpenNMT MIT, rxnmapper BSD) and says
+nothing about the data; TACIT lists the file as MIT. We use it for validation and publish no row of
+it, only the code that rebuilds the tables; rows carry `licence: open` as a provenance label (ADR 040).
+
+**Counted first** by two agents on structure columns only (`scratch/aichemeco_counts_20261127/`):
+47,015 wells, 66 acids (`sub_2_smiles`), 70 amines (`sub_1_smiles`), 632 pairs, all as TACIT reports.
+Every substrate standardises. **Overlap with Chemlex (ADR 046 point 5): 3 of 66 acids, 0 of 70
+amines, 0 of 632 pairs** on stereo InChIKey, so AIChemEco is the amide validation set. 10 of the 632
+pairs are in literature P; reported, never removed from training. 96 `condition_id` values, 95
+distinct (activation, additive, base, solvent) ID combinations: IDs 9 and 75 hold the same reagents.
+One well has a malformed `condition_SMILES`. `train_or_test` is the authors' split and puts 626 of
+632 pairs on both sides.
+
+1. **Adapter `ingest/aichemeco.py`** reads only `idx`, `sub_1_smiles`, `sub_2_smiles`,
+   `product_smiles`, `Activation_ID`, `Additive_ID`, `Base_ID`, `solvent_id`, `condition_SMILES` and
+   `yield`; `yield_clf`, `y_pred`, `text`, `train_or_test`, `archive` and `name0` are never read. A
+   record is one well: `source_id` = `idx`; reactants (`sub_2_smiles`, `sub_1_smiles`), so the
+   acid plays the class's first role; agents = `condition_SMILES` split on `.`, as written (provenance
+   only); `yield_pct` = 100 × `yield`, `yield_kind` = `hte_yield`. A missing value, a duplicate `idx`
+   or a yield outside 0 to 1 stops the stage.
+2. **The condition is the ID combination** `Activation_ID/Additive_ID/Base_ID/solvent_id`, not the
+   condition SMILES and not `condition_id`: IDs 9 and 75 become one condition (95 in all), and the
+   malformed SMILES does not matter. Read by `condition_ids(raw)` from the pinned bytes.
+3. **Labels** (`label_source: any_well`, `positive_min_pct: 20`): a reaction is (acid key, amine key,
+   condition). Its wells are combined into `n_measurements`, `yield_mean` and `yield_max`, and it is
+   **positive when at least one well reaches 20 %** (`yield_max ≥ 20`). A pair is positive when at
+   least one of its reactions is, so a pair positive under any condition is positive, as ADR 041 and
+   046 rule for BH. The well-level view TACIT reports is kept beside it through `yield_mean`. No
+   replicate rule beyond that.
+4. **Nothing is dropped.** Every reaction stays with `in_class`; the five amines the class role does
+   not fit (N,O-dimethylhydroxylamine and four primary sulfonamides; 51 pairs, 3,409 wells) are
+   counted and left out of scoring, not removed.
+5. **Pinned bytes:** the raw file's sha256 must equal `raw_sha256` in
+   `configs/benchmarks/aichemeco.yml`, and the stage-1 records must equal those rebuilt from the
+   same bytes, as for JnJ25. No mapping is used.
+6. **Report** (a validation set, so shares may be shown, and every read is logged in the journal,
+   ADR 046 point 7): rows, rows in class, reactions, pairs, conditions, reactions with replicate
+   wells, and the positive share of in-class reactions and of in-class pairs.
+
+7. **The primary measure is ranking within a condition** (agreed with Luka 2026-11-27, after the
+   first labelled read). Read 2026-11-27 on the pinned file: 46,212 reactions, 632 pairs, 95
+   conditions; 60.2 % of in-class reactions are positive, but **96.0 % of in-class pairs** are positive
+   under at least one condition, so the pair label of point 3 barely separates pairs. For each
+   condition, the ROC-AUC of the model's pair score against that condition's reaction labels
+   (`yield_max ≥ 20`), in-class reactions only; the mean over conditions is the primary number, with
+   the number of conditions it averages over (a condition with only one label class has no ROC-AUC
+   and is counted, not used). This holds the condition fixed, as on a plate, and asks only what we
+   claim: which substrate pairs work. Reported beside it: the pair-level ROC-AUC on the point-3 label,
+   and the well-level ROC-AUC TACIT reports. The stage 7b table is unchanged; this is computed at
+   evaluation.
+
+The first look at the file, on 2026-11-27, printed one whole row by mistake while checking the
+download (its yield among it), before the overlap count; it is logged as the first read.
+
 ### Validation sets, and what may be decided on them (ADR 046, 2026-11-24)
 
 Each class has one validation set we may read as often as needed, and one test read once on a frozen

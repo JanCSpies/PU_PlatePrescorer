@@ -5,6 +5,220 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-27 — JACS.25 becomes the BH validation set; ADR 049; three validation reads
+
+**Context.** ADR 046 makes JACS.25 the BH validation set. These are the `Merck 2025` rows of the pinned
+bh-hte-ood CSV (v20260219, sha256 247473787c…a333), read through the JnJ25 adapter and label rule. ADR 046
+also said that JACS.25 and JnJ25 share no substrate. That claim came from the 2026-11-24 count, which
+compared SMILES strings. Before I build the validation labels I wanted the numbers by key.
+
+**Done.**
+- Counted from structure columns only. Two independent counters, Claude (data-counter) and Codex, one
+  brief: `scratch/jacs25_counts_20261127/brief.md`. Memos: `scratch/jacs25_counts_20261127/claude/memo.md`
+  and `scratch/jacs25_counts_20261127/codex/memo.md`. The two agree. Claude's reruns:
+  `uv run python scratch/jacs25_counts_20261127/claude/count_jacs25_abc.py`, `count_jacs25_extra.py` in the
+  same folder, and on Reaction `count_jacs25_d.py`. Codex's numbers are in its memo.
+- Luka agreed on 2026-11-27 (points 1 to 4, option 2a): one adapter for both sets, with `split` set per
+  set; rows that share a JnJ25 substrate are flagged and not scored; the 740 rows outside the single-site
+  rule are kept and not scored. ADR 049 is written. It supersedes ADR 046 in part, only the claim that no
+  substrate is shared. The rule is in `docs/design/rebuild.md`, "JACS.25 of bh-hte-ood, the BH validation
+  set".
+- Code, described only.
+  - `src/platepu/ingest/bh_hte.py` reads a named set (`bh_hte` is JNJ HTE 2024, `jacs25` is Merck 2025)
+    and parses only the lines of that set: a first pass reads the Source column only, then `skiprows`.
+  - `scripts/ingest.py` has the adapter `jacs25`.
+  - `scripts/benchmark.py` binds `split` per set in the code (bh_hte is test, jacs25 is validation; a YAML
+    that disagrees stops the stage). `shares_test_substrate` compares flat InChIKey per role against the
+    JnJ25 structure of the same pinned bytes; no JnJ25 label is read. A `scored` column (in class,
+    single-site, not shared) is written once. The report and the printed line carry the left-out count.
+  - `configs/benchmarks/jacs25.yml` is new; `bh_hte.yml` gets `split: test`.
+  - Tests were written first by chem-verifier.
+- Reviews. pr-reviewer: no blocker. It warned that the scored rule could be duplicated (now the one
+  `scored` column), stale docstrings, and one test that was too loose. Codex: its first attempt failed with
+  an API 400 and was re-run. It found two blockers, both fixed. The label reader parsed the `labels` column
+  of every source before filtering; it now never parses it. A config could set jacs25 to `split: test` and
+  skip ADR 049; this is now refused. It also found an empty scored set that crashed on NaN (now null / n/a)
+  and a console line without the left-out count (added). data-guardian: PASS.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest tests` gave
+  1,624 passed, 1 skipped.
+- **Validation reads 1 to 3 (ADR 046 point 7), 2026-11-27. Reason: building and checking the labels.**
+  `uv run python scripts/ingest.py jacs25 RAW ROOT`, then `uv run python scripts/benchmark.py jacs25 ROOT RAW`.
+  Three times. ROOT was `Datasets/dev/jacs25_20261127`; `_run2` after I added the scored column; `_run3`
+  after the Codex fixes. The labels were identical each time.
+- Regression. I rebuilt the JnJ25 labels with the new reader into
+  `Datasets/dev/bh_hte_regression_20261127_run2`. They are identical to the committed stage 7b run in
+  `Datasets/dev/stage7b_bh_hte_20261127`. Its report and printed line stay structure-only. The
+  comparison was a table-equality check (`DataFrame.equals`) that printed only True or False; no
+  JnJ25 label value was looked at.
+
+**Result.** Structure counts (commands: the two memos and the three count scripts above).
+
+| quantity | value |
+|---|---:|
+| rows | 4,204 |
+| pairs | 4,204 |
+| aryl halides | 357 |
+| amines | 348 |
+| condition sets | 1 |
+| missing values | 0 |
+| standardisation failures (bh-mol-v2) | 0 |
+| rows out of class | 0 |
+| repeated reactions | 0 |
+| rows failing the single-site rule | 740 (17.6 %) |
+
+The index is a unique integer. The 740 rows are all on the aryl side.
+
+Overlap on InChIKey (same memos):
+
+| compared with | level | count |
+|---|---|---:|
+| JnJ25 aryl halides (of 357) | molecule | 12 |
+| rows of those 12 aryl halides | row | 436 |
+| JnJ25 amines | molecule | 0 |
+| JnJ25 pairs | pair | 0 |
+| literature BH P aryl halides | molecule | 35 |
+| literature BH P amines | molecule | 21 (25 flat) |
+| literature BH P pairs | pair | 1 |
+
+The 1 pair shared with literature P is reported, not removed.
+
+Label read (validation reads 1 to 3, command above):
+
+| quantity | value |
+|---|---:|
+| reactions | 4,204 |
+| outside single-site | 740 |
+| sharing a JnJ25 substrate | 436 |
+| scored | 3,036 |
+| positive among scored | 0.4595 (46.0 %) |
+
+JnJ25 labels, new reader against stage 7b: identical (regression run above).
+
+**Interpretation.** The ADR 046 overlap claim was a string comparison. By key, 12 of 357 aryl halides are
+JnJ25 substrates, so ADR 049 corrects it. I flag those rows and do not score them. JACS.25 is a usable
+validation set. It has one condition, so the pair label is the measurement, and 46 % positive leaves
+room both ways. Identity by key, never by string, applies to evaluation overlaps too. I should have
+counted by key on 2026-11-24.
+
+**Next.**
+- `scripts/benchmark.py` is now 321 lines, over the 300 I aim for. I split it in a separate refactor
+  commit.
+- The Chemlex licence version is still unchecked (CC BY-NC or CC BY-NC-ND).
+- Build the BH library from the stockroom (bh-mol-v2).
+- Stage F at full scale for both classes, with AIChemEco and JACS.25 as validation inputs.
+
+---
+
+## 2026-11-27 — AIChemEco becomes the amide validation set; two validation reads
+
+**Context.** Stage F at full scale needs a validation set per class (ADR 046: amide AIChemEco, BH JACS.25).
+I first thought only about 3,000 AIChemEco wells were public. Luka pointed me to the TACIT README
+(github.com/GloriusGroup/tacit). It names `data/all_HTE_with_condition.csv` of
+github.com/aichemeco/amide_coupling at commit fa29d55. Two more things from that README. `tacit.pt` is on
+Zenodo, doi:10.5281/zenodo.23669984; this closes the open item of asking the TACIT authors for it. And
+TACIT lists Chemlex (Zenodo, November 2025 version) as CC BY-NC 4.0, while CLAUDE.md says CC BY-NC-ND 4.0.
+I have not checked which version we hold.
+
+**Done.**
+- Downloaded two files at commit fa29d551e732c22186a158b536d0579cf40cc03a into `Datasets/raw/AIChemEco/`,
+  with a `SHA256SUMS` file. Copied to Reaction, hashes verified there.
+
+| file | sha256 |
+|---|---|
+| `all_HTE_with_condition.csv` | 5085e1ae50ee26173bd170a4b10a99c4e3101a46b706d115e425aff17c091b41 |
+| `HTE Data-Substrate and Products.xlsx` | c09d0ed7e32d054d65c147a20372d295fd99467e5c513b0f14d16e0ca13494b1 |
+
+- Licence. The repository `LICENSE.md` covers code only (OpenNMT MIT, rxnmapper BSD) and says nothing about
+  data. TACIT lists the data as MIT. We publish no row.
+- **Validation read 1 (ADR 046 point 7), 2026-11-27. Reason: checking the download.** I printed the head of
+  the file. So I saw one whole row, its yield (0.43) and the authors' model prediction, before the Chemlex
+  overlap count that ADR 046 point 5 puts before any read. This was a mistake. I record it here.
+- Counts, from structure columns only. Two independent counters, Claude (data-counter) and Codex, one brief:
+  `scratch/aichemeco_counts_20261127/brief.md`. Codex memo: `scratch/aichemeco_counts_20261127/codex/memo.md`.
+  Claude's numbers are in its reply. Codex's first attempt failed with an API error and was re-run.
+- Luka agreed on 2026-11-27: AIChemEco is the amide validation set. The adapter rule is in
+  `docs/design/rebuild.md`, "AIChemEco, the amide validation set", points 1 to 6. Label option a: a
+  reaction is positive when any well reaches 20 % yield; a pair is positive when any of its reactions is.
+- Code, described only. `src/platepu/ingest/aichemeco.py` (`read_aichemeco`, `condition_ids`; `usecols`
+  leaves out yield_clf, y_pred, text, train_or_test, archive, name0). New `yield_kind` value `hte_yield` in
+  `src/platepu/ingest/record.py`. The adapter is wired into `scripts/ingest.py`. `any_well_labels` in
+  `src/platepu/benchmarks/measurements.py`. An `any_well` branch and `validation_summary` in
+  `scripts/benchmark.py`. Config `configs/benchmarks/aichemeco.yml`. Tests were written first by
+  chem-verifier.
+- Two independent reviews. Codex found a blocker: the record check compared structures, not yields, while
+  the labels come from stage-1 yields. Fixed. `check_records` now compares `yield_pct` and `yield_kind`, and
+  the new test fails on the old check. pr-reviewer found that a reaction could mix in-class and
+  out-of-class wells without a message (it now stops), and an untested idx branch (now tested).
+  data-guardian: PASS.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest tests`
+  gave 1,601 passed, 1 skipped.
+- **Validation read 2, 2026-11-27. Reason: checking whether the agreed label is usable.**
+  `uv run python scripts/ingest.py aichemeco RAW ROOT`, then `uv run python scripts/benchmark.py aichemeco ROOT RAW`.
+  ROOT is `Datasets/dev/aichemeco_20261127`; the rerun in `_run2` gave identical labels after the review
+  fixes. 38 s on the Mac.
+- Dead end: I could not check how AIChemEco measured its yields. The RSC pages refused the download (403 and
+  404). So `yield_kind` is `hte_yield` with that caveat.
+
+**Result.** Counts (commands: the two scratch memos above).
+
+| quantity | value |
+|---|---:|
+| wells | 47,015 |
+| acids (`sub_2_smiles`) | 66 |
+| amines (`sub_1_smiles`) | 70 |
+| pairs | 632 |
+| condition_id | 96 |
+| ID quadruples | 95 |
+| standardisation failures | 0 |
+| amines outside the class role | 5 |
+| pairs / wells of those 5 | 51 / 3,409 |
+| pairs on both sides of `train_or_test` | 626 of 632 |
+
+Wells, acids, amines and pairs equal what TACIT reports. IDs 9 and 75 have the same reagents, which gives
+95 quadruples. One condition_SMILES is malformed; this explains TACIT's 94. The five amines are
+N,O-dimethylhydroxylamine and four primary sulfonamides.
+
+Overlap on InChIKey (same memos):
+
+| compared with | level | stereo | flat |
+|---|---|---:|---:|
+| Chemlex acids (of 66) | molecule | 3 | 4 |
+| Chemlex amines (of 70) | molecule | 0 | 1 |
+| Chemlex pairs (of 632) | pair | 0 | 0 |
+| literature P pairs (of 632) | pair | 10 | 12 |
+
+The 10 and 12 pairs shared with literature P are reported, not removed.
+
+Label read (validation read 2, command above):
+
+| quantity | value |
+|---|---:|
+| rows | 47,015 |
+| rows in class | 43,606 |
+| reactions | 46,212 |
+| pairs | 632 |
+| conditions | 95 |
+| reactions with replicate wells | 797 |
+| positive share of in-class reactions | 60.2 % |
+| positive share of in-class pairs | 96.0 % |
+
+TACIT gives 60 % for reactions.
+
+**Interpretation.** With 95 conditions almost every pair works somewhere, so the pair label barely separates
+pairs. At well level the conditions dominate; TACIT's baselines are 0.47 to 0.51. Luka agreed on 2026-11-27
+that the primary measure is the ROC-AUC of the pair score within each condition, averaged over conditions.
+The pair-level and well-level ROC-AUC are reported beside it (`docs/design/rebuild.md`, AIChemEco point 7).
+The stage 7b table is unchanged. Both reads above are recorded because each looked at yields or labels
+of the validation set.
+
+**Next.**
+- BH validation JACS.25 (Merck 2025 rows of bh-hte-ood) through the `bh_hte` adapter.
+- BH library from the stockroom (bh-mol-v2).
+- Stage F at full scale.
+- Check the Chemlex licence version we hold (CC BY-NC or CC BY-NC-ND).
+
+---
+
 ## 2026-11-27 — Stage U at full scale: eight draws per class, ADR 048
 
 **Context.** I built and verified stage U on ORDerly alone (28,158 amide pairs). P is now much larger:
