@@ -762,6 +762,57 @@ must land on P's; U pairs also in P on stereo and on flat keys, both of which mu
 from U — that last would use Chemlex labels to build training data. The overlap is counted in stage E
 instead; only 50 of the 2,615 validation pairs have both substrates in the literature at all.
 
+### Stage U at full scale (agreed with Luka 2026-11-27)
+
+The section above was built and measured on ORDerly alone (28,158 amide pairs). P now comes from
+all six sources: amide 133,006 pairs, BH 18,385 (family `all`). Two agents counted the existing
+sampler on that P independently, 8 seeds each, and agree
+(`scratch/stage_u_counts_20261127/{claude,codex}/memo.md`, `reconcile.md`):
+
+| | amide | BH |
+|---|---:|---:|
+| distinct substrates a / b | 51,059 / 45,100 | 8,987 / 6,631 |
+| substrates in one pair, a / b | 70.5 % / 71.1 % | 75.3 % / 70.8 % |
+| size Pearson / Spearman, a vs b | −0.137 / −0.269 | −0.041 / −0.054 |
+| draws rejected as reported (flat) | 2.77–2.80 % | 4.74–4.86 % |
+| draws repeating a pair | 4.8 % | 7.2 % |
+| rank-AUC a / b | 0.507 / 0.510 | 0.510 / 0.517 |
+| marginal TV / null, max (gate 2.0) | 0.86 | 0.93 |
+| pairwise Jaccard of the 8 draws | 0.030 | 0.048 |
+| keys under both roles; self-pairs | 0; 0 | 0; 0 |
+
+The ORDerly-era figures quoted above (19 % repeats, `corr = −0.388`) do not hold at this scale; the
+table replaces them. The gate passes on all 8 seeds in both classes.
+
+1. **The sampler is unchanged** (`unlabeled_pairs`, ADR 015 item 1): one side kept, the other drawn
+   from its heavy-atom decile weighted by P frequency, k = 10, every reported pair subtracted on
+   flat keys. It applies to both classes; side a is the class's first role, side b its second.
+2. **Sizes come from P itself.** The stage no longer reads the stage F table, which does not exist at
+   full scale and also holds library and validation rows stage U must not read. The heavy-atom count
+   of each P substrate comes from `heavy_atom_count(smiles)` in `standardise/molecule.py`, the one
+   function stage F uses too. A substrate key with two different counts (two SMILES of one key) stops
+   the stage; the counters found none.
+3. **Eight draws** (ADR 047 item 3), `draws: 8` in the config, seeds `seed + i`. All eight are drawn
+   and gated before anything is written; one failing draw writes nothing. Output
+   `<root>/unlabeled/<class>/<config-stem>/draw-<i>.parquet` and `draw-<i>.rejected.parquet`, one
+   `<config-stem>.report.json` with a section per draw. The old single-file path is gone on purpose,
+   so a later stage that expects one U fails loudly instead of silently pooling eight.
+4. **Size matching (ADR 047 item 8) is reported, not gated** (ADR 048). Before subtraction the decile draw
+   matches each role's heavy-atom distribution within sampling noise (TV below 0.65 × the null).
+   After subtraction a residual stays: TV 0.005 / 0.014 (amide) and 0.016 / 0.020 (BH), the amide
+   amine side 0.25 heavy atoms larger on average, because the pairs removed are popular and small.
+   It cannot be undone without putting known reactions back into U. The report carries per draw and
+   role the size TV and the P and U size correlation; the guard is the size-only baseline of ADR 047
+   item 9.
+5. **Names.** Gate and report keys are the class's role names (`acid`/`amine`,
+   `electrophile`/`amine`), not hard-coded `acid`/`amine`.
+6. **The joint size probe stays a diagnostic outside the stage** (`scripts/counts/count_u_probes.py`).
+   A classifier fitted on repeated draw rows anti-learns (an exact copy of P scores 0.32–0.56), so the
+   probe is to be read on distinct pairs weighted by `n_draws` with folds by pair (Codex's design:
+   0.521 amide, 0.504–0.509 BH). Changing that script is a separate step.
+7. **Runs on Reaction** with `OMP_NUM_THREADS` set to the allocated CPUs (one run without it stalled
+   for over 40 minutes). Measured per draw: about 100 s and 1 GB for amide, 5 s for BH.
+
 ### Stage S2 — the PU models (agreed 2026-10-23)
 
 The method is **the spy technique**, as PAYN used it (ADR 013 item 3): hide a random subset of known
