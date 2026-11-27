@@ -41,6 +41,19 @@ positives:
   # ADR 037 (2026-11-16): Pd recorded anywhere in the condition, no Cu/Ni, max usable yield >= 20 %.
   # Sources rarely type Pd as catalyst; without any Pd, 80 % of electrophiles are SNAr-activated.
   min_yield_pct: 20
-  single_reactive_group: false   # the graph check fixes the site; a second aryl Cl is common
+  # ADR 047 item 4 (2026-11-24): one reactive site per substrate, as for amide. The graph check
+  # confirms the site that reacted, but a second halide leaves the model to learn which one.
+  single_reactive_group: true
   required_elements: [Pd]
   excluded_elements: [Cu, Ni]
+  # ADR 041 point 5: records from the eight bh-hte-ood source papers never enter training. Matched
+  # against source_document up to the first "|", ignoring case (rebuild.md, Stage 7a point 4).
+  excluded_dois:
+    - 10.1038/s43588-026-01017-6   # JnJ25: Neves et al., the test campaign itself
+    - 10.1021/jacs.5c00933          # JACS.25: Ha et al. (Merck), the BH validation set
+    - 10.1126/science.aar5169       # Sci.18: Ahneman et al. (Dreher, Doyle)
+    - 10.1126/science.adg2114       # Sci.23: Rinehart et al. (Roche)
+    - 10.1038/s41557-023-01393-w    # Nat.C.24: King-Smith et al. (HiTEA)
+    - 10.1126/science.1259203       # Sci.15: Buitrago Santanilla et al. (Dreher 2014)
+    - 10.1039/d2sc06041h            # Chem.S.23: Saebi et al. (AZ ELN)
+    - 10.1039/c5sc04751j            # Chem.S.16: Kutchukian et al. (Dreher 2016)
