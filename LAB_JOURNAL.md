@@ -5,6 +5,122 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-27 — The BH library from the group inventory export (plate frame)
+
+**Context.** Stage F needs the plate frame per class. Only the amide library existed (2026-10-21: 529 acids,
+538 amines). It came from `Export Inventory Aktuell - Group.xlsx` (sha256
+3e9d7bd12089d5486d748dab9af1e50b8e1370e11b5a23e6f6ba8455c4ccaad0, 10,212 containers). I first proposed the
+export. Luka then chose the institute stockroom (`/mnt/datasets/stockroom/inventory_resolved_smiles.csv`,
+5,670 rows) and I started counts on it. Later the same day he corrected himself to the group export. I stopped
+the stockroom counts before they wrote anything; the folders `scratch/stockroom_library_counts_20261127/` are
+empty.
+
+**Done.**
+- Counted before any code. Two independent counters, Claude (data-counter) and Codex, one brief:
+  `scratch/inventory_library_counts_20261127/brief.md`. Memos:
+  `scratch/inventory_library_counts_20261127/claude/memo.md` and
+  `scratch/inventory_library_counts_20261127/codex/memo.md`. The two agree. Both reproduce the amide library
+  exactly (529 acids, 538 amines).
+- Process note. The Claude counter ran its scripts on the login node under `nice` after `srun` had waited
+  over 15 minutes. That goes against the cluster rule (login node for reading and submitting only). I record it
+  here as a deviation.
+- Luka agreed on 2026-11-27 (points 1 to 5, option 2a):
+  1. The class's own standardisation. `[H+]` carboxylates are refused with that reason; `bh-mol-v2` stays
+     unchanged.
+  2. One reactive site, by the one rule. It is now `single_site_role` / `role_of_counts` in
+     `src/platepu/classify/groups.py`, used by `positives.build.group_fails` and by the library.
+  3. Test substrates are refused (`test_substrate`, ADR 047 item 2).
+  4. Validation substrates are flagged (`in_validation`), not refused.
+  5. Overlap with P is counted only, not used to filter.
+
+  The rule is in `docs/design/rebuild.md`, "Library, the plate frame". It also applies to the amide library
+  (Chemlex substrates refused, AIChemEco flagged). The amide library is not rebuilt yet.
+- A correction of mine. I had told Luka that about 270 / 290 compounds would remain. That was wrong. The
+  library rule already equals the single-site rule, so it is 503 / 430 before test removal.
+- Code, described only.
+  - `library_table(inventory, rule, std, test_keys, validation_keys)` carries the class policy.
+  - `scripts/library.py --test NAME --validation NAME`. The benchmark YAML must name this class and the
+    right split. The label tables are read for `key_a_flat`, `key_b_flat` and `std_version` only. Empty,
+    null or other-version keys stop the run. The report is built before any write and carries the label
+    sha256.
+  - `split: test` in `configs/benchmarks/chemlex.yml`, `split: validation` in
+    `configs/benchmarks/aichemeco.yml`.
+  - Tests were written first by chem-verifier.
+- Reviews. pr-reviewer: no blocker. It warned that the label files could be swapped, that the report was
+  written after the data, that the BH `std_version` was untested, and that groups could be counted twice.
+  Codex found two blockers: swapped test and validation tables were accepted silently, and empty or null
+  keys silently disabled the exclusion. All are fixed, each with a test. data-guardian: PASS.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest tests` gave
+  1,663 passed, 1 skipped.
+- Runs on Reaction.
+  - **Validation read, 2026-11-27. Reason: the library needs the JACS.25 keys; only keys are used.**
+    First JACS.25 labels on the cluster: `scripts/ingest.py jacs25 RAW ROOT`, then
+    `scripts/benchmark.py jacs25 ROOT RAW` (job 462319).
+  - Library: `scripts/library.py buchwald_hartwig "Export Inventory Aktuell - Group.xlsx" ROOT --test bh_hte --validation jacs25`
+    (job 462330). Run 1 used the earlier flags (job 462319, moved to
+    `derived/private/library/buchwald_hartwig.run1-20261127/`). The output is identical.
+
+**Result.** Counts of the two counters (commands: the two memos above).
+
+| path | electrophile containers | electrophile compounds | amine containers | amine compounds |
+|---|---:|---:|---:|---:|
+| amide `standardize()` | 700 | 576 | 660 | 533 |
+| `bh-mol-v2` | 618 | 503 | 507 | 430 |
+
+`bh-mol-v2` recovers 0 containers that the amide path refuses. It refuses 235 that the amide path accepts, all
+`fragment_ambiguous`. The export writes acids as `C(=O)[O-].[H+]` (213 of the 235).
+
+Overlap by flat key (same memos):
+
+| set | electrophiles | amines |
+|---|---:|---:|
+| literature BH P | 233 | 228 |
+| JnJ25 | 7 | 3 |
+| JACS.25 | 11 | 0 |
+
+JACS.25 labels (job 462319, `scripts/benchmark.py jacs25 ROOT RAW`):
+
+| quantity | value |
+|---|---:|
+| reactions | 4,204 |
+| scored | 3,036 |
+| positive | 46.0 % |
+
+Library (`scripts/library.py buchwald_hartwig ... --test bh_hte --validation jacs25`, job 462330, 14 s):
+
+| quantity | electrophiles | amines |
+|---|---:|---:|
+| compounds | 496 | 427 |
+| containers | 611 | 504 |
+| in_validation | 10 | 0 |
+| in P, per stereo compound | 229 | 231 |
+| in P, distinct flat keys | 228 | 226 |
+
+| rejected container reason | containers |
+|---|---:|
+| no_role | 5,326 |
+| fragment_ambiguous | 2,226 |
+| unparsable | 621 |
+| no_smiles | 577 |
+| multiple_groups | 243 |
+| both_roles | 94 |
+| test_substrate | 10 |
+
+The containers add up: 10,212 = 1,115 usable + 9,097 rejected (same command). Of the 11 JACS.25 aryl halides,
+one is also a JnJ25 substrate, so it is refused as `test_substrate` and 10 are flagged `in_validation`.
+
+**Interpretation.** The BH frame is about 500 electrophiles by 430 amines. About half of the compounds are
+already seen in literature P. No test substrate is in it. The `[H+]` carboxylates are refused with a
+named reason (`fragment_ambiguous`), so the loss is visible in the report.
+
+**Next.**
+- Rebuild the amide library with the same code. Count the Chemlex and AIChemEco overlap first.
+- Stage F at full scale for both classes.
+- `scripts/benchmark.py` refactor (321 lines).
+- Chemlex licence version check.
+
+---
+
 ## 2026-11-27 — JACS.25 becomes the BH validation set; ADR 049; three validation reads
 
 **Context.** ADR 046 makes JACS.25 the BH validation set. These are the `Merck 2025` rows of the pinned

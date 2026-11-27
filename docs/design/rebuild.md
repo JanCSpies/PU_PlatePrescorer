@@ -817,6 +817,45 @@ A failure means different things in the two BH sets: in JACS.25 a pair failed un
 set, in JnJ25 under all 4 to 672 of them. A validation score is never quoted as an estimate of the
 test score.
 
+## Library, the plate frame (agreed with Luka 2026-11-27)
+
+The plate frame is the group's inventory export, `Export Inventory Aktuell - Group.xlsx` (sha256
+`3e9d7bd12089d5486d748dab9af1e50b8e1370e11b5a23e6f6ba8455c4ccaad0`; 10,212 containers), for both
+classes. Luka decided this on 2026-11-27 over the institute stockroom CSV. `library/inventory.py`
+and `scripts/library.py` build `<root>/private/library/<class>.parquet` (internal data, ADR 004).
+
+**Counted first** for BH by two agents (`scratch/inventory_library_counts_20261127/`), in agreement.
+Both reproduce the 2026-10-21 amide library exactly (529 acids, 538 amines). For BH:
+
+| | electrophile | amine |
+|---|---:|---:|
+| amide `standardize()` path: containers / compounds | 700 / 576 | 660 / 533 |
+| `bh-mol-v2`: containers / compounds | 618 / 503 | 507 / 430 |
+| compounds also in literature BH P (flat key) | 233 | 228 |
+| compounds that are JnJ25 substrates | 7 | 3 |
+| compounds that are JACS.25 substrates | 11 | 0 |
+
+`bh-mol-v2` recovers no container the amide path refuses and refuses 235 it accepts, all
+`fragment_ambiguous`: the export writes acids as a carboxylate with a separate `[H+]`
+(`C(=O)[O-].[H+]`, 213 of the 235), and `bh-mol-v2` refuses a charged carboxylate by design
+(ADR 045).
+
+1. **The class's own standardisation** (`substrate_policy`): `bh-mol-v2` for BH, the default for amide.
+   One standardisation for P, U, test and plate (ADR 045 point 7). The `[H+]` carboxylates are refused
+   with that reason and counted; `bh-mol-v2` is not changed for them.
+2. **One reactive site, by the one rule** P uses: a compound plays role A when it has exactly one
+   group of A and none of B (`(1, 0)`), role B for `(0, 1)`. The rule lives in
+   `classify/groups.py` (`single_site_role`), and both `positives.build.group_fails` and the library
+   call it. Haloanilines (one halide and one NH) stay out as `both_roles`.
+3. **Test substrates are refused** (ADR 047 item 2): a compound whose flat InChIKey is a substrate of
+   the class's test set in the same role gets reason `test_substrate` (BH: JnJ25; amide: Chemlex).
+   The keys are read from the test label table, key columns only.
+4. **Validation substrates are flagged**, `in_validation` (BH: JACS.25; amide: AIChemEco), and kept.
+5. **Overlap with literature P** is counted in the report and nothing is removed for it.
+
+The amide library of 2026-10-21 predates points 1–4 (it used the default policy already, but it does
+not refuse Chemlex substrates); it is rebuilt with the same code.
+
 ## Work plan
 
 Each step: count the cases in the data first, then tests, then code; verified on samples; LAB_JOURNAL
