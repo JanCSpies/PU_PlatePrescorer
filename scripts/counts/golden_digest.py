@@ -23,10 +23,10 @@ asked for its version only, which names the cache folder:
     uv run python -c "import sys, pyarrow as pa, pyarrow.parquet as pq; pq.write_table(pa.table({'key_a_flat': ['NONE'], 'key_b_flat': ['NONE']}), sys.argv[1])" "$G/no_benchmark.parquet"
     uv run python scripts/ingest.py orderly "$D/samples_2k/orderly_condition.parquet" "$R"
     uv run python scripts/rsmi.py orderly "$R"
-    uv run python scripts/mapped.py orderly --paths "$G/paths.yml"
-    uv run python scripts/clean.py orderly "$R"
-    uv run python scripts/classify.py orderly "$R"
-    uv run python scripts/standardise.py orderly "$R"
+    uv run python scripts/mapped.py --reactions orderly --paths "$G/paths.yml"
+    uv run python scripts/clean.py --reactions "$R" --task 0 && uv run python scripts/clean.py --reactions "$R" --check
+    uv run python scripts/classify.py --reactions "$R" --task 0 && uv run python scripts/classify.py --reactions "$R" --check
+    uv run python scripts/standardise.py --reactions "$R" --task 0 && uv run python scripts/standardise.py --reactions "$R" --check
     uv run python scripts/positives.py amide_coupling "$R" --sources orderly --benchmark-labels "$G/no_benchmark.parquet"
     uv run python scripts/counts/golden_digest.py "$R" "$G/golden.json"
 
@@ -58,6 +58,32 @@ KEYS = {
     "6_standardised.parquet": [*RECORD, "class", *PAIR],
     "positives.parquet": ["class", "family", *PAIR],
     "reported.parquet": PAIR,
+    # One row per distinct record, reaction and reason (rebuild.md, Stage 7a): a record can fail on
+    # two reactions, so record_id alone repeats.
+    "positives.rejected.parquet": ["record_id", "rsmi_hash", "reason"],
+}
+# The literature layout (ADR 043): one row per reaction, keyed by its hash; stages 4 to 6 in parts.
+# Matched on the path below the root, because every part has the same file name.
+HASH = ["rsmi_hash"]
+LITERATURE_KEYS = {
+    # Stages 3 to 5 write the hash into the rejected table's record_id; stage 6 names it.
+    "reactions/6_standardised/part-*.rejected.parquet": [*HASH, "class", "reason"],
+    "reactions/*.rejected.parquet": RECORD,
+    "reactions/*/part-*.rejected.parquet": RECORD,
+    "reactions/3_mapped.parquet": HASH,
+    "reactions/4_clean/part-*.parquet": HASH,
+    "reactions/5_classified/part-*.parquet": [
+        *HASH,
+        "class",
+        "substrate_a",
+        "substrate_b",
+    ],
+    "reactions/6_standardised/part-*.parquet": [
+        *HASH,
+        "class",
+        "substrate_a",
+        "substrate_b",
+    ],
 }
 REJECTED_SUFFIX = ".rejected.parquet"
 CACHE_PART = "cache/*/part-*.parquet"
@@ -78,6 +104,11 @@ def _is_forbidden(path: PurePosixPath) -> bool:
 def _key_of(path: str) -> list[str]:
     """The explicit key of a stage table; a table nobody named stops the run."""
     name = PurePosixPath(path).name
+    for pattern, key in LITERATURE_KEYS.items():
+        if fnmatch(path, pattern):
+            return key
+    if name in KEYS:
+        return KEYS[name]
     if name.endswith(REJECTED_SUFFIX):
         return RECORD
     if name not in KEYS:

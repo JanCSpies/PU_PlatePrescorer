@@ -145,6 +145,42 @@ def test_an_empty_rejected_table_is_recorded_with_no_rows_and_no_digest(
     ]
 
 
+POSITIVES_REJECTED = "positives/amide_coupling/positives.rejected.parquet"
+POSITIVES_KEY = ["record_id", "rsmi_hash", "reason"]
+
+
+def test_a_record_rejected_on_two_hashes_digests_by_record_hash_and_reason(
+    tmp_path: Path,
+) -> None:
+    """Stage 7a rejects per (record, hash, reason): one record can appear twice with different hashes."""
+    root = tmp_path / "root"
+    table = pa.table(
+        {
+            "record_id": ["orderly:1", "orderly:1"],
+            "rsmi_hash": ["h2", "h1"],
+            "reason": ["dynamic_bonds", "below_min_yield"],
+        }
+    )
+    _table(root, POSITIVES_REJECTED, table)
+    assert _run(root, tmp_path / "golden.json")["tables"] == [
+        {
+            "path": POSITIVES_REJECTED,
+            "rows": 2,
+            "digest": table_digest(table, POSITIVES_KEY),
+        }
+    ]
+
+
+def test_a_repeated_record_hash_reason_triple_stops_the_run(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    triple = ("orderly:1", "h1", "dynamic_bonds")
+    repeated = pa.table({k: [v, v] for k, v in zip(POSITIVES_KEY, triple, strict=True)})
+    _table(root, POSITIVES_REJECTED, repeated)
+    with pytest.raises(SystemExit, match="positives.rejected.parquet"):
+        golden_digest.main([str(root), str(tmp_path / "golden.json")])
+    assert not (tmp_path / "golden.json").exists()
+
+
 def test_a_root_with_no_stage_table_stops_the_run(tmp_path: Path) -> None:
     root = tmp_path / "root"
     root.mkdir()
@@ -235,10 +271,10 @@ def _stages_one_to_seven(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mapped_module, "mapper_tag", lambda _: "rxnmapper-test")
     _stages_up_to_rsmi(root)
     _cache_from_fixture(root)
-    mapped_stage(["orderly", "--paths", str(_paths_file(root))])
-    clean_stage(["orderly", str(root)])
-    classify_stage(["orderly", str(root)])
-    standardise_stage(["orderly", str(root)])
+    mapped_stage(["--reactions", "orderly", "--paths", str(_paths_file(root))])
+    for stage in (clean_stage, classify_stage, standardise_stage):
+        stage(["--reactions", str(root), "--task", "0"])
+        stage(["--reactions", str(root), "--check"])
     placeholder = root.parent / f"{root.name}_no_benchmark.parquet"
     pq.write_table(
         pa.table({"key_a_flat": ["NONE"], "key_b_flat": ["NONE"]}), placeholder
@@ -260,14 +296,15 @@ def test_stages_one_to_seven_give_a_document_a_second_run_reproduces(
     assert one["tables"] == two["tables"]
     paths = {entry["path"] for entry in one["tables"]}
     assert {
-        f"orderly/{stage}.parquet"
-        for stage in (
-            "1_records", "2_rsmi", "3_mapped", "4_clean", "5_classified", "6_standardised",
-        )
-    } | {
+        "orderly/1_records.parquet",
+        "orderly/2_rsmi.parquet",
+        "reactions/3_mapped.parquet",
+        "reactions/4_clean/part-00000.parquet",
+        "reactions/5_classified/part-00000.parquet",
+        "reactions/6_standardised/part-00000.parquet",
         "positives/amide_coupling/positives.parquet",
         "positives/amide_coupling/reported.parquet",
-    } <= paths  # fmt: skip
+    } <= paths
 
 
 def test_a_cache_miss_stops_stage_three_and_nothing_maps(
