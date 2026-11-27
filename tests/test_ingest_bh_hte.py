@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from bh_hte_synthetic import ROWS, write_csv
+from bh_hte_synthetic import BOTH_ROWS, ROWS, write_csv
 
 from platepu.ingest.bh_hte import (
     JNJ_SOURCE,
@@ -140,3 +140,73 @@ def test_both_readers_accept_a_binary_file_object(tmp_path: Path) -> None:
     pd.testing.assert_frame_equal(
         authors_labels(io.BytesIO(path.read_bytes())), authors_labels(path)
     )
+
+
+# --- JACS.25 ("Merck 2025") through the same adapter, by name (ADR 046, ADR 049) ---
+
+
+def test_sources_name_the_two_readable_sets() -> None:
+    from platepu.ingest.bh_hte import SOURCES
+
+    assert SOURCES == {"bh_hte": "JNJ HTE 2024", "jacs25": "Merck 2025"}
+
+
+def test_jacs25_records_are_the_merck_rows_with_their_own_prefix(
+    tmp_path: Path,
+) -> None:
+    records, rejected = read_bh_hte(write_csv(tmp_path / "bh.csv", BOTH_ROWS), "jacs25")
+    assert rejected == []
+    assert [record.source for record in records] == ["jacs25"] * 5
+    assert [record.source_id for record in records] == ["20", "21", "22", "23", "24"]
+    assert records[0].reactants == ("c1ccc(Br)cc1", "C1CCNCC1")
+    assert records[0].agents == ("CC(=O)O[Pd]OC(C)=O", "[Na+]", "CC(C)(C)[O-]")
+    assert records[0].solvents == ("C1CCOC1",)
+    assert records[0].yield_pct is None
+
+
+def test_default_name_still_reads_only_the_jnj_rows_of_a_two_source_file(
+    tmp_path: Path,
+) -> None:
+    records, _ = read_bh_hte(write_csv(tmp_path / "bh.csv", BOTH_ROWS))
+    assert [record.source_id for record in records] == ["10", "11", "12", "13"]
+    assert {record.source for record in records} == {"bh_hte"}
+
+
+def test_jacs25_never_reads_a_row_of_another_source(tmp_path: Path) -> None:
+    """The broken row of 'Some Other 2023' neither becomes a record nor stops the read."""
+    path = write_csv(tmp_path / "bh.csv", BOTH_ROWS)
+    records, _ = read_bh_hte(path, "jacs25")
+    assert "30" not in [record.source_id for record in records]
+    assert "jacs25:30" not in authors_labels(path, "jacs25")["record_id"].tolist()
+
+
+def test_jacs25_labels_by_record_id_ignore_garbage_labels_of_other_sources(
+    tmp_path: Path,
+) -> None:
+    """JnJ and other-source labels are 'do-not-read' in this file; Merck's are 1, 0, 1, 1, 0."""
+    labels = authors_labels(write_csv(tmp_path / "bh.csv", BOTH_ROWS), "jacs25")
+    assert labels["record_id"].tolist() == [f"jacs25:{i}" for i in range(20, 25)]
+    assert labels["label"].tolist() == [True, False, True, True, False]
+
+
+def test_unknown_source_name_stops_both_readers(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "bh.csv", BOTH_ROWS)
+    with pytest.raises(ValueError):
+        read_bh_hte(path, "merck")
+    with pytest.raises(ValueError):
+        authors_labels(path, "merck")
+
+
+def test_file_without_a_merck_row_stops_the_jacs25_readers(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "bh.csv", ROWS[:4])
+    with pytest.raises(ValueError):
+        read_bh_hte(path, "jacs25")
+    with pytest.raises(ValueError):
+        authors_labels(path, "jacs25")
+
+
+def test_missing_structure_value_in_a_merck_row_stops_jacs25(tmp_path: Path) -> None:
+    broken = (*BOTH_ROWS[4][:3], None, *BOTH_ROWS[4][4:])
+    rows = [*BOTH_ROWS[:4], broken, *BOTH_ROWS[5:]]
+    with pytest.raises(ValueError):
+        read_bh_hte(write_csv(tmp_path / "bh.csv", rows), "jacs25")

@@ -227,3 +227,163 @@ def test_dihalide_fails_the_single_site_rule_of_stage_7a() -> None:
         }
     )
     assert group_fails(rows, BH_RULE).tolist() == [True, False]
+
+
+# --- AIChemEco (amide validation set, ADR 046): any_well labels; made-up wells, written 2026-11-27 ---
+
+BENZOIC_ACID = "O=C(O)c1ccccc1"
+ACETIC_ACID = "CC(=O)O"
+BENZYLAMINE = "NCc1ccccc1"
+ANILINE = "Nc1ccccc1"
+FIRST_CONDITION = "R2/A5/B1/S1"
+MERGED_CONDITION = "R1/A1/B2/S3"
+
+
+@pytest.fixture(scope="module")
+def aichemeco_measured() -> pd.DataFrame:
+    """Measurements of the eight made-up wells; their condition column is the agents' text."""
+    from aichemeco_synthetic import expected_records
+
+    return measurements(records_to_table(expected_records()), RULE, CONFIG)
+
+
+def any_well(measured: pd.DataFrame, min_pct: float = 20.0) -> pd.DataFrame:
+    """any_well_labels of the made-up wells with their ID-quadruple conditions."""
+    from aichemeco_synthetic import expected_conditions
+
+    from platepu.benchmarks.measurements import any_well_labels
+
+    return any_well_labels(measured, expected_conditions(), min_pct)
+
+
+def reaction(labels: pd.DataFrame, acid: str, amine: str, condition: str) -> pd.Series:
+    """The one row of acid + amine under ``condition``."""
+    rows = labels[
+        (labels["substrate_a"] == acid)
+        & (labels["substrate_b"] == amine)
+        & (labels["condition"] == condition)
+    ]
+    assert len(rows) == 1
+    return rows.iloc[0]
+
+
+def test_eight_wells_make_six_reactions(aichemeco_measured: pd.DataFrame) -> None:
+    labels = any_well(aichemeco_measured)
+    assert len(labels) == 6
+    assert {
+        "key_a_stereo", "key_b_stereo", "substrate_a", "key_a_flat", "substrate_b",
+        "key_b_flat", "condition", "in_class", "std_version", "n_measurements",
+        "yield_mean", "yield_max", "label", "status",
+    } <= set(labels)  # fmt: skip
+
+
+def test_replicate_wells_of_benzoic_acid_benzylamine_combine(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    """Wells of 50 % and 5 % under one condition: mean 27.5, max 50, positive, status replicates."""
+    row = reaction(
+        any_well(aichemeco_measured), BENZOIC_ACID, BENZYLAMINE, FIRST_CONDITION
+    )
+    assert row["n_measurements"] == 2
+    assert row["yield_mean"] == pytest.approx(27.5)
+    assert row["yield_max"] == pytest.approx(50.0)
+    assert row["label"]
+    assert row["status"] == "replicates"
+
+
+def test_second_condition_of_the_same_pair_is_its_own_negative_reaction(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    row = reaction(
+        any_well(aichemeco_measured), BENZOIC_ACID, BENZYLAMINE, "R2/A5/B1/S2"
+    )
+    assert (row["n_measurements"], row["status"]) == (1, "single")
+    assert row["yield_max"] == pytest.approx(10.0)
+    assert not row["label"]
+
+
+def test_condition_ids_9_and_75_merge_into_one_reaction(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    """Same ID quadruple, wells of 15 % and 25 %: one reaction, positive because one well passes 20 %."""
+    row = reaction(any_well(aichemeco_measured), ACETIC_ACID, ANILINE, MERGED_CONDITION)
+    assert row["n_measurements"] == 2
+    assert row["yield_max"] == pytest.approx(25.0)
+    assert row["yield_mean"] == pytest.approx(20.0)
+    assert row["label"]
+
+
+def test_condition_column_is_the_id_quadruple_not_the_agents_text(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    labels = any_well(aichemeco_measured)
+    assert set(labels["condition"]) == {
+        FIRST_CONDITION,
+        "R2/A5/B1/S2",
+        MERGED_CONDITION,
+    }
+    assert not set(labels["condition"]) & set(aichemeco_measured["condition"])
+
+
+def test_label_is_boolean_and_status_is_single_or_replicates(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    labels = any_well(aichemeco_measured)
+    assert pd.api.types.is_bool_dtype(labels["label"])
+    assert set(labels["status"]) == {"single", "replicates"}
+
+
+def test_threshold_is_inclusive_and_follows_min_pct(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    """At 50 the 50 % well still counts; at 30 the 25 % merged reaction no longer does."""
+    at_50 = any_well(aichemeco_measured, 50.0)
+    assert reaction(at_50, BENZOIC_ACID, BENZYLAMINE, FIRST_CONDITION)["label"]
+    at_30 = any_well(aichemeco_measured, 30.0)
+    assert not reaction(at_30, ACETIC_ACID, ANILINE, MERGED_CONDITION)["label"]
+    assert reaction(at_30, BENZOIC_ACID, BENZYLAMINE, FIRST_CONDITION)["label"]
+
+
+def test_dimethylhydroxylamine_and_sulfonamide_are_kept_out_of_class(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    """Nothing is dropped: the two out-of-class reactions stay, flagged, with their labels."""
+    labels = any_well(aichemeco_measured)
+    assert labels["in_class"].tolist().count(False) == 2
+    out = labels[~labels["in_class"]]
+    assert set(out["substrate_b"]) == {"CNOC", "CS(N)(=O)=O"}
+    weinreb = out[out["substrate_b"] == "CNOC"].iloc[0]
+    assert weinreb["yield_max"] == pytest.approx(90.0)
+
+
+def test_any_well_labels_carry_std_version(aichemeco_measured: pd.DataFrame) -> None:
+    assert set(any_well(aichemeco_measured)["std_version"]) == {CONFIG.std_version}
+
+
+def test_conditions_for_other_records_stop(aichemeco_measured: pd.DataFrame) -> None:
+    """The ids of measured and conditions must be the same set, whichever side has the extra."""
+    from aichemeco_synthetic import expected_conditions
+
+    from platepu.benchmarks.measurements import any_well_labels
+
+    conditions = expected_conditions()
+    with pytest.raises(ValueError):
+        any_well_labels(aichemeco_measured, conditions.iloc[:-1], 20.0)
+    extra = pd.concat(
+        [conditions, pd.DataFrame({"record_id": ["aichemeco:99"], "condition": ["x"]})]
+    )
+    with pytest.raises(ValueError):
+        any_well_labels(aichemeco_measured, extra, 20.0)
+
+
+def test_a_reaction_with_wells_inside_and_outside_the_class_stops(
+    aichemeco_measured: pd.DataFrame,
+) -> None:
+    """Wells of one reaction share keys, but the class fit is read on the raw SMILES: a salt and a
+    free base of one amine could disagree. ``first`` would pick one silently, so the stage stops
+    (found by pr-reviewer, 2026-11-27)."""
+    measured = aichemeco_measured.copy()
+    replicate = measured.index[measured["record_id"] == "aichemeco:1"]
+    measured.loc[replicate, "in_class"] = False
+    with pytest.raises(ValueError, match="inside and outside the class"):
+        any_well(measured)

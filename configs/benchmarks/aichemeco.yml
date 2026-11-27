@@ -1,0 +1,16 @@
+# AIChemEco (Zhang et al., Chem. Sci. 2025, doi:10.1039/d5sc03364k), the amide validation set
+# (ADR 046). docs/design/rebuild.md, "AIChemEco, the amide validation set".
+name: aichemeco
+# The repository licenses its code (MIT, BSD) and states nothing about the data; TACIT lists the
+# file as MIT. No row is published, only the code that rebuilds the tables (ADR 040: a label only).
+licence: open
+class: amide_coupling   # configs/classes/amide_coupling.yml; rows whose molecules do not fit are counted
+roles: [acid, amine]    # reactants[0] (sub_2_smiles) plays the class's first role, reactants[1] the second
+# A reaction (acid, amine, ID combination) is positive when at least one of its wells reaches the
+# cut-off; a pair when any of its reactions is (as ADR 041 and 046 rule for BH).
+label_source: any_well
+label_rule:
+  positive_min_pct: 20
+# data/all_HTE_with_condition.csv of github.com/aichemeco/amide_coupling at commit
+# fa29d551e732c22186a158b536d0579cf40cc03a.
+raw_sha256: 5085e1ae50ee26173bd170a4b10a99c4e3101a46b706d115e425aff17c091b41

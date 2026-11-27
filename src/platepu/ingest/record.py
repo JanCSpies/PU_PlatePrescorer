@@ -73,8 +73,9 @@ class ReactionRecord:
             patents sometimes report HPLC or crude yields), ``"isolated_calculated"`` (a
             literature yield the source computed from masses; same scale as ``"isolated"``,
             kept apart so its share stays visible), ``"lcms_uv_ratio"`` (HTE
-            conversion from LC-MS UV peak areas), or ``None`` when there is no number. A label
-            only: the two kinds are never put on one scale.
+            conversion from LC-MS UV peak areas), ``"hte_yield"`` (an HTE yield as the authors
+            report it, AIChemEco; how it was measured is not yet checked in the paper), or ``None``
+            when there is no number. A label only: different kinds are never put on one scale.
         year: Year of the record's date; for patents this is the grant year, not the
             year of the experiment.
         source_document: The source's own grouping of records (ORDerly: the ORD dataset file,
@@ -93,7 +94,9 @@ class ReactionRecord:
     temperature_c: float | None
     reaction_time_h: float | None
     yield_pct: float | None
-    yield_kind: Literal["isolated", "isolated_calculated", "lcms_uv_ratio"] | None
+    yield_kind: (
+        Literal["isolated", "isolated_calculated", "lcms_uv_ratio", "hte_yield"] | None
+    )
     year: int | None
     source_document: str | None
 

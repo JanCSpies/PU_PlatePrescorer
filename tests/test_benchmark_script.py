@@ -138,7 +138,7 @@ def prepare_bh(root: Path) -> tuple[Path, Path]:
     ingest(["bh_hte", str(raw), str(root)])
     config = {
         "name": "bh_hte", "licence": "open", "class": "buchwald_hartwig",
-        "roles": ["aryl_halide", "amine"], "label_source": "authors",
+        "roles": ["aryl_halide", "amine"], "label_source": "authors", "split": "test",
         "raw_sha256": sha256(raw),
     }  # fmt: skip
     pinned = root / "bh_hte.yml"
@@ -272,3 +272,396 @@ def test_out_of_class_row_stays_in_labels_and_rows_in_class_drops(
     report = json.loads((out / "labels.report.json").read_text(encoding="utf-8"))
     assert report["rows"] == 5
     assert report["rows_in_class"] == 4
+
+
+# --- aichemeco (amide validation set, ADR 046): made-up CSV, never the real file; written 2026-11-27 ---
+
+AICHEMECO_CONFIG = Path("configs/benchmarks/aichemeco.yml")
+
+
+def prepare_aichemeco(root: Path) -> tuple[Path, Path]:
+    """Synthetic CSV, ingested into root, and a config copy pinning its sha256."""
+    from aichemeco_synthetic import sha256, write_csv
+
+    raw = write_csv(root / "aichemeco.csv")
+    ingest(["aichemeco", str(raw), str(root)])
+    config = yaml.safe_load(AICHEMECO_CONFIG.read_text(encoding="utf-8"))
+    pinned = root / "aichemeco.yml"
+    pinned.write_text(
+        yaml.safe_dump({**config, "raw_sha256": sha256(raw)}), encoding="utf-8"
+    )
+    return raw, pinned
+
+
+def run_aichemeco(root: Path, raw: Path, pinned: Path) -> None:
+    benchmark(["aichemeco", str(root), str(raw), "--config", str(pinned)])
+
+
+def aichemeco_out(root: Path) -> Path:
+    return root / "private" / "benchmarks" / "aichemeco"
+
+
+def test_aichemeco_config_declares_any_well_labels() -> None:
+    config = yaml.safe_load(AICHEMECO_CONFIG.read_text(encoding="utf-8"))
+    assert config["name"] == "aichemeco"
+    assert config["licence"] == "open"
+    assert config["class"] == "amide_coupling"
+    assert config["roles"] == ["acid", "amine"]
+    assert config["label_source"] == "any_well"
+    assert config["label_rule"] == {"positive_min_pct": 20}
+    assert len(config["raw_sha256"]) == 64
+    int(config["raw_sha256"], 16)
+
+
+def test_ingest_has_an_aichemeco_adapter() -> None:
+    from ingest import ADAPTERS
+
+    assert "aichemeco" in ADAPTERS
+
+
+def test_aichemeco_labels_one_row_per_reaction_with_licence(tmp_path: Path) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = pd.read_parquet(aichemeco_out(tmp_path) / "labels.parquet")
+    assert len(labels) == 6
+    assert set(labels["licence"]) == {"open"}
+    assert labels["in_class"].tolist().count(False) == 2
+    assert set(labels["condition"]) == {"R2/A5/B1/S1", "R2/A5/B1/S2", "R1/A1/B2/S3"}
+
+
+def test_aichemeco_report_counts_and_shares(tmp_path: Path) -> None:
+    """Eight wells, six reactions (ids 9 and 75 merge), five pairs, three conditions; in class four
+    reactions (two positive) and three pairs (benzoic acid + benzylamine and acetic acid + aniline
+    positive, benzoic acid + morpholine not)."""
+    import json
+
+    raw, pinned = prepare_aichemeco(tmp_path)
+    run_aichemeco(tmp_path, raw, pinned)
+    report = json.loads(
+        (aichemeco_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    assert report["rows"] == 8
+    assert report["rows_in_class"] == 6
+    assert report["reactions"] == 6
+    assert report["pairs"] == 5
+    assert report["conditions"] == 3
+    assert report["reactions_with_replicates"] == 2
+    assert report["positive_share_reactions_in_class"] == pytest.approx(0.5, abs=1e-3)
+    assert report["positive_share_pairs_in_class"] == pytest.approx(2 / 3, abs=1e-3)
+    assert report["rows"] == report["rows_in_class"] + 2  # the two out-of-class wells
+    assert report["configs"]  # hashes of the config files
+
+
+def test_aichemeco_sha_mismatch_writes_nothing_and_reads_no_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    config["raw_sha256"] = "0" * 64
+    pinned.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    def forbidden(*_: object, **__: object) -> None:
+        raise AssertionError("the file was read before the sha256 matched")
+
+    monkeypatch.setattr(benchmark_script, "condition_ids", forbidden)
+    monkeypatch.setattr(benchmark_script, "any_well_labels", forbidden)
+    with pytest.raises((ValueError, SystemExit)):
+        run_aichemeco(tmp_path, raw, pinned)
+    assert not aichemeco_out(tmp_path).exists()
+
+
+def test_aichemeco_records_ingested_from_another_csv_stop_the_stage(
+    tmp_path: Path,
+) -> None:
+    """Same idx, one product SMILES changed: stage-1 records differ from those rebuilt from the bytes."""
+    from aichemeco_synthetic import WELLS, sha256, write_csv
+
+    _, pinned = prepare_aichemeco(tmp_path)
+    changed = (*WELLS[0][:4], "O=C(NCc1ccccc1)c1ccccc1C", *WELLS[0][5:])
+    other = write_csv(tmp_path / "other.csv", [changed, *WELLS[1:]])
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    pinned.write_text(
+        yaml.safe_dump({**config, "raw_sha256": sha256(other)}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError):
+        run_aichemeco(tmp_path, other, pinned)
+    assert not aichemeco_out(tmp_path).exists()
+
+
+def test_aichemeco_records_with_other_yields_stop_the_stage(tmp_path: Path) -> None:
+    """Same idx and structures, one yield changed: the labels come from the stage-1 yields, so
+    the record check must compare them too (found by the Codex review, 2026-11-27)."""
+    from aichemeco_synthetic import WELLS, sha256, write_csv
+
+    _, pinned = prepare_aichemeco(tmp_path)
+    changed = (*WELLS[0][:9], 0.0, *WELLS[0][10:])
+    other = write_csv(tmp_path / "other.csv", [changed, *WELLS[1:]])
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    pinned.write_text(
+        yaml.safe_dump({**config, "raw_sha256": sha256(other)}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="pinned raw file"):
+        run_aichemeco(tmp_path, other, pinned)
+    assert not aichemeco_out(tmp_path).exists()
+
+
+# --- jacs25 (BH validation set, ADR 046, ADR 049): made-up CSV, never the real file; written 2026-11-27 ---
+
+JACS_CONFIG = Path("configs/benchmarks/jacs25.yml")
+
+
+def jacs_out(root: Path) -> Path:
+    return root / "private" / "benchmarks" / "jacs25"
+
+
+def run_jacs(root: Path, raw: Path, pinned: Path) -> None:
+    benchmark(["jacs25", str(root), str(raw), "--config", str(pinned)])
+
+
+def prepare_jacs(root: Path) -> tuple[Path, Path]:
+    """Synthetic two-source CSV, its JACS.25 rows ingested, and the real jacs25 config pinned to it."""
+    from bh_hte_synthetic import BOTH_ROWS, sha256, write_csv
+
+    raw = write_csv(root / "bh.csv", BOTH_ROWS)
+    ingest(["jacs25", str(raw), str(root)])
+    config = yaml.safe_load(JACS_CONFIG.read_text(encoding="utf-8"))
+    pinned = root / "jacs25.yml"
+    pinned.write_text(
+        yaml.safe_dump({**config, "raw_sha256": sha256(raw)}), encoding="utf-8"
+    )
+    return raw, pinned
+
+
+def test_jacs25_config_is_a_validation_set_pinned_to_the_same_file_as_bh_hte() -> None:
+    config = yaml.safe_load(JACS_CONFIG.read_text(encoding="utf-8"))
+    jnj = yaml.safe_load(BH_CONFIG.read_text(encoding="utf-8"))
+    assert config["name"] == "jacs25"
+    assert config["licence"] == "open"
+    assert config["class"] == "buchwald_hartwig"
+    assert config["roles"] == ["aryl_halide", "amine"]
+    assert config["label_source"] == "authors"
+    assert config["split"] == "validation"
+    assert config["raw_sha256"] == jnj["raw_sha256"]
+
+
+def test_bh_hte_config_says_it_is_the_test_split() -> None:
+    assert yaml.safe_load(BH_CONFIG.read_text(encoding="utf-8"))["split"] == "test"
+
+
+def test_ingest_has_a_jacs25_adapter() -> None:
+    from ingest import ADAPTERS
+
+    assert "jacs25" in ADAPTERS
+
+
+def test_ingest_of_jacs25_holds_only_merck_records(tmp_path: Path) -> None:
+    prepare_jacs(tmp_path)
+    records = pq.read_table(tmp_path / "jacs25" / "1_records.parquet")
+    assert records.column("record_id").to_pylist() == [
+        f"jacs25:{i}" for i in range(20, 25)
+    ]
+
+
+def test_jacs25_flags_the_rows_with_a_jnj25_aryl_halide_or_amine(
+    tmp_path: Path,
+) -> None:
+    """Bromobenzene (other spelling) and morpholine (other spelling) match by flat key, not string."""
+    from rdkit import Chem
+
+    raw, pinned = prepare_jacs(tmp_path)
+    run_jacs(tmp_path, raw, pinned)
+    labels = pd.read_parquet(jacs_out(tmp_path) / "labels.parquet")
+    assert len(labels) == 5
+    assert pd.api.types.is_bool_dtype(labels["shares_test_substrate"])
+    flagged = dict(
+        zip(labels["substrate_a"], labels["shares_test_substrate"], strict=True)
+    )
+    expected = {
+        Chem.CanonSmiles(smiles): shares
+        for smiles, shares in {
+            "Brc1ccccc1": True,
+            "Cc1ccc(Br)cc1": True,
+            "COc1ccc(Br)cc1": False,
+            "Nc1ccc(Br)cc1": False,
+            "N#Cc1ccc(Br)cc1": False,
+        }.items()
+    }
+    assert flagged == expected
+    assert sorted(labels["label"]) == [False, False, True, True, True]
+    assert labels["in_class"].all()
+
+
+def test_jacs25_report_counts_what_is_shared_and_what_is_scored(tmp_path: Path) -> None:
+    import json
+
+    raw, pinned = prepare_jacs(tmp_path)
+    run_jacs(tmp_path, raw, pinned)
+    report = json.loads(
+        (jacs_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    assert report["benchmark"] == "jacs25"
+    assert report["rows"] == 5
+    assert report["rows_in_class"] == 5
+    assert report["reactions"] == 5
+    assert report["pairs"] == 5
+    assert report["conditions_per_pair"] == {"1": 5}
+    assert report["reactions_outside_single_site"] == 1  # 4-bromoaniline, free NH2
+    assert report["rows_sharing_test_substrate"] == 2
+    assert report["rows_scored"] == 2  # 4-bromoanisole (1) and 4-bromobenzonitrile (0)
+    assert report["positive_share_scored"] == 0.5
+
+
+def test_jacs25_never_reads_a_jnj25_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader is called for 'jacs25' only; JnJ keys come from structure columns."""
+    raw, pinned = prepare_jacs(tmp_path)
+    calls: list[tuple[object, ...]] = []
+    real = benchmark_script.authors_labels
+
+    def spy(raw_file: object, name: str = "bh_hte") -> pd.DataFrame:
+        calls.append((name,))
+        return real(raw_file, name)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(benchmark_script, "authors_labels", spy)
+    run_jacs(tmp_path, raw, pinned)
+    assert calls
+    assert set(calls) == {("jacs25",)}
+
+
+def test_jacs25_printed_line_may_show_a_share(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw, pinned = prepare_jacs(tmp_path)
+    capsys.readouterr()
+    run_jacs(tmp_path, raw, pinned)
+    printed = capsys.readouterr().out
+    assert printed.startswith("jacs25:")
+    assert "%" in printed
+
+
+def test_jacs25_sha_mismatch_writes_nothing(tmp_path: Path) -> None:
+    raw, pinned = prepare_jacs(tmp_path)
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    config["raw_sha256"] = "0" * 64
+    pinned.write_text(yaml.safe_dump(config), encoding="utf-8")
+    with pytest.raises((ValueError, SystemExit)):
+        run_jacs(tmp_path, raw, pinned)
+    assert not jacs_out(tmp_path).exists()
+
+
+def test_jacs25_and_bh_hte_write_into_their_own_folders(tmp_path: Path) -> None:
+    """Both run on one two-source file; neither touches the other's folder. Here the JnJ rows
+    carry valid labels, because bh_hte reads them; only the other source's label is garbage."""
+    from bh_hte_synthetic import MERCK_ROWS, OTHER_ROW, ROWS, sha256, write_csv
+
+    raw = write_csv(
+        tmp_path / "bh.csv",
+        [*ROWS[:4], *MERCK_ROWS, OTHER_ROW[:-1] + ("do-not-read",)],
+    )
+    ingest(["jacs25", str(raw), str(tmp_path)])
+    ingest(["bh_hte", str(raw), str(tmp_path)])
+    config = yaml.safe_load(JACS_CONFIG.read_text(encoding="utf-8"))
+    pinned = tmp_path / "jacs25.yml"
+    pinned.write_text(
+        yaml.safe_dump({**config, "raw_sha256": sha256(raw)}), encoding="utf-8"
+    )
+    bh_config = yaml.safe_load(BH_CONFIG.read_text(encoding="utf-8"))
+
+    bh_pinned = tmp_path / "bh_hte.yml"
+    bh_pinned.write_text(
+        yaml.safe_dump({**bh_config, "raw_sha256": sha256(raw)}), encoding="utf-8"
+    )
+    run_jacs(tmp_path, raw, pinned)
+    benchmark(["bh_hte", str(tmp_path), str(raw), "--config", str(bh_pinned)])
+    jacs = pd.read_parquet(jacs_out(tmp_path) / "labels.parquet")
+    jnj = pd.read_parquet(
+        tmp_path / "private" / "benchmarks" / "bh_hte" / "labels.parquet"
+    )
+    assert (len(jacs), len(jnj)) == (5, 4)
+    assert "shares_test_substrate" not in jnj.columns
+
+
+def test_authors_split_without_a_split_key_stops(tmp_path: Path) -> None:
+    raw, pinned = prepare_jacs(tmp_path)
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    del config["split"]
+    pinned.write_text(yaml.safe_dump(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="split must be one of"):
+        run_jacs(tmp_path, raw, pinned)
+    assert not jacs_out(tmp_path).exists()
+
+
+def test_jacs25_labels_carry_the_scored_column_the_report_counts(
+    tmp_path: Path,
+) -> None:
+    """The scored rows are decided once, in the stage, and written as a column, so evaluation
+    reads them rather than rebuilding the rule (pr-reviewer, 2026-11-27). Of the five Merck rows
+    the two sharing a JnJ25 substrate and the free-NH2 aryl bromide are not scored."""
+    raw, pinned = prepare_jacs(tmp_path)
+    run_jacs(tmp_path, raw, pinned)
+    labels = pd.read_parquet(jacs_out(tmp_path) / "labels.parquet")
+    assert int(labels["scored"].sum()) == 2
+    assert not (labels["scored"] & labels["shares_test_substrate"]).any()
+    assert not (labels["scored"] & ~labels["in_class"]).any()
+
+
+def test_jacs25_config_cannot_call_itself_a_test(tmp_path: Path) -> None:
+    """split: test on jacs25 would skip the ADR 049 flag; the stage refuses it before any label is
+    read (Codex review, 2026-11-27)."""
+    raw, pinned = prepare_jacs(tmp_path)
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    pinned.write_text(yaml.safe_dump({**config, "split": "test"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="'validation' for jacs25"):
+        run_jacs(tmp_path, raw, pinned)
+    assert not jacs_out(tmp_path).exists()
+
+
+def test_jacs25_with_nothing_scored_writes_counts_and_no_share(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only the row sharing a JnJ25 aryl halide: no row is scored, the share is null, the count of
+    rows left out is still written and printed."""
+    import json
+
+    from bh_hte_synthetic import MERCK_ROWS, ROWS, sha256, write_csv
+
+    raw = write_csv(tmp_path / "bh.csv", [*ROWS[:4], MERCK_ROWS[0]])
+    ingest(["jacs25", str(raw), str(tmp_path)])
+    config = yaml.safe_load(JACS_CONFIG.read_text(encoding="utf-8"))
+    pinned = tmp_path / "jacs25.yml"
+    pinned.write_text(
+        yaml.safe_dump({**config, "raw_sha256": sha256(raw)}), encoding="utf-8"
+    )
+    run_jacs(tmp_path, raw, pinned)
+    report = json.loads((jacs_out(tmp_path) / "labels.report.json").read_text())
+    assert report["rows_scored"] == 0
+    assert report["rows_sharing_test_substrate"] == 1
+    assert report["positive_share_scored"] is None
+    assert "n/a" in capsys.readouterr().out
+
+
+def test_reading_jacs25_never_parses_a_line_of_another_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every line handed to the parser for the labels or structure of jacs25 is a Merck line: the
+    skiprows filter keeps the header and the set's own lines only (Codex review, 2026-11-27)."""
+    from bh_hte_synthetic import BOTH_ROWS, write_csv
+
+    import platepu.ingest.bh_hte as module
+
+    raw = write_csv(tmp_path / "bh.csv", BOTH_ROWS)
+    parsed: list[pd.DataFrame] = []
+    real = pd.read_csv
+
+    def spy(*args: object, **kwargs: object) -> pd.DataFrame:
+        table = real(*args, **kwargs)  # type: ignore[call-overload]
+        if kwargs.get("usecols") != ["Source"]:
+            parsed.append(table)
+        return table
+
+    monkeypatch.setattr(module.pd, "read_csv", spy)
+    module.read_bh_hte(raw, name="jacs25")
+    module.authors_labels(raw, name="jacs25")
+    assert parsed
+    assert all(set(table["Source"]) == {"Merck 2025"} for table in parsed)

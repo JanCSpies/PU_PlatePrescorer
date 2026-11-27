@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pyarrow as pa
 
+from platepu.ingest.aichemeco import read_aichemeco
 from platepu.ingest.bh_hte import read_bh_hte
 from platepu.ingest.chemlex import read_chemlex
 from platepu.ingest.choriso import read_choriso
@@ -52,6 +53,8 @@ ADAPTERS: dict[str, Adapter] = {
     "orderly": _one_part(read_orderly),
     "chemlex": _one_part(read_chemlex),
     "bh_hte": _one_part(read_bh_hte),
+    "jacs25": _one_part(functools.partial(read_bh_hte, name="jacs25")),
+    "aichemeco": _one_part(read_aichemeco),
     "uspto_grants": _one_part(functools.partial(read_uspto, source="uspto_grants")),
     "uspto_applications": _one_part(
         functools.partial(read_uspto, source="uspto_applications")
