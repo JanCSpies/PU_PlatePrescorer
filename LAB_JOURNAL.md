@@ -5,6 +5,96 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-27 — Stage U at full scale: eight draws per class, ADR 048
+
+**Context.** I built and verified stage U on ORDerly alone (28,158 amide pairs). P is now much larger:
+amide 133,006 and BH 18,385 pairs. ADR 047 adds 8 draws (item 3), size matching (item 8) and the BH
+single-site rule (item 4, applied in P). Counts first: two independent counters, Claude (data-counter)
+and Codex, from one brief, `scratch/stage_u_counts_20261127/brief.md`. Memos in
+`scratch/stage_u_counts_20261127/{claude,codex}/memo.md`, reconciled in
+`scratch/stage_u_counts_20261127/reconcile.md`. I agreed the rule on 2026-11-27 (points 1 to 7; point 4,
+option a: size match is reported, not gated). It is written in `docs/design/modeling.md`, section "Stage U
+at full scale (agreed with Luka 2026-11-27)". ADR 048 "Size matching of U is reported, not gated"
+supersedes ADR 047 item 8 in part.
+
+**Done.**
+- `heavy_atom_count` now lives in `src/platepu/standardise/molecule.py`. Stage F and `substrate_sizes` in
+  `src/platepu/positives/unlabeled.py` both call it. Stage U no longer reads the stage F table, which
+  holds library and validation rows too.
+- New config key `draws` (integer, at least 1). `draws: 8` in both `configs/models/unlabeled_*.yml`.
+- `scripts/unlabeled_literature.py`: draw i uses seed + i. Every draw passes the gate (ADR 017) before
+  anything is written. An empty draw stops the stage. Role names come from the class YAML
+  (`acid`/`amine`, `electrophile`/`amine`). Per draw it reports size diagnostics (size TV per role, size
+  Pearson in P and in U), report-only. Output is
+  `<root>/unlabeled/<class>/<stem>/draw-<i>.parquet` plus `.rejected.parquet`, written into
+  `<stem>.incomplete/` and then renamed; the report is written last. The script refuses to run if any
+  output of either layout exists.
+- Tests first by chem-verifier. Then two independent reviews, pr-reviewer and Codex. Reconciled findings:
+  stale outputs could be read silently (both); an interrupted rerun could mix generations; an empty draw
+  could pass the gate on NaN; NaN Pearson; non-integer `draws`; one test did not exercise its case; stale
+  docstrings. All fixed.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest tests`
+  gave 1,559 passed, 1 skipped.
+- Run on Reaction, from `~/pu_cross_class`, one job per class (`sbatch -c 4`):
+  `OMP_NUM_THREADS=4 PYTHONPATH=src:scripts .venv/bin/python scripts/unlabeled_literature.py <class> <derived root> --config configs/models/unlabeled_literature_k10.yml`
+- I moved the old ORDerly-only U aside, nothing deleted:
+  `derived/unlabeled/amide_coupling.orderly-20261029`. Run 1 (jobs 461990, 461991, code before the review
+  fixes) is in `<class>.run1-20261127`. Run 2 (jobs 462035, 462036, final code) is byte-identical to run 1
+  in all 8 draws and in the rejects, for both classes.
+- Run time and memory, amide 12 min 16 s, 1.65 GB max RSS; BH 52 s, 0.47 GB.
+
+**Result.** All numbers come from the stage reports of jobs 462035 and 462036 (command above). Ranges are
+over the 8 draws.
+
+P:
+
+| class | roles | distinct in P | in one pair only |
+|---|---|---:|---:|
+| amide | acids | 51,059 | 35,984 |
+| amide | amines | 45,100 | 32,082 |
+| BH | electrophiles | 8,987 | 6,764 |
+| BH | amines | 6,631 | 4,694 |
+
+U:
+
+| quantity | amide | BH |
+|---|---:|---:|
+| U pairs, all draws | 9,850,615 | 1,298,532 |
+| U pairs per draw | 1,230,999 to 1,231,662 | 162,108 to 162,491 |
+| requested per draw | 1,330,060 | 183,850 |
+| kept per draw | 1,292,762 to 1,293,183 | 174,918 to 175,131 |
+| rejected per draw | 36,877 to 37,298 | 8,719 to 8,932 |
+
+Gate and size diagnostics (role 1 / role 2: acid/amine, electrophile/amine):
+
+| quantity | amide | BH |
+|---|---|---|
+| rank-AUC | 0.5066 to 0.5068 / 0.5101 to 0.5105 | 0.5090 to 0.5103 / 0.5156 to 0.5174 |
+| TV / null (gate 2.0) | 0.788 to 0.795 / 0.850 to 0.859 | 0.811 to 0.821 / 0.904 to 0.932 |
+| size TV | 0.0051 to 0.0056 / 0.0141 to 0.0148 | 0.0155 to 0.0167 / 0.0198 to 0.0210 |
+| size Pearson, P | −0.137 | −0.041 |
+| size Pearson, U | −0.133 to −0.134 | −0.058 to −0.059 |
+
+Seed-0 numbers equal the Codex counter's to the last digit (memo `scratch/stage_u_counts_20261127/codex/memo.md`).
+
+Grid images, 20 drawn pairs per class (draw 0), in `scratch/stage_u_run_20261127/grid/`. I looked at them.
+Every acid has a COOH. Every amine has a free N–H that is not an amide or a carbamate. Every BH
+electrophile has one aryl halide. The pairs are plausible unreported literature pairs. No nonsense.
+
+**Interpretation.** The sampler holds at full scale. Every draw is far under the gate. The size shift that
+remains comes from subtracting the known pairs. I report it (ADR 048) and do not gate on it. The guard is
+the size-only baseline of ADR 047 item 9. The 8 draws barely overlap (Jaccard 0.03 amide, 0.05 BH). That
+is why ADR 047 averages over 8.
+
+**Next.**
+- Not done: `scripts/counts/count_u_probes.py` and `scripts/counts/count_pipeline_control.py` still read the
+  old single-file layout. They now fail loudly. I move the joint size probe to Codex's design (distinct
+  pairs weighted by `n_draws`, folds by pair) as a separate step.
+- The report `git_commit` on the cluster tree is still `2e28d43…-dirty`.
+- Then stage F (features) at full scale, then S2.
+
+---
+
 ## 2026-11-27 — Stages 3 to 7a re-run with the missing ORDerly reactions
 
 **Context.** While checking stage 7a I found that 110,532 of ORDerly's 625,539 distinct reactions
