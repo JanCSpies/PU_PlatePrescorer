@@ -10,6 +10,7 @@ roles: [acid, amine]    # reactants[0] plays the class's first role, reactants[1
 # Labels from LC-MS conversions (never isolated yields). Decided 2026-10-09 from the replicate counts:
 # replicates are kept only when all are 0 % or all are >= replicate_min_pct; a kept reaction is
 # positive when its mean conversion is >= positive_min_pct (the paper's cut-off).
+label_source: conversions   # combined by label_rule below; bh_hte uses the authors' label instead
 label_rule:
   positive_min_pct: 20
   replicate_min_pct: 10

@@ -30,6 +30,7 @@ __all__ = [
     "PositivesConfig",
     "build_positives",
     "build_reported",
+    "group_fails",
     "load_positives_config",
     "pair_sizes",
     "record_doi",
@@ -81,7 +82,7 @@ def reject_reasons(
                 found is not None and bool(config.excluded_elements & set(found))
             )
         ),
-        "multiple_groups": _group_fails(rows, rule)
+        "multiple_groups": group_fails(rows, rule)
         if config.single_reactive_group
         else never,
         # Before the cut-off: 56,524,596 % is not "at least 20 %", it is a mass in the percent field.
@@ -228,8 +229,11 @@ def _usable(yield_pct: pd.Series) -> pd.Series:
     return (yield_pct > MIN_USABLE_YIELD) & (yield_pct <= MAX_USABLE_YIELD)
 
 
-def _group_fails(rows: pd.DataFrame, rule: ClassRule) -> pd.Series:
-    """Whether a row's substrates fail the single-group rule; each molecule is counted once."""
+def group_fails(rows: pd.DataFrame, rule: ClassRule) -> pd.Series:
+    """Whether a row's substrates fail the single-group rule; each molecule is counted once.
+
+    The one place the rule lives: stage 7a filters with it and stage 7b counts with it.
+    """
     counts = {
         smiles: group_counts(smiles, rule)
         for smiles in set(rows["substrate_a"]) | set(rows["substrate_b"])
