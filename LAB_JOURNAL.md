@@ -5,6 +5,80 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-27 — Stages 3 to 7a re-run with the missing ORDerly reactions
+
+**Context.** While checking stage 7a I found that 110,532 of ORDerly's 625,539 distinct reactions
+(`rsmi_hash`) were never in stage 3. 515,007 were. All 110,532 have mappings in the cluster cache. No
+decision to exclude ORDerly was ever recorded, so this was an omission. I agreed to re-run stages 3 to 7a
+(option A).
+
+**Done.** On Reaction, from `~/pu_cross_class`, with `.venv/bin/python`, `PYTHONPATH=src:scripts` and
+`--paths configs/paths/cluster.yml`:
+- I moved the old outputs aside, nothing deleted: `derived/reactions.pre-orderly-20261127/` and
+  `derived/positives/<class>.pre-orderly-20261127/`.
+- Stage 3: `scripts/mapped.py --reactions uspto_grants uspto_applications choriso journals pistachio orderly --paths configs/paths/cluster.yml`.
+- Then one SLURM chain with `afterok`: clean array (108 parts, `%32`), `clean --check`, classify array,
+  `--check`, standardise array, `--check`, then positives for amide (Chemlex labels) and for BH
+  (`bh_hte` labels). Jobs 461243 to 461250, all COMPLETED.
+- Logs on Reaction: `scratch/stage7a_run_20261127/{amide,bh}_orderly-<job>.log`.
+- Independent check: Codex (gpt-6.2-sol) recounted with its own scripts from stage 6, `2_rsmi` and
+  `1_records`. Memo on Reaction: `~/pu_cross_class/scratch/stage7a_counts_20261127_orderly/codex/memo.md`.
+
+**Result.** Numbers come from the stage reports of the jobs above and from the Codex recount.
+
+| step | before | after |
+|---|---:|---:|
+| stage 3 mapped | 10,666,500 | 10,777,017 |
+| stage 4 rows out | 10,548,989 | 10,659,496 |
+| stage 4 no_product | 108,251 | 108,261 |
+| stage 5 amide | 535,219 | 538,130 |
+| stage 5 BH | 307,465 | 310,266 |
+| stage 6 amide | 534,820 | 537,731 |
+| stage 6 BH | 304,876 | 307,677 |
+| stage 7a joined records, amide | 1,731,299 | 1,734,208 |
+| stage 7a joined records, BH | 1,016,593 | 1,019,394 |
+| P records, amide | 507,221 | 507,928 |
+| P records, BH | 57,821 | 57,854 |
+| P pairs, family `all`, amide | 133,005 | 133,006 |
+| P pairs, family `all`, BH | 18,385 | 18,385 |
+| P pairs, HATU_DIPEA_DMF, amide | 19,678 | 19,678 |
+| known pairs, amide | 401,390 | 401,408 |
+| known pairs, BH | 213,619 | 213,620 |
+
+Also in the reports: stage 3 failed 10,957 (12 of the 110,532 were not added, they were among the
+earlier failures); stage 4 no_reactant 7,648 and no_cgr 1,612; stage 6 rejects 2,988.
+
+`reported_per_label`, positive / unlabeled / negative:
+
+| class | before | after |
+|---|---|---|
+| amide | 133,005 / 258,947 / 9,438 | 133,006 / 258,968 / 9,434 |
+| BH | 18,385 / 193,346 / 1,888 | 18,385 / 193,347 / 1,888 |
+
+P pairs against the old run: amide +1 added, 0 lost; BH 0 added, 0 lost.
+
+Leakage is unchanged: amide vs Chemlex 158 / 49 / 3,305 / 1, BH vs JnJ25 13 / 4 / 233 / 0.
+
+The one new amide pair is Boc-glycine (VRPJIFMKZZEXLR-UHFFFAOYSA-N) + ethyl
+3-(quinolin-3-yl)alaninate (KVIWDMQIWAIWBV-LBPRGKRZSA-N), record `orderly:334074`, yield 90.9 %, year
+1989. Before, it was a negative pair (8 records below 20 %). Now it is positive with `n_below_min` 8.
+
+`n_reports` on pairs present in both runs: +706 (family `all`) and +24 (HATU_DIPEA_DMF, the same records
+counted again), so +730. With the 1 record of the new pair this matches the +707 P records. My first quick
+diff said +781. I had joined old and new without `family`, which cross-joined the two family rows. Codex's
+recount caught it. Codex got the same 133,006 / 507,928 and 18,385 / 57,854, 0 pairs only in either set,
+and the same added and lost pairs.
+
+Provenance caveat: the report `git_commit` is still `2e28d43…-dirty` (cluster tree), as in the earlier runs.
+
+**Interpretation.** ORDerly is extracted from USPTO, so its missing reactions were almost all present
+already through the USPTO sources. They add reports to existing pairs and almost no new pairs (1 in
+amide, 0 in BH). The stage 7a and 7b conclusions stand.
+
+**Next.** Stage U on the new positives and known pairs.
+
+---
+
 ## 2026-11-27 — Stage 7b: benchmark labels for Chemlex and JnJ25 of bh-hte-ood
 
 **Context.** The leakage counts of stage 7a (entry below) need the real benchmark key tables. Neither

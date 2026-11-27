@@ -613,7 +613,7 @@ differ from the list above, these points supersede it.
    `below_min_yield`, under any condition, also on a family row), sources, record ids, first year, max yield and the strictest licence, so a pair
    with discordant yields stays visible.
 6. **Known pairs (`reported.parquet`) are every pair stage 6 holds for the class**, whatever its
-   filters: amide 401,390, BH 213,619 ordered stereo pairs. Each is a reported reaction of the class,
+   filters: amide 401,408, BH 213,620 ordered stereo pairs. Each is a reported reaction of the class,
    so it must not be drawn as unlabeled. `label` is `positive` when the pair is in P, `negative` when
    every record of the pair fails on `below_min_yield` alone, `unlabeled` otherwise. Stage-6
    rejects (2,988 rows) have no reliable key and are only counted.
@@ -633,9 +633,11 @@ differ from the list above, these points supersede it.
 
 | step | amide | BH |
 |---|---:|---:|
-| joined (records / pairs) | 1,731,299 / 401,390 | 1,016,593 / 213,619 |
-| P pairs, family `all` | 133,005 | 18,385 |
-| P records | 507,221 | 57,821 |
+| joined (records / pairs) | 1,734,208 / 401,408 | 1,019,394 / 213,620 |
+| P pairs, family `all` | 133,006 | 18,385 |
+| P records | 507,928 | 57,854 |
+
+Updated 2026-11-27 after the re-run with the 110,532 ORDerly reactions stage 3 had missed (before: joined 1,731,299 / 401,390 and 1,016,593 / 213,619; P pairs 133,005 / 18,385; P records 507,221 / 57,821); see the journal entry of that day.
 
 The P pair set equals the counters' set key by key. Against the scratch anchors (BH 27,707, amide
 148,989) every missing pair has its first failing step in the counters' ledger
