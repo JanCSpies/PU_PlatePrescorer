@@ -577,6 +577,70 @@ condition family:
 5. report which substrates the filters remove (e.g. share of acids with a second amide before and after),
    so a systematic loss is visible.
 
+### Stage 7a at full scale (agreed with Luka 2026-11-27)
+
+Counted first by two independent agents on `reactions/6_standardised` joined to every source's
+records (`scratch/stage7a_counts_20261124/{claude/out,codex}`, reconciled in `reconcile.md`). Both
+agree on every step for both classes. The rules implement those counts and nothing more; where they
+differ from the list above, these points supersede it.
+
+1. **Input.** The 107 parts of `reactions/6_standardised` for one class, joined back to records
+   through each source's `2_rsmi` (`record_id`, `rsmi_hash`, `licence`) and `1_records`
+   (`source`, `yield_pct`, `year`, `source_document`). One stage-6 row can join many records, and
+   one (class, `rsmi_hash`) can hold more than one substrate pair (2,901 amide and 2,231 BH keys),
+   so every filter runs on match row × record, and a pair counts each `record_id` once. All six
+   sources are read in one call; no `PRIVATE_SOURCES` split (ADR 040). **The run stops** when a
+   source named in `reactions/3_mapped.report.json` is not given (ORDerly joins on top: stage 3 did
+   not map it, its records share USPTO's reactions), when a stage-6 reaction has no record, and when
+   a `2_rsmi` record has no `1_records` row: each would lower counts silently.
+2. **Filters, first failing reason per match row × record, in this order:**
+   `excluded_doi` first (point 4: a record from a test paper is out entirely, so it can never count
+   as a known negative or in `n_below_min`; moved first after review, 2026-11-27, which changes no
+   count because it removes 0 records); `dynamic_bonds`, `n_products`; `graph_not_confirmed` for a class with `exact_product_check` or
+   `formed_bond_smarts` (fails closed on a missing status); the element rule on `reagent_elements`
+   with `unreadable_reagents` for null (Stage 6 at full scale, point 2); `multiple_groups`;
+   `yield_out_of_range`, `below_min_yield`, `no_yield`. **The `n_reactants == 2`
+   filter (`extra_reactant`) is dropped:** it changes no count in either class.
+3. **BH gets `single_reactive_group: true`** (ADR 047 item 4).
+4. **DOI removal (ADR 041 point 5).** `positives.excluded_dois` in the class YAML lists the eight
+   bh-hte-ood source papers (the JnJ25 entry is the Neves paper itself, `10.1038/s43588-026-01017-6`;
+   crosswalk in `scratch/stage7a_counts_20261124/codex/memo.md`). A record is removed when its `source_document`, up to
+   the first `|`, equals a listed DOI ignoring case. Only SI-gma journals carry DOIs there; patent and
+   ORD identifiers never equal one. Today it removes **0** records: none of the DOIs is among the
+   35,318 SI-gma DOIs. The rule stays for when SI-gma extracts one of them.
+5. **A pair is positive when at least one of its records passes every filter.** The pair row keeps
+   `n_reports` (distinct records that pass), `n_below_min` (records of the pair whose only failure is
+   `below_min_yield`, under any condition, also on a family row), sources, record ids, first year, max yield and the strictest licence, so a pair
+   with discordant yields stays visible.
+6. **Known pairs (`reported.parquet`) are every pair stage 6 holds for the class**, whatever its
+   filters: amide 401,390, BH 213,619 ordered stereo pairs. Each is a reported reaction of the class,
+   so it must not be drawn as unlabeled. `label` is `positive` when the pair is in P, `negative` when
+   every record of the pair fails on `below_min_yield` alone, `unlabeled` otherwise. Stage-6
+   rejects (2,988 rows) have no reliable key and are only counted.
+7. **Leakage is reported, never enforced** (ADR 010, `_count_leakage`): distinct substrates per role,
+   pairs with one side, pairs with both sides, against the class's benchmark (amide Chemlex, BH
+   JnJ25 by flat key). Measured: JnJ25 shares 13 aryl halides and 4 amines with BH P, 0 pairs, so
+   0 reactions; condition-level overlap is not measurable from structure and is reported as such.
+   The 63 pairs BH P shares with the other seven bh-hte-ood papers are counted, not removed.
+   These overlap numbers come from a structure-only JnJ25 key table built during the count; the
+   stage's own BH benchmark input is the JnJ25 key table of work-plan step 10. The amide overlap with
+   Chemlex is not measured yet (no full Chemlex label table exists on Reaction), so the 2026-11-27
+   verification run used a placeholder and its amide leakage numbers mean nothing.
+8. **Report:** rows in, records in, P records, rejects per reason (distinct records and pairs), pairs at yield cut-offs none, 10 and
+   20, DOI removals per DOI, distinct substrates the group filter removes per role, leakage.
+
+**Expected numbers (the verification):**
+
+| step | amide | BH |
+|---|---:|---:|
+| joined (records / pairs) | 1,731,299 / 401,390 | 1,016,593 / 213,619 |
+| P pairs, family `all` | 133,005 | 18,385 |
+| P records | 507,221 | 57,821 |
+
+The P pair set equals the counters' set key by key. Against the scratch anchors (BH 27,707, amide
+148,989) every missing pair has its first failing step in the counters' ledger
+(`codex/anchor-missing-*.parquet`), reproduced by the stage's reasons.
+
 ## Stage 7b — benchmark labels
 
 `benchmarks/labels.py`, rule per benchmark in `configs/benchmarks/<name>.yml`. Benchmarks are never

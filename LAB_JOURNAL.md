@@ -5,6 +5,164 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-27 — Stage 7a (positives) at full scale, amide coupling and Buchwald-Hartwig
+
+**Context.** Stage 7a still read the old ORDerly-only table. It had to move to the ADR 043 layout
+(stage 6 per `rsmi_hash`, 107 parts) and to the rule I agreed today, written in
+`docs/design/rebuild.md`, "Stage 7a at full scale". On 2026-11-24 two independent counters (Claude
+`data-counter` and Codex) counted both classes step by step. They were identical at every step:
+`scratch/stage7a_counts_20261124/reconcile.md`.
+
+**Done.**
+- Rule decisions, today:
+  - A pair is positive when at least one record passes. `n_below_min` is kept.
+  - No `n_reactants == 2` filter. It changes no count.
+  - DOI removal by `source_document` of the eight bh-hte-ood papers. None of the 8 DOIs is among the
+    35,318 SI-gma DOIs, so it removes nothing today.
+  - JnJ25 overlap is reported, never removed (ADR 010, same as the Chemlex rule). I first
+    recommended removing it. That was wrong against the documented rule; I corrected it.
+  - Known pairs for U are every stage-6 pair of the class (option b). Option a (step-2 pairs plus
+    product salts) gives fewer pairs, see Result.
+  - BH `single_reactive_group` is true (ADR 047, item 4).
+- Code, as described, not pasted:
+  - `src/platepu/positives/build.py` rebuilt. Reasons are computed once. Reject order:
+    `excluded_doi`, `dynamic_bonds`, `n_products`, `graph_not_confirmed`, `unreadable_reagents`,
+    `no_required_element`, `excluded_element`, `multiple_groups`, `yield_out_of_range`,
+    `below_min_yield`, `no_yield`. The element rule reads `reagent_elements`. Pair sizes are counted.
+  - New `src/platepu/positives/config.py` (`PositivesConfig`, `excluded_dois`) and
+    `src/platepu/positives/leakage.py` (`count_leakage`).
+  - `scripts/positives.py` joins `reactions/6_standardised` parts to each source's `2_rsmi` and
+    `1_records`. It stops on a stage-3 source that is missing, on a stage-6 hash without records, and
+    on a `2_rsmi` record without a `1_records` row.
+  - `configs/classes/buchwald_hartwig.yml`: `single_reactive_group: true` and `excluded_dois`.
+  - `scripts/counts/golden_digest.py` and `tests/test_golden_digest.py` moved to the literature
+    layout for stages 3 to 6.
+- Two reviews, `pr-reviewer` and Codex, independent. Fixed:
+  - `excluded_doi` was checked last, so a record from a test paper at 5 % yield could make its pair
+    a known negative. It is checked first now. Same-day edit to the `rebuild.md` text, no count
+    changes.
+  - A `2_rsmi` record missing from `1_records` was dropped silently by an inner merge. It stops now.
+  - Source roster check; crashes on an empty source and on a nullable `graph_status`.
+  - The report counted match rows, not distinct records and pairs.
+  - Reasons were recomputed six times. Module size: `build.py` is 280 lines after the split.
+- `data-guardian`: PASS.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest tests`.
+- Full run on Reaction, one job per class:
+  `PYTHONPATH=src:scripts .venv/bin/python scripts/positives.py <class> ~/University/Phd/Dataset/Datasets/derived --sources orderly uspto_grants uspto_applications choriso journals pistachio --benchmark-labels <file>`
+  Jobs 461150 (amide, 2:15, 3.6 GB) and 461151 (BH, 1:20, 3.2 GB). Reports:
+  `derived/positives/<class>/positives.report.json`. The old ORDerly-only amide output is now
+  `derived/positives/amide_coupling.pre-stage7a-20261127`.
+
+**Result.**
+
+Gates (`uv run pytest tests`):
+
+| | n |
+|---|---:|
+| passed | 1,477 |
+| skipped | 1 |
+
+Positives, from `derived/positives/<class>/positives.report.json` (full run above):
+
+| | amide | BH |
+|---|---:|---:|
+| stage-6 rows | 534,820 | 304,876 |
+| rows in | 1,738,477 | 1,023,895 |
+| records in | 1,731,299 | 1,016,593 |
+| P records | 507,221 | 57,821 |
+| P pairs | 133,005 | 18,385 |
+| reported positive | 133,005 | 18,385 |
+| reported negative | 9,438 | 1,888 |
+| reported unlabeled | 258,947 | 193,346 |
+| known pairs (sum) | 401,390 | 213,619 |
+| substrates removed, group a | 13,047 | 5,310 |
+| substrates removed, group b | 12,144 | 2,220 |
+| DOI-removed | 0 | 0 |
+
+Pairs by minimum yield, same report:
+
+| min yield | amide | BH |
+|---|---:|---:|
+| 0 | 246,690 | 34,236 |
+| 10 | 142,599 | 20,233 |
+| 20 | 133,005 | 18,385 |
+
+- Amide pairs with `HATU_DIPEA_DMF`: 19,678 (same report).
+- Pair comparison, on Reaction from `~/pu_cross_class`:
+  `srun -p CPU_Express -c 2 --mem=8G -t 00:10:00 .venv/bin/python scratch/stage7a_run_20261127/compare_pairs.py`
+
+| | amide | BH |
+|---|---:|---:|
+| P pairs, source | 133,005 | 18,385 |
+| P pairs, Codex counter | 133,005 | 18,385 |
+| only in source | 0 | 0 |
+| only in counter | 0 | 0 |
+| known pairs, option a (step 2 + product salts) | 323,542 | 181,484 |
+| known pairs, option b (every stage-6 pair) | 401,390 | 213,619 |
+
+  Codex's memo has 181,418 for BH option a, with a slightly different salt definition. The figure
+  above is from this script.
+- Against the scratch anchors. Claude reducer:
+  `PYTHONPATH=src:scripts .venv/bin/python scratch/stage7a_counts_20261124/claude/e_anchor.py`
+  (writes `claude/out/anchor_parity.json`). Codex reducer:
+  `scratch/stage7a_counts_20261124/codex/run.sh audit` (writes `codex/audit.json` and
+  `anchor-missing-*.parquet`; full command in `codex/memo.md`, "Reproduction"). Both agree.
+
+| anchor pairs missing from P | BH | amide |
+|---|---:|---:|
+| anchor | 27,707 | 148,989 |
+| kept | 18,374 | 121,607 |
+| site gate | 8,151 | 23,333 |
+| not in stage 6 | 396 | 1,967 |
+| ndb / product | 404 | 1,830 |
+| elements | 200 | 0 |
+| graph | 113 | 0 |
+| yield | 69 | 252 |
+
+- Predictions against the measurement:
+
+| | predicted | measured |
+|---|---:|---:|
+| BH P pairs (ADR 047) | 18,028 | 18,385 |
+| amide P2 | 133,004 | 133,005 |
+
+- BH leakage against JnJ25 (888 structure-only flat pairs from
+  `scratch/stage7a_counts_20261124/codex/jnj.json`), same run:
+
+| | n |
+|---|---:|
+| substrates, group a | 13 |
+| substrates, group b | 4 |
+| pairs, one side | 233 (stereo pairs) |
+| pairs, both sides | 0 |
+
+**Interpretation.**
+- The BH count is 357 higher than ADR 047 predicted. Stage 6 now runs `bh-mol-v2` (ADR 045), which
+  reads salts, so more products pass. The amide prediction was 133,778 − 774 = 133,004. In the full join the
+  formed-bond gate removes 773 of the 133,778 proxy pairs, not 774 (`codex/memo.md`, "Proxy anchor
+  bridges": 133,778 → 133,005). The pair-level graph status now comes from the per-(reaction, class)
+  stage-5 status joined to every record, so one pair differs from the earlier per-pair proxy count.
+- Both counters and the code agree on the P set, so I trust the rule as implemented. The numbers are
+  only as good as the stage-6 table beneath them.
+- No BH test pair is in P on both sides. The 233 one-side pairs are stereo pairs; I report them and
+  do not remove them.
+- `reactions/3_mapped.report.json` lists five mapped sources (`uspto_grants`, `uspto_applications`,
+  `choriso`, `journals`, `pistachio`), not ORDerly. ORDerly records join only through reactions
+  they share with those sources. I have not yet looked at how many ORDerly rows this costs.
+- Provisional, do not cite:
+  - Amide leakage against Chemlex is not measured. There is no full Chemlex label table on Reaction.
+    The placeholder benchmark was used and its zeros mean nothing.
+  - The BH benchmark table was built from a counter's scratch file. The real one comes with
+    work-plan step 10 (bh-hte-ood adapter).
+  - The report's `git_commit` reads `2e28d43…-dirty`, because the code is rsynced to the cluster
+    checkout.
+
+**Next.**
+- Commit on my word, in one-topic commits.
+- Stage 7b: Chemlex full labels and the bh-hte-ood adapter (step 10), then re-run the leakage count
+  with the real benchmark keys.
+- Then stage U.
+
 ## 2026-11-24 — Unlabeled-space counts, ADRs 045–047, amide formed-bond check, stage 6 on all 842,684 rows
 
 **Context.** Stage 6 was designed for a corpus in which no row fails standardisation. That was
