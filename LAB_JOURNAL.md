@@ -5,6 +5,131 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-27 — Stage 7b: benchmark labels for Chemlex and JnJ25 of bh-hte-ood
+
+**Context.** The leakage counts of stage 7a (entry below) need the real benchmark key tables. Neither
+existed on Reaction. The BH numbers in the entry below are marked provisional because of that. Stage 7b
+builds them: `docs/design/rebuild.md`, "Stage 7b" and "JnJ25 of bh-hte-ood (agreed with Luka
+2026-11-27, ADR 041)". I agreed the whole JnJ25 rule today: JnJ rows only; the authors' `labels`
+column; roles from columns, with the class's own substrate policy (bh-mol-v2); no mapping; one row per
+reaction, nothing combined, nothing dropped; the report shows structure only; the dihalide stays in the
+test and is counted.
+
+**Done.**
+- Chemlex: I re-ran the existing chain on the full file. `Datasets/derived` on the Mac is frozen
+  read-only (ADR 032) and its cache has no Chemlex mappings (they are in `derived_samples/cache`). So I
+  used a new dev root, `~/University/Phd/Dataset/Datasets/dev/stage7b_chemlex_20261127`, paths file
+  `scratch/stage7b_chemlex_20261127/paths.yml`.
+  `uv run python scripts/ingest.py chemlex RAW ROOT`, then `rsmi.py chemlex ROOT`,
+  `mapped.py chemlex --paths …`, `clean.py chemlex ROOT`, `classify.py chemlex ROOT`,
+  `benchmark.py chemlex ROOT RAW`.
+- JnJ25 code, as described, not pasted:
+  - New `src/platepu/ingest/bh_hte.py` (`read_bh_hte`, `authors_labels`). All columns are read as text,
+    the source filter comes first, only structure columns are read.
+  - `measurements()` standardises through the class's `substrate_policy`. Chemlex is unchanged: the
+    labels key digest is identical before and after.
+  - `authors_reaction_labels`: exact record-id coverage, no in-class filter, a duplicate reaction stops
+    the run.
+  - `scripts/benchmark.py`, authors path: the bytes are read once, sha256 checked, labels and a rebuild
+    of the records are parsed from those bytes, and `1_records` must equal the rebuild. The report and
+    the print are structure-only.
+  - `configs/benchmarks/bh_hte.yml` pins `raw_sha256` (ADR 041, point 4) and has
+    `label_source: authors`. `chemlex.yml` gets `label_source: conversions`.
+  - `positives.build.group_fails` is public now, so stage 7b counts with the same rule stage 7a filters
+    with.
+- JnJ25 run on the Mac, root `~/University/Phd/Dataset/Datasets/dev/stage7b_bh_hte_20261127`:
+  `uv run python scripts/ingest.py bh_hte ~/University/Phd/Dataset/Datasets/raw/bh-hte-ood/BH_HTE_Curated_Dataset_v20260219.csv ROOT`
+  then `uv run python scripts/benchmark.py bh_hte ROOT RAW`.
+- Two reviews, `pr-reviewer` and Codex, independent. Codex, two blockers, both fixed with tests:
+  - Rows of other sources were parsed before the source filter, so a non-JnJ value could change the
+    dtype of a JnJ label.
+  - The in-class filter and the left join could publish fewer than all JnJ25 rows without a message.
+
+  `pr-reviewer`: READY, with three points, fixed: the sha pinned the labels but not the records they
+  join to; a third copy of the single-site rule; two config keys for one fact.
+- `data-guardian`: PASS.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest tests`.
+- Labels tables copied to Reaction, never committed: `derived/private/benchmarks/{chemlex,bh_hte}/`.
+- Leakage re-run, stage 7a on Reaction, one job per class:
+  `scripts/positives.py <class> ~/University/Phd/Dataset/Datasets/derived --sources … --benchmark-labels derived/private/benchmarks/<chemlex|bh_hte>/labels.parquet`
+
+**Result.**
+
+Gates (`uv run pytest tests`):
+
+| | n |
+|---|---|
+| passed | 1,510 |
+| skipped | 1 |
+
+Chemlex (`benchmark.py chemlex ROOT RAW`, report in the dev root). Reproduces the 2026-10-09 numbers:
+
+| | n |
+|---|---|
+| rows | 11,669 |
+| rows_in_class | 9,383 |
+| reactions | 8,883 |
+| labelled | 8,735 |
+| both_unseen, test | 1,942 |
+| split_conflicts | 4 |
+
+| status | n |
+|---|---|
+| single | 8,398 |
+| inconsistent | 148 |
+| all_zero | 191 |
+| all_above_min | 146 |
+
+The labels key digest is the same before and after the `measurements()` change: 8,883 rows, `67df4c29…`.
+The report shows outside-test shares only, as designed; I do not quote them.
+
+JnJ25 (`benchmark.py bh_hte ROOT RAW`):
+
+| | n |
+|---|---|
+| rows | 11,328 |
+| rows_in_class | 11,328 |
+| reactions | 11,328 |
+| pairs | 888 |
+| reactions_outside_single_site | 272 |
+
+Of the 272: Cl+Br aryl halide 80 rows; an aryl bromide that also carries two N–H amines 192 rows.
+
+| conditions per pair | pairs |
+|---|---|
+| 4 | 288 |
+| 5 | 192 |
+| 8 | 96 |
+| 16 | 276 |
+| 32 | 24 |
+| 192 | 10 |
+| 672 | 2 |
+
+This equals the 2026-11-18 structure count. The key digest is identical before and after the review
+fixes: `8876b466…`.
+
+Leakage against the real tables, stage 7a re-run, reported and never removed (ADR 010):
+
+| class, against | leak_substrates_a | leak_substrates_b | leak_pairs_one_side | leak_pairs_both_sides |
+|---|---|---|---|---|
+| amide, Chemlex (all labelled, both sides) | 158 | 49 | 3,305 | 1 |
+| BH, JnJ25 | 13 | 4 | 233 | 0 |
+
+Amide P is unchanged at 133,005 (`positives.report.json`).
+
+**Interpretation.** The BH leakage against the real JnJ25 table equals the provisional
+structure-only table. The caveat in the stage-7a entry below is resolved; I did not edit that entry.
+Chemlex is reproduced, so the changed `measurements()` did not move it. The 272 JnJ25 reactions
+outside the single-site rule stay in the test and are counted, as agreed. One amide pair has both
+substrates in Chemlex; it stays and is reported.
+
+**Next.**
+- Commit on my word.
+- Stage U (unlabeled) on the new positives and known pairs.
+- Open question: ORDerly is not mapped in stage 3. Decide before stage U.
+
+---
+
 ## 2026-11-27 — Stage 7a (positives) at full scale, amide coupling and Buchwald-Hartwig
 
 **Context.** Stage 7a still read the old ORDerly-only table. It had to move to the ADR 043 layout

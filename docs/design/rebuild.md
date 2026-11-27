@@ -668,6 +668,42 @@ one molecule now merge (a sulfonate and its acid; acarbose). Class amide_couplin
 1,942, 39.2 %. Chemlex's own `one_unseen` split treats acarbose as two amines (one train, one test):
 4 split conflicts. A noise ceiling as ROC-AUC is left for the baseline step.
 
+### JnJ25 of bh-hte-ood (agreed with Luka 2026-11-27, ADR 041)
+
+Counted on structure only by two agents on 2026-11-18 (`scratch/bh_hte_structure_20261118/`):
+11,328 JnJ25 rows, no missing structure value, 110 aryl halides, 68 amines, 888 pairs with 4 to
+672 conditions each, **no replicate** (every row is one reaction), one aryl halide with Cl and Br
+(80 rows).
+
+1. **Adapter `ingest/bh_hte.py`** reads only the structure columns (`Unnamed: 0`, `Source`, `Aryl
+   SMILES`, `Amine SMILES`, `Catalyst SMILES`, `Base SMILES`, `Solvent SMILES`, `Product SMILES`) of
+   the rows with `Source == "JNJ HTE 2024"`; the other seven sources are never read. A record is
+   `bh_hte:<Unnamed: 0>`, reactants (aryl halide, amine), agents catalyst and base split on `.`,
+   solvents split on `.`, the product, no yield; licence `open` (CC BY 4.0). A missing structure
+   value stops the read.
+2. **Label: the authors' `labels` column** (yield ≥ 10 %, ADR 041 point 1), read by the benchmark
+   stage alone, by record id, from the raw file whose sha256 the benchmark YAML pins. The bytes are
+   read once, hashed, and both the labels and a rebuild of the records are parsed from those same
+   bytes; `1_records` must equal that rebuild, so a label can only land on the row it belongs to.
+   Every column is read as text and the source filter runs first, so no other source's row changes
+   how a JnJ25 row reads. A label other than 0 or 1 stops the stage. No threshold of ours is applied.
+3. **Roles from the columns, the class checked with the role SMARTS**, molecules standardised by
+   the class's own substrate policy (`substrate_policy`, so `bh-mol-v2` exactly as for P; Chemlex is
+   unaffected because amide uses the default policy). No atom mapping: the product is given, and the
+   mapping was only ever a check.
+4. **One row per reaction (pair + condition), nothing combined, nothing dropped.** Every row is
+   kept with its `in_class`; the measured records and the labelled records must be the same set. A
+   second measurement of one reaction stops the stage, because no replicate rule was fixed. Pair success (any condition,
+   ADR 041 point 3) is computed at scoring, not here. The aryl halide with two halides stays in the
+   test (benchmarks are not filtered) and is counted.
+5. **`label_source: authors` also makes the report and the printed line structure-only.** The report holds: rows, rows in class, reactions, pairs, conditions per pair,
+   reactions with a substrate outside the single-site rule (`positives.build.group_fails`, the
+   same function stage 7a filters with). Measured 2026-11-27: 11,328 reactions, all in class, 888
+   pairs, 272 outside the single-site rule (the Cl+Br aryl halide in 80, an aryl bromide that also
+   carries two N–H amines in 192). **No label count or share**: all of
+   JnJ25 is test, and nobody sees an outcome before the frozen model is scored (ADR 041 point 6).
+6. Output `private/benchmarks/bh_hte/labels.parquet`; stage 7a for BH is then re-run against it.
+
 ### Validation sets, and what may be decided on them (ADR 046, 2026-11-24)
 
 Each class has one validation set we may read as often as needed, and one test read once on a frozen
