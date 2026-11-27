@@ -9,6 +9,8 @@ roles: [acid, amine]    # reactants[0] (sub_2_smiles) plays the class's first ro
 # A reaction (acid, amine, ID combination) is positive when at least one of its wells reaches the
 # cut-off; a pair when any of its reactions is (as ADR 041 and 046 rule for BH).
 label_source: any_well
+# The amide validation set, read as often as needed and journalled each time (ADR 046).
+split: validation
 label_rule:
   positive_min_pct: 20
 # data/all_HTE_with_condition.csv of github.com/aichemeco/amide_coupling at commit

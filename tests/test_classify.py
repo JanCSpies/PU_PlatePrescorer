@@ -282,3 +282,46 @@ def test_subclass_smarts_without_mark_fails_loudly(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError):
         load_class(path)
+
+
+# --- single_site_role (rule agreed with Luka 2026-11-27, rebuild.md "Library, the plate frame") ---
+
+BH = load_class(ROOT / "configs" / "classes" / "buchwald_hartwig.yml")
+BH_SITES = {
+    "Brc1ccccc1": "electrophile",  # plain aryl bromide
+    "C1COCCN1": "amine",  # morpholine, plain secondary amine
+    "CN": "amine",  # plain primary amine
+    "Nc1ccc(Br)cc1": None,  # haloaniline: one halide and one NH, both roles
+    "Brc1ccc(Br)cc1": None,  # dihalide: two electrophile groups
+    "NCCN": None,  # diamine: two amine groups
+    "Cc1ccccc1": None,  # no group at all
+}
+
+
+@pytest.mark.parametrize(("smiles", "role"), BH_SITES.items())
+def test_single_site_role_bh(smiles: str, role: str | None) -> None:
+    """Role A for counts (1, 0), role B for (0, 1), nothing otherwise."""
+    assert groups.single_site_role(smiles, BH) == role
+
+
+def test_single_site_role_amide_diacid_is_none() -> None:
+    """Succinic acid has two acid groups, so no single site."""
+    assert groups.single_site_role("OC(=O)CCC(=O)O", AMIDE) is None
+    assert groups.single_site_role("OC(=O)c1ccccc1", AMIDE) == "acid"
+
+
+def test_group_fails_agrees_with_single_site_role() -> None:
+    """Stage 7a (group_fails) and the library (single_site_role) share one rule, per molecule."""
+    import pandas as pd
+
+    from platepu.positives.build import group_fails
+
+    for smiles, role in BH_SITES.items():
+        as_electrophile = pd.DataFrame(
+            {"substrate_a": [smiles], "substrate_b": ["C1COCCN1"]}
+        )
+        as_amine = pd.DataFrame(
+            {"substrate_a": ["Brc1ccccc1"], "substrate_b": [smiles]}
+        )
+        assert bool(group_fails(as_electrophile, BH)[0]) == (role != "electrophile")
+        assert bool(group_fails(as_amine, BH)[0]) == (role != "amine")

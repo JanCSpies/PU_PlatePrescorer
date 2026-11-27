@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from platepu.classify.engine import ClassRule
-from platepu.classify.groups import group_counts
+from platepu.classify.groups import single_site_role
 from platepu.io import strictest_licence
 from platepu.positives.config import PositivesConfig, load_positives_config
 from platepu.positives.leakage import count_leakage
@@ -210,8 +210,12 @@ def substrates_removed_by_groups(
     """Distinct substrates per role whose rows fail ``multiple_groups`` (Stage 7a point 8)."""
     failed = rows[reason == "multiple_groups"]
     return {
-        "a": sum(group_counts(s, rule) != (1, 0) for s in set(failed["substrate_a"])),
-        "b": sum(group_counts(s, rule) != (0, 1) for s in set(failed["substrate_b"])),
+        "a": sum(
+            single_site_role(s, rule) != rule.role_a for s in set(failed["substrate_a"])
+        ),
+        "b": sum(
+            single_site_role(s, rule) != rule.role_b for s in set(failed["substrate_b"])
+        ),
     }
 
 
@@ -234,12 +238,12 @@ def group_fails(rows: pd.DataFrame, rule: ClassRule) -> pd.Series:
 
     The one place the rule lives: stage 7a filters with it and stage 7b counts with it.
     """
-    counts = {
-        smiles: group_counts(smiles, rule)
+    roles = {
+        smiles: single_site_role(smiles, rule)
         for smiles in set(rows["substrate_a"]) | set(rows["substrate_b"])
     }
-    fails_a = rows["substrate_a"].map(lambda smiles: counts[smiles] != (1, 0))
-    fails_b = rows["substrate_b"].map(lambda smiles: counts[smiles] != (0, 1))
+    fails_a = rows["substrate_a"].map(lambda smiles: roles[smiles] != rule.role_a)
+    fails_b = rows["substrate_b"].map(lambda smiles: roles[smiles] != rule.role_b)
     return (fails_a | fails_b).astype(bool)
 
 

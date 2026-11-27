@@ -25,6 +25,25 @@ def group_counts(smiles: str, rule: ClassRule) -> tuple[int, int]:
     )
 
 
+def single_site_role(smiles: str, rule: ClassRule) -> str | None:
+    """The role a molecule can play with one reactive site, or None (ADR 047 item 4).
+
+    Exactly one group of the role and none of the other: ``rule.role_a`` for (1, 0),
+    ``rule.role_b`` for (0, 1). The one place the rule lives; positives, benchmarks and the
+    library all ask it.
+    """
+    return role_of_counts(group_counts(smiles, rule), rule)
+
+
+def role_of_counts(counts: tuple[int, int], rule: ClassRule) -> str | None:
+    """``single_site_role`` for group counts already taken, so a caller counts once."""
+    if counts == (1, 0):
+        return rule.role_a
+    if counts == (0, 1):
+        return rule.role_b
+    return None
+
+
 def reacting_group(
     mol: Chem.Mol, role: str, rule: ClassRule
 ) -> tuple[frozenset[int], int]:
