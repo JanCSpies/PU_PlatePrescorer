@@ -5,6 +5,98 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-30 — The amide library rebuilt with test-substrate refusal; the lost `.venv` on Reaction
+
+**Context.** The BH library code (2026-11-27, commit 3a54c5c) also builds the amide library, with Chemlex
+test substrates refused (ADR 047 item 2) and AIChemEco substrates flagged (`in_validation`). The old amide
+library (2026-10-21: 529 acids, 538 amines) had no such rule. I moved it aside to
+`derived/private/library/amide_coupling.pre-20261127/` on Reaction, then rebuilt it. I wanted to know what
+the rule changes, and nothing else.
+
+**Done.**
+- Reaction job 462331 (2026-11-27, 3.5 min, committed code) ran three commands. Log:
+  `~/pu_cross_class/scratch/bh_library_run_20261127/amide-462331.log`.
+  1. `scripts/ingest.py aichemeco RAW ROOT` (into `derived/aichemeco`).
+  2. `scripts/benchmark.py aichemeco ROOT RAW`.
+  3. `scripts/library.py amide_coupling "Export Inventory Aktuell - Group.xlsx" ROOT --test chemlex --validation aichemeco`.
+- **Validation read, 2026-11-27 (ADR 046 point 7). Reason: the library needs the AIChemEco keys.** The
+  AIChemEco benchmark build on Reaction read the yield column to make the labels. This is an AIChemEco
+  validation read on the cluster, by the benchmark stage only. No agent looked at outcomes.
+- Compared old and new by `key_stereo`. Counted twice, independently.
+  - By me: `scratch/amide_library_rebuild_20261130/lost.py`, run with `srun` on Reaction.
+  - By Codex: `scratch/amide_library_check_20261130/codex/memo.md` and `count_amide.py` in the same folder.
+    Codex also checked that the library report matches the parquet files.
+
+**Result.** AIChemEco benchmark (job 462331, `scripts/benchmark.py aichemeco`). Same as the Mac dev run.
+
+| quantity | value |
+|---|---:|
+| records | 47,015 |
+| rejected | 0 |
+| reactions | 46,212 |
+| pairs | 632 |
+| in-class pairs positive | 96.0 % |
+
+Amide library (job 462331, `scripts/library.py amide_coupling ... --test chemlex --validation aichemeco`).
+
+| quantity | acids | amines |
+|---|---:|---:|
+| containers | 765 | 653 |
+| compounds | 495 | 521 |
+| in_validation | 29 | 35 |
+| also in literature P (family all) | 436 | 435 |
+
+Containers in the export: 10,212. Rejected containers by reason (same command):
+
+| reason | containers |
+|---|---:|
+| no_role | 7,204 |
+| unparsable | 621 |
+| no_smiles | 577 |
+| both_roles | 150 |
+| multiple_groups | 149 |
+| test_substrate | 71 |
+| neutralise_failed | 22 |
+
+Label sha256 recorded in the report: Chemlex `3ad23646…d971`, AIChemEco `43ee2582…6673`.
+
+Old against new by `key_stereo` (`lost.py`; Codex `count_amide.py`; the two agree):
+
+| quantity | old | new |
+|---|---:|---:|
+| compounds | 1,067 | 1,016 |
+| lost | | 51 (34 acids, 17 amines) |
+| gained | | 0 |
+| Chemlex overlap, role-matched | 51 / 1,067 | 0 / 1,016 |
+| AIChemEco overlap | 65 / 1,067 | 64 / 1,016 |
+
+- Every container of every lost compound is now rejected as `test_substrate`: 71 of 71 containers.
+- Among the 1,016 kept compounds, 0 changed role and 0 changed `key_flat`.
+- One lost compound was in both Chemlex and AIChemEco, hence 65 to 64. `in_validation` matches row by row.
+
+**Incident.** On Reaction, `~/pu_cross_class/.venv` disappeared on 2026-11-29 at about 13:04. It was the only
+change in that folder at that time. I did not remove it. No Claude or Codex session, on the Mac or on the
+cluster, shows a command that did. `derived/` was untouched. I recreated it on 2026-11-30 with
+`srun ... uv sync --frozen` from the same `uv.lock`. The versions match the library report: rdkit 2026.3.6,
+pandas 2.3.3, pyarrow 25.0.1, reaction-utils 1.9.4. The cause is unknown. From now on I check that
+`.venv/bin/python` exists before each cluster run.
+
+The report's `git_commit` reads `2e28d437…-dirty`, because the cluster copy is synced with rsync and is not
+a clean checkout. The `-dirty` provenance stamp is a known open item.
+
+**Interpretation.** The only change to the amide frame is the ADR 047 item 2 refusal of Chemlex test
+substrates: 51 compounds out, none in. Nothing else moved. The amide frame is now 495 acids by 521 amines,
+and no Chemlex substrate is in it. The lost `.venv` did not touch any output. The cause stays open, so I do
+not trust the folder silently.
+
+**Next.**
+- Stage F at full scale for both classes.
+- Refactor `scripts/benchmark.py` (321 lines).
+- Check the Chemlex licence version.
+- Update `scripts/counts/count_u_probes.py` and `scripts/counts/count_pipeline_control.py` to the new U layout.
+
+---
+
 ## 2026-11-27 — The BH library from the group inventory export (plate frame)
 
 **Context.** Stage F needs the plate frame per class. Only the amide library existed (2026-10-21: 529 acids,
