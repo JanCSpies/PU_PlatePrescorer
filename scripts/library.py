@@ -21,31 +21,13 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import yaml
 
 from platepu.classify.engine import ClassRule, load_class
-from platepu.io import sha256, write_report, write_table
+from platepu.io import benchmark_labels, sha256, write_report, write_table
 from platepu.library.inventory import library_table, read_inventory
 from platepu.standardise.molecule import StdConfig, load_std_config
 
 KEY_COLUMNS = ["key_a_flat", "key_b_flat"]
-
-
-def labels_path(root: Path, benchmark: str, rule: ClassRule, split: str) -> Path:
-    """The label table of ``benchmark``, once its YAML says this class and ``split``.
-
-    Raises:
-        ValueError: The benchmark belongs to another class or is not a ``split`` set.
-    """
-    config = yaml.safe_load(
-        Path(f"configs/benchmarks/{benchmark}.yml").read_text(encoding="utf-8")
-    )
-    if config["class"] != rule.name or config.get("split") != split:
-        raise ValueError(
-            f"{benchmark} is a {config.get('split')!r} set of {config['class']}, "
-            f"not the {split} set of {rule.name}"
-        )
-    return root / "private" / "benchmarks" / benchmark / "labels.parquet"
 
 
 def role_keys(
@@ -146,7 +128,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     class_path = Path(f"configs/classes/{args.name}.yml")
     rule, std = load_class(class_path), load_std_config(args.standardise)
     labels = {
-        split: labels_path(args.root, getattr(args, split), rule, split)
+        split: benchmark_labels(args.root, getattr(args, split), rule.name, split)
         for split in ("test", "validation")
     }
     version = expected_version(rule, std)

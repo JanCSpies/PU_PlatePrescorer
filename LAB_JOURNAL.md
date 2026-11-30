@@ -5,6 +5,127 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-11-30 — Stage F at full scale for both classes
+
+**Context.** I built stage F in October for amide only, with a Chemlex split as its validation input. Since
+then P comes from all sources, both libraries are rebuilt, each class has its own validation set (ADR 046),
+and BH never had a stage F. I wanted one code path for both classes and the label never in the process. The
+design is in `docs/design/modeling.md`, "Stage F at full scale". The distance decision is
+`docs/decisions/050-the-near-distance-is-set-per-class-on-the-library-it-scores.md`. I do not repeat them here.
+
+**Done.**
+- Counted before coding. Two agents counted independently and agree on every figure. Memos:
+  `scratch/stage_f_counts_20261130/claude/memo.md` and `scratch/stage_f_counts_20261130/codex/memo.md`
+  Scripts: `claude/count_inputs.py`, `count_features.py`, `count_distance.py`, `count_union_sizes.py`;
+  `codex/count.py`, `validation_check.py`. The rerun line of each is in its memo.
+- Decided (2026-11-30, ADR 050, supersedes ADR 030 in part, the value only): amide uses the rule's 5, not
+  the old 6. BH uses 4.
+- Validation rows: `in_class` for amide, `scored` for BH. Implemented as `scored` everywhere.
+  `scripts/benchmark.py` now writes `scored` for AIChemEco through a shared `scored_rows` helper. I counted
+  first that the rule removes no in-class AIChemEco row (below).
+- Code, all in the working tree, not committed. Tests first (chem-verifier).
+  - `platepu.io.benchmark_labels`, moved from `scripts/library.py`. It refuses a name that is not plain.
+  - `scripts/features.py` takes `--validation NAME`. It reads the structure columns plus `scored` through
+    `read_table`, so `label` is never read. It refuses a `scored` column that is not bool and hashes the
+    benchmark YAML into its report.
+  - `load_feature_config(path, class_name)` reads the per-class distance map in `configs/features.yml`.
+  - `scripts/counts/reproduce_scores.py` and its test are removed. The October state is checked at commit
+    `ca2f6da`.
+- Moved aside on Reaction first, nothing deleted: `derived/private/features/amide_coupling` to
+  `amide_coupling.pre-20261130` (the October table), and `derived/private/benchmarks/aichemeco` to
+  `aichemeco.pre-20261130`.
+- Reaction jobs, 2026-11-30:
+  - 475100: `scripts/benchmark.py aichemeco ROOT RAW`. Its F step did not run, because `/usr/bin/time` is
+    missing on the node. The job's last step caught it. I fixed the job script.
+  - 475101: rebuilt AIChemEco, then F, through `scratch/stage_f_run_20261130/run.sbatch`:
+    `scripts/features.py amide_coupling ROOT --validation aichemeco` and
+    `scripts/features.py buchwald_hartwig ROOT --validation jacs25`.
+  - 475102: reran F on the final code, after the two guards were added.
+- Checks: `scratch/stage_f_run_20261130/same_labels.py` (rebuilt labels against the old ones) and
+  `scratch/stage_f_run_20261130/same_features.py` (job 475102 against job 475101). The 475101 tables sit at
+  `features/<class>.run1-20261130`.
+- Reviews. pr-reviewer: no blocker. I fixed its minor points (report hashes, the `rows_scored` count for
+  AIChemEco, a test for the `group_fails` half of `scored`, the size of `main`, doc wording). Codex review
+  called the path-like benchmark name a BLOCKER. I fixed it with the plain-name check. Its null-`scored`
+  finding is fixed too. I added no provenance check in the parquet: no test label table has `scored`, so
+  `read_table` refuses it anyway.
+
+**Result.** Counts before coding (both agents; memos above).
+
+| quantity | value |
+|---|---:|
+| AIChemEco non-amines that would stop F (4 aryl sulfonamides, CNOC) | 5 |
+| JACS.25 electrophiles with 2 or 3 halides that would stop F | 53 |
+| JnJ25 electrophiles only in flagged JACS.25 rows | 12 |
+| of those, also in BH P from other sources | 2 |
+| amide candidate pairs (ADR 030 rule) | 257,895 |
+| amide, d = 5 resolves | 86.5 % |
+| amide, d = 6 resolves | 88.7 % |
+| amide, best (whole molecule) | 90.6 % |
+| BH candidate pairs | 211,792 |
+| BH, d = 4 resolves | 90.1 % |
+| BH, best | 93.9 % |
+
+- The 12 match ADR 049. Nothing is removed. It is ADR 041's business.
+- Four BH electrophile descriptors are constant. I keep them.
+- In-class AIChemEco rows removed by the `scored` rule: 0 of 42,845.
+  `srun ... scratch/stage_f_counts_20261130/main/aichemeco_group_fails.py` on Reaction.
+- Rebuilt AIChemEco labels equal the old ones on every old column (`same_labels.py`); `scored` = 42,845 =
+  `in_class` (job 475100 report).
+
+Stage F output (jobs 475101 and 475102, commands above; the two runs give identical tables, `same_features.py`).
+
+| quantity | amide_coupling | buchwald_hartwig |
+|---|---:|---:|
+| validation | aichemeco | jacs25 |
+| run time | 85 s | 15 s |
+| near_distance | 5 | 4 |
+| output rows | 96,342 | 16,637 |
+| first partner (acids / electrophiles) | 51,140 | 9,471 |
+| amines | 45,202 | 7,166 |
+| file size | 23.7 MB | 3.8 MB |
+| rows_in positives | 152,684 | 18,385 |
+| rows_in library | 1,016 | 923 |
+| rows_in validation | 46,212 | 4,204 |
+| of which scored | 42,845 | 3,036 |
+
+Overlaps on stereo keys (same commands; the report).
+
+| pair of tables | amide acid / amine | BH electrophile / amine |
+|---|---:|---:|
+| positives–library | 416 / 422 | 228 / 219 |
+| positives–validation | 61 / 62 | 33 / 21 |
+| library–validation | 20 / 31 | 10 / 0 |
+
+- Peak memory 1.4 GB.
+- The counts match both counters exactly.
+- The library–validation overlap is on stereo keys. The library's flat-key `in_validation` (29 acids, 35
+  amines) is a different key, so the numbers differ. Both are right.
+
+Gates (`uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest`): ruff and mypy
+clean; pytest 1,687 passed, 1 skipped.
+
+**Interpretation.** Stage F is in place for both classes, with the same code path, and the label is never in
+the process. The amide feature table changed its distance from 6 to 5, so every stage S number so far
+belongs to the October table. They are not comparable with a rerun until S is redone.
+
+Deferred to the stage S rerun, and required before it:
+- The stage S scripts (`score_baselines.py`, `score_pu_scores.py`, `unlabeled.py`) and
+  `scripts/counts/count_{pu,within_amine,baseline}_aucs.py` and `count_b2_vs_b3.py` still take a Chemlex
+  `validation.parquet` path. They must use named benchmarks, or be pinned as October-only.
+- S2a must record the feature table's digest, and S2b must require it to match, so that old d = 6 negatives
+  cannot be mixed with new d = 5 features.
+- Three model configs still say "distance 6" in comments. They are hashed into score rows, so I left them
+  unchanged until the S rerun.
+
+**Next.**
+- The stage S prerequisites above, then the stage S rerun for both classes.
+- The `scripts/benchmark.py` refactor (337 lines).
+- The Chemlex licence version check.
+- Update `count_u_probes.py` and `count_pipeline_control.py` to the U layout.
+
+---
+
 ## 2026-11-30 — The amide library rebuilt with test-substrate refusal; the lost `.venv` on Reaction
 
 **Context.** The BH library code (2026-11-27, commit 3a54c5c) also builds the amide library, with Chemlex

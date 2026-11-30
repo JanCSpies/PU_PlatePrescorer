@@ -54,9 +54,8 @@ class FeatureConfig:
         near_bits: Its length.
         near_distance: How far from the reacting atom a root may sit. 0 is ``morgan_centre``, and a
             distance past the molecule's diameter is ``morgan``. It is chosen **per reaction class**
-            by the label-free rule of ADR 030 -- amide coupling gets 6 -- which is why the column is
-            called ``morgan_near`` and carries no number: ``morgan_d6`` would lie for a class that
-            selects 3.
+            by the label-free rule of ADR 030 (values in ADR 050: amide 5, BH 4), which is why the
+            column is called ``morgan_near`` and carries no number.
         electron_withdrawing: Patterns counted on the aromatic ring of the reacting atom, in file
             order. Which groups withdraw electrons does not depend on the reaction class, so they
             live here and not in the class YAML.
@@ -72,13 +71,13 @@ class FeatureConfig:
     electron_withdrawing: tuple[Chem.Mol, ...]
 
 
-def load_feature_config(path: Path) -> FeatureConfig:
-    """Read ``configs/features.yml``; a missing key or a SMARTS that does not parse raises.
+def load_feature_config(path: Path, class_name: str) -> FeatureConfig:
+    """Read ``configs/features.yml`` for one class; a missing key or a bad SMARTS raises.
 
     Raises:
-        ValueError: a block is missing, ``morgan_near``'s distance is absent, fractional, a word or
-            negative, or a SMARTS does not parse. The message names the file, because the caller
-            sees only a path.
+        ValueError: a block is missing, the class has no ``morgan_near`` distance, the distance is
+            fractional, a word or negative, or a SMARTS does not parse. The message names the file,
+            because the caller sees only a path.
     """
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     try:
@@ -87,7 +86,14 @@ def load_feature_config(path: Path) -> FeatureConfig:
             config["morgan_centre"],
             config["morgan_near"],
         )
-        distance = near["distance"]
+        if not isinstance(near["distance"], dict):
+            # TypeError is re-raised below as a ValueError naming the file, like every other fault.
+            raise TypeError(
+                "morgan_near.distance must map each class to its distance (ADR 050)"
+            )
+        if class_name not in near["distance"]:
+            raise ValueError(f"morgan_near.distance has no entry for {class_name}")
+        distance = near["distance"][class_name]
         if isinstance(distance, bool) or not isinstance(distance, int) or distance < 0:
             raise ValueError(
                 f"morgan_near.distance must be a whole number of bonds, 0 or more, "

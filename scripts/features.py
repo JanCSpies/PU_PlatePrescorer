@@ -1,12 +1,15 @@
 """Stage F: one row of features per substrate (docs/design/modeling.md, "Stage F — features").
 
 Reads the positives (``<root>/positives/<class>/positives.parquet``, every family), the library
-(``<root>/private/library/<class>.parquet``) and a benchmark validation file. Writes
-``<root>/private/features/<class>/substrates.parquet`` (under private/: it holds internal library
-rows, ADR 004) and ``.report.json`` with descriptor ranges per input, the domain-shift record.
+(``<root>/private/library/<class>.parquet``) and the scored rows of the class's named validation set
+(``<root>/private/benchmarks/<name>/labels.parquet``, structure columns only: the ``label`` column
+never enters the process). Writes ``<root>/private/features/<class>/substrates.parquet`` (under
+private/: it holds internal library rows) and ``.report.json`` with descriptor ranges per input, the
+domain-shift record ("Stage F at full scale", ADR 050).
 
 Usage:
-    uv run python scripts/features.py amide_coupling ROOT --validation VALIDATION.parquet
+    uv run python scripts/features.py amide_coupling ROOT --validation aichemeco
+    uv run python scripts/features.py buchwald_hartwig ROOT --validation jacs25
 """
 
 import argparse
@@ -21,10 +24,11 @@ from platepu.classify.engine import load_class
 from platepu.features.substrate import (
     DESCRIPTORS,
     SOURCES,
+    FeatureConfig,
     load_feature_config,
     substrate_table,
 )
-from platepu.io import write_report, write_table
+from platepu.io import benchmark_labels, read_table, sha256, write_report, write_table
 
 
 def to_arrow(table: pd.DataFrame, widths: dict[str, int]) -> pa.Table:
@@ -83,49 +87,35 @@ def morgan_summary(table: pd.DataFrame, column: str) -> dict[str, float | int]:
     }
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """Build the feature table of one class and its report."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("name")
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--validation", type=Path, required=True)
-    args = parser.parse_args(argv)
-    # benchmark_split.py writes test.parquet next to it; the test side is read once, at the end
-    if args.validation.name != "validation.parquet":
-        raise ValueError(
-            f"--validation must be a validation.parquet: {args.validation}"
-        )
+# The structure columns of a validation label table; ``label`` is not among them on purpose.
+VALIDATION_COLUMNS = [
+    "substrate_a",
+    "substrate_b",
+    "key_a_stereo",
+    "key_b_stereo",
+    "key_a_flat",
+    "key_b_flat",
+    "std_version",
+    "licence",
+    "scored",
+]
 
-    class_path = Path(f"configs/classes/{args.name}.yml")
-    config_path = Path("configs/features.yml")
-    rule, config = load_class(class_path), load_feature_config(config_path)
-    positives = pd.read_parquet(
-        args.root / "positives" / args.name / "positives.parquet"
-    )
-    library = pd.read_parquet(
-        args.root / "private" / "library" / f"{args.name}.parquet"
-    )
-    validation = pd.read_parquet(args.validation)
-    table = substrate_table(positives, library, validation, rule, config)
-    out = args.root / "private" / "features" / args.name / "substrates.parquet"
-    # Every fingerprint block, or the one left out is written as a variable-length list and its
-    # configured width is never enforced (this happened to `morgan_near` until 2026-11-03).
-    widths = {
-        "morgan": config.morgan_bits,
-        "morgan_centre": config.centre_bits,
-        "morgan_near": config.near_bits,
-    }
-    write_table(to_arrow(table, widths), out, root=args.root)
 
-    report: dict[str, object] = {
+def features_report(
+    args: argparse.Namespace,
+    labels_path: Path,
+    config: FeatureConfig,
+    rows_in: dict[str, int],
+    table: pd.DataFrame,
+) -> dict[str, object]:
+    """The stage report: inputs, the class's distance, overlaps and the domain-shift record."""
+    return {
         "stage": "features",
         "class": args.name,
-        "validation": str(args.validation),
-        "rows_in": {
-            "positives": len(positives),
-            "library": len(library),
-            "validation": len(validation),
-        },
+        "validation": args.validation,
+        "labels": {"path": str(labels_path), "sha256": sha256(labels_path)},
+        "near_distance": config.near_distance,
+        "rows_in": rows_in,
         "rows_out": table["role"].value_counts().to_dict(),
         "std_version": sorted(set(table["std_version"])),
         "keys_with_several_smiles": sorted(
@@ -137,7 +127,58 @@ def main(argv: Sequence[str] | None = None) -> None:
         "morgan_centre": morgan_summary(table, "morgan_centre"),
         "morgan_near": morgan_summary(table, "morgan_near"),
     }
-    write_report(out.with_suffix(".report.json"), report, [class_path, config_path])
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Build the feature table of one class and its report."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("name")
+    parser.add_argument("root", type=Path)
+    parser.add_argument(
+        "--validation", required=True, help="the class's validation benchmark"
+    )
+    args = parser.parse_args(argv)
+
+    class_path = Path(f"configs/classes/{args.name}.yml")
+    config_path = Path("configs/features.yml")
+    rule = load_class(class_path)
+    config = load_feature_config(config_path, args.name)
+    labels_path = benchmark_labels(args.root, args.validation, rule.name, "validation")
+    labels = read_table(labels_path, VALIDATION_COLUMNS, f"{args.validation} labels")
+    # A nullable or non-bool mask would drop an unknown row as if it were unscored.
+    if labels["scored"].dtype != bool:
+        raise ValueError(f"{labels_path}: scored is {labels['scored'].dtype}, not bool")
+    validation = labels[labels["scored"]]
+    positives = pd.read_parquet(
+        args.root / "positives" / args.name / "positives.parquet"
+    )
+    library = pd.read_parquet(
+        args.root / "private" / "library" / f"{args.name}.parquet"
+    )
+    table = substrate_table(positives, library, validation, rule, config)
+    out = args.root / "private" / "features" / args.name / "substrates.parquet"
+    # Every fingerprint block, or the one left out is written as a variable-length list and its
+    # configured width is never enforced (this happened to `morgan_near` until 2026-11-03).
+    widths = {
+        "morgan": config.morgan_bits,
+        "morgan_centre": config.centre_bits,
+        "morgan_near": config.near_bits,
+    }
+    write_table(to_arrow(table, widths), out, root=args.root)
+
+    rows_in = {
+        "positives": len(positives),
+        "library": len(library),
+        "validation": len(labels),
+        "validation_scored": len(validation),
+    }
+    report = features_report(args, labels_path, config, rows_in, table)
+    benchmark_path = Path(f"configs/benchmarks/{args.validation}.yml")
+    write_report(
+        out.with_suffix(".report.json"),
+        report,
+        [class_path, config_path, benchmark_path],
+    )
     print(f"{args.name}: {len(table):,} substrates -> {out}")
 
 

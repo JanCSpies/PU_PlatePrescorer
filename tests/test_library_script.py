@@ -14,12 +14,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+import library as library_script
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from library import main as library
 from test_library import write_inventory
 
+from platepu.io import benchmark_labels
 from platepu.standardise.molecule import load_std_config, standardize
 
 ROOT = Path(__file__).parents[1]
@@ -260,3 +262,9 @@ def test_missing_positives_file_leaves_no_library_output(tmp_path: Path) -> None
     with pytest.raises(FileNotFoundError):
         _run(tmp_path)
     assert not (tmp_path / "private" / "library").exists()
+
+
+def test_label_path_comes_from_io_and_is_not_defined_in_the_script() -> None:
+    """The one resolver is platepu.io.benchmark_labels (ADR 050); scripts/library.py holds no copy."""
+    assert not hasattr(library_script, "labels_path")
+    assert library_script.benchmark_labels is benchmark_labels

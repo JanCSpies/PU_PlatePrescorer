@@ -2,7 +2,7 @@
 
 - **Status:** Accepted, 2026-11-02, **before any Chemlex validation read**
 - **Supersedes:** 014 in part (item 2, `morgan_centre` as primary for everything) and 018 in part (item 6,
-  stage F stays untouched until a `d` wins) · **Superseded by:** —
+  stage F stays untouched until a `d` wins) · **Superseded by:** 050 in part (the value 6 and the single global distance)
 
 ADRs 014 and 018 are Accepted and are not rewritten (CLAUDE.md §8). Only the `Superseded by:` line of each
 was edited, as ADR 018 already does for its own predecessors. This record replaces the criterion by which

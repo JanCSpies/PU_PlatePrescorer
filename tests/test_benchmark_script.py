@@ -17,6 +17,7 @@ from benchmark import main as benchmark
 from benchmark import summary
 from ingest import main as ingest
 
+from platepu.classify.engine import load_class
 from platepu.io import write_table
 
 FIXTURE = Path(__file__).parent / "data" / "chemlex_like_6rows.parquet"
@@ -403,6 +404,45 @@ def test_aichemeco_records_with_other_yields_stop_the_stage(tmp_path: Path) -> N
     with pytest.raises(ValueError, match="pinned raw file"):
         run_aichemeco(tmp_path, other, pinned)
     assert not aichemeco_out(tmp_path).exists()
+
+
+def test_aichemeco_in_class_rows_are_scored_and_the_rest_are_not(
+    tmp_path: Path,
+) -> None:
+    """ADR 050, item 2: the labels carry a bool `scored` = in_class and not group_fails. The six
+    made-up reactions: four in class (benzoic acid + benzylamine twice, acetic acid + aniline,
+    benzoic acid + morpholine) are scored; the N,O-dimethylhydroxylamine and methanesulfonamide
+    rows are in no class and are not."""
+    raw, pinned = prepare_aichemeco(tmp_path)
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = pd.read_parquet(aichemeco_out(tmp_path) / "labels.parquet")
+    assert labels["scored"].dtype == bool
+    assert labels.loc[labels["in_class"], "scored"].all()
+    assert not labels.loc[~labels["in_class"], "scored"].any()
+    assert labels["scored"].sum() == 4
+
+
+def test_aichemeco_sulfonamide_amine_is_never_scored(tmp_path: Path) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = pd.read_parquet(aichemeco_out(tmp_path) / "labels.parquet")
+    sulfonamide = labels["substrate_b"] == "CS(N)(=O)=O"
+    assert sulfonamide.sum() == 1
+    assert not labels.loc[sulfonamide, "scored"].any()
+
+
+def test_in_class_row_whose_amine_has_two_nh_groups_is_not_scored() -> None:
+    """`scored_rows` is in_class AND the single-group rule: piperazine carries two amine groups, so
+    a row marked in class with it is still not scored (the group_fails half of ADR 050 item 2)."""
+    rule = load_class(Path("configs/classes/amide_coupling.yml"))
+    rows = pd.DataFrame(
+        {
+            "substrate_a": ["O=C(O)c1ccccc1", "O=C(O)c1ccccc1"],
+            "substrate_b": ["NCc1ccccc1", "C1CNCCN1"],
+            "in_class": [True, True],
+        }
+    )
+    assert benchmark_script.scored_rows(rows, rule).tolist() == [True, False]
 
 
 # --- jacs25 (BH validation set, ADR 046, ADR 049): made-up CSV, never the real file; written 2026-11-27 ---

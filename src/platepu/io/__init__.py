@@ -16,7 +16,7 @@ from platepu.io.parts import (
     report_path,
     same_hashes,
 )
-from platepu.io.paths import Paths, load_paths, source_dir
+from platepu.io.paths import Paths, benchmark_labels, load_paths, source_dir
 from platepu.io.report import PACKAGES, git_commit, sha256, write_report
 from platepu.io.tables import (
     LICENCE_PRECEDENCE,
@@ -38,6 +38,7 @@ __all__ = [
     "REJECTED_SCHEMA",
     "FileEntry",
     "Paths",
+    "benchmark_labels",
     "common_configs",
     "discard_unfinished",
     "file_identity",

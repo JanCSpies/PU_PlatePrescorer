@@ -1,5 +1,6 @@
-"""Where a machine keeps its outputs: the paths file, and the folder of one source's stage tables."""
+"""Where a machine keeps its outputs: the paths file, one source's stage tables, a benchmark's labels."""
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,3 +37,28 @@ def load_paths(path: Path) -> Paths:
 def source_dir(root: Path, source: str) -> Path:
     """Folder for one source's stage tables; a private source goes under ``<root>/private/``."""
     return root / "private" / source if source in PRIVATE_SOURCES else root / source
+
+
+def benchmark_labels(root: Path, benchmark: str, class_name: str, split: str) -> Path:
+    """The label table of ``benchmark``, once its YAML says ``class_name`` and ``split``.
+
+    The set is named rather than given as a path, so a test set cannot be passed where a validation
+    set is meant: ``configs/benchmarks/<benchmark>.yml`` (relative to the working folder, as every
+    stage script reads ``configs/``) must agree on both.
+
+    Raises:
+        ValueError: The name is not a plain benchmark name (a path could point the YAML check and
+            the table at two different sets), or the benchmark belongs to another class or is not
+            a ``split`` set.
+    """
+    if not re.fullmatch(r"[a-z0-9_]+", benchmark):
+        raise ValueError(f"not a benchmark name: {benchmark!r}")
+    config = yaml.safe_load(
+        Path(f"configs/benchmarks/{benchmark}.yml").read_text(encoding="utf-8")
+    )
+    if config["class"] != class_name or config.get("split") != split:
+        raise ValueError(
+            f"{benchmark} is a {config.get('split')!r} set of {config['class']}, "
+            f"not the {split} set of {class_name}"
+        )
+    return root / "private" / "benchmarks" / benchmark / "labels.parquet"

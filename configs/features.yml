@@ -22,15 +22,19 @@ morgan_centre:
 # `morgan_centre` is this block at distance 0 and a distance past the molecule's diameter is
 # `morgan`. The distance is chosen per reaction class by the label-free rule of ADR 030: the
 # smallest distance whose share of uniquely-resolved pairs on the set to be scored is within 5
-# points of the best achievable. For amide coupling that is 6 (89.1 % against a best of 91.0 %),
-# where distance 0 resolves only 2.0 % of the 284,600 laboratory candidate pairs and left the first
-# stage S2b run unable to rank a plate: its top 96 pairs shared one score with 1,300 others.
-# The column name carries no number on purpose -- another class may select 3, and `morgan_d6` would
-# then lie. The distance is hashed into every run instead.
+# points of the best achievable. Distance 0 resolved only 2.0 % of the October amide candidate pairs
+# and left the first stage S2b run unable to rank a plate: its top 96 pairs shared one score with
+# 1,300 others. Values per class (ADR 050, on the libraries of 2026-11-27): amide 5 (86.5 % of
+# 257,895 pairs against a best of 90.6 %; it was 6 on the October library), BH 4 (90.1 % of 211,792
+# against 93.9 %). A class without an entry stops stage F.
+# The column name carries no number on purpose -- the classes differ, and `morgan_d5` would lie for
+# BH. The distance is hashed into every run instead.
 morgan_near:
   radius: 2
   n_bits: 2048
-  distance: 6
+  distance:
+    amide_coupling: 5
+    buchwald_hartwig: 4
 
 # Substituents counted on the aromatic ring system of the reacting atom (`n_ewg_on_ring`). They
 # lower the nucleophilicity of an aniline: Hammett rho is -2.1 in water and -2.5 in MeCN against

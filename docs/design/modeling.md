@@ -171,7 +171,9 @@ Carries out ADR 006, item 2. Counted first (`scratch/count_f_features.py`, `scra
 **Code.** `src/platepu/features/substrate.py`, `scripts/features.py`. `features` imports `classify`
 only; nothing earlier imports it, stage S will.
 
-**Inputs.** Positives (every family; HATU is a subset of `all`), the library, and the validation set
+**Inputs.** *(The validation input and the distance below are superseded by "Stage F at full scale",
+2026-11-30: the set is named and only its scored rows are read.)* Positives (every family; HATU is a
+subset of `all`), the library, and the validation set
 (never `test.parquet`, and the script refuses any file not named `validation.parquet`; test
 substrates get the same code at the final evaluation). Only the open positives
 (`<root>/positives/`) are read for now. When Pistachio is used, F must also read
@@ -252,7 +254,8 @@ only pointing at it.
 settings as the other two (radius 2, 2,048 bits, no chirality). Its roots are every atom within
 `distance` bonds of the reacting atom, and each root contributes its radius-2 environments.
 `morgan_centre` is the same construction at distance 0. At a distance beyond the molecule's diameter it
-equals `morgan` bit for bit. The distance lives in `configs/features.yml`:
+equals `morgan` bit for bit. The distance lives in `configs/features.yml` (since ADR 050 a map per
+class, amide 5 and BH 4; the October form was):
 
     morgan_near:
       radius: 2
@@ -260,7 +263,7 @@ equals `morgan` bit for bit. The distance lives in `configs/features.yml`:
       distance: 6
 
 The column name carries no number on purpose. ADR 030 selects the distance per reaction class: amide
-coupling gets 6, another class may get 3. A column called `morgan_d6` would lie for the next class, and
+coupling got 6 on the October library (5 since ADR 050), BH gets 4. A column called `morgan_d6` would lie for the next class, and
 stage S validates `feature_block` against a fixed set of names. The distance is recorded in the config
 and hashed into every run instead.
 
@@ -386,6 +389,69 @@ stage.
   domain-shift record).
 - Per role: rows out, the overlaps between inputs, and the keys with several SMILES.
 - Morgan: max count, mean non-zero bits, and bits never set.
+
+### Stage F at full scale (agreed with Luka 2026-11-30, ADR 050)
+
+The section above was built in October for amide alone, with a Chemlex split as the validation input.
+Since then three inputs have changed:
+- P comes from all sources.
+- The library is rebuilt from the group inventory export.
+- Each class has its own validation set (ADR 046): AIChemEco for amide, JACS.25 for BH.
+
+Two agents counted what F gets independently, and their counts agree on every figure
+(`scratch/stage_f_counts_20261130/{claude,codex}/memo.md`):
+
+| | amide | BH |
+|---|---:|---:|
+| P keys, role a / b (every family = family `all`) | 51,059 / 45,100 | 8,987 / 6,631 |
+| library keys a / b | 495 / 521 | 496 / 427 |
+| validation scored rows / all rows | 42,845 / 46,212 | 3,036 / 4,204 |
+| validation keys a / b, scored rows | 63 / 65 | 253 / 348 |
+| union keys = output rows | 96,342 | 16,637 |
+| feature failures on that union | 0 | 0 |
+| `std_version` | `2` | `bh-mol-v2` |
+| time, output | 107 s, 23 MB | about 21 s, 4 MB |
+
+1. **The validation set is named, not given as a path:** `--validation aichemeco` or `--validation jacs25`.
+   - `platepu.io.benchmark_labels` resolves the name, the same function `scripts/library.py` uses.
+   - The benchmark's YAML must say this class and `split: validation`, so a test set cannot be
+     passed in.
+   - F reads the label table with `read_table` and an explicit column list: the substrate and key
+     columns, `std_version`, `licence` and `scored`. The table's `label` column never enters the
+     process; F used to read its validation file whole, and `scripts/counts/reproduce_scores.py`
+     handed it a label-free copy to make up for that.
+2. **Only `scored` rows enter F.**
+   - Fed every row, F stops on both classes. AIChemEco has 5 "amines" that are not amines (4 aryl
+     sulfonamides and `CNOC`). JACS.25 has 53 electrophiles with two or three halides.
+   - JACS.25 already writes `scored` (ADR 049). `scripts/benchmark.py` now writes it for AIChemEco
+     too, with the same rule: in class and passing `group_fails`. Counted first: that rule removes
+     0 of the 42,845 in-class AIChemEco rows, so for AIChemEco `scored` equals `in_class`.
+   - The 12 JnJ25 aryl halides that JACS.25 holds only in flagged rows therefore get no
+     `in_validation` flag.
+3. **The `morgan_near` distance is per class** (ADR 050).
+   - `configs/features.yml` holds `distance` as a map from class name to bonds;
+     `load_feature_config(path, class_name)` returns the class's value. A class without an entry
+     stops the stage.
+   - The ADR 030 rule, applied unchanged to the set the model will score (the library's candidate
+     pairs), gives **amide 5** (86.5 % of 257,895 pairs uniquely resolved, best 90.6 %) and **BH 4**
+     (90.1 % of 211,792, best 93.9 %).
+   - Amide was 6 on the October library. 5 clears the threshold by 0.9 points, and Luka chose the
+     rule over the old number.
+4. **Positives and library are read as before.** P is read with every family; there is no
+   `private/positives/` split any more (ADR 040). Four BH electrophile descriptors are constant
+   (`centre_in_ring`, `n_alpha`, `alpha_n_aromatic`, `alpha_n_in_ring`). They stay in the table, as
+   the rule above says; S may drop them.
+5. **Report additions:** the validation name, the label table's path and sha256, its rows and its
+   scored rows, and the class's distance.
+6. **Run.** On Reaction:
+   - Move the October amide table (`derived/private/features/amide_coupling/`) aside first.
+     `write_table` overwrites, and the October table is the one every stage S figure so far was
+     measured on.
+   - Rebuild the AIChemEco labels so they carry `scored`.
+   - Then run F for both classes.
+7. **Leakage, reported only.** 2 of the 12 JnJ25 aryl halides are in BH P from other sources. That
+   is the ADR 041 test-leakage report's business, not F's. It is reported and nothing is removed, as
+   the next subsection says for validation.
 
 ### The substrate overlap is reported and never removed (written down 2026-10-29)
 

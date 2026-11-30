@@ -195,7 +195,9 @@ def build(
         measured = measurements(records, rule, std)
         min_pct = float(config["label_rule"]["positive_min_pct"])
         labels = any_well_labels(measured, condition_ids(io.BytesIO(data)), min_pct)
-        return labels, validation_summary(labels, measured)
+        labels = labels.assign(scored=scored_rows(labels, rule))
+        scored = {"rows_scored": int(labels["scored"].sum())}
+        return labels, validation_summary(labels, measured) | scored
     measured = measurements(records, rule, std)
     classified = pq.read_table(folder / "5_classified.parquet").to_pandas()
     mapped = classified.loc[classified["class"] == config["class"], "record_id"]
@@ -238,10 +240,18 @@ def authors_build(
     if split == "test":
         return labels, counts
     shared = shares_test_substrate(labels, data, rule, std)
-    # The one place the scored rows are decided; evaluation reads the column (rebuild.md point 4).
-    scored = labels["in_class"] & ~group_fails(labels, rule) & ~shared
+    scored = scored_rows(labels, rule) & ~shared
     labels = labels.assign(shares_test_substrate=shared, scored=scored)
     return labels, counts | scored_summary(labels)
+
+
+def scored_rows(labels: pd.DataFrame, rule: ClassRule) -> pd.Series:
+    """Rows in class whose substrates pass the single-group rule; JACS.25 also drops shared rows.
+
+    The one place the scored rows of a validation set are decided; evaluation and stage F read
+    the column (rebuild.md point 4, modeling.md "Stage F at full scale").
+    """
+    return labels["in_class"] & ~group_fails(labels, rule)
 
 
 def shares_test_substrate(

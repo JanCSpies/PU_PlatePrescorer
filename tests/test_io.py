@@ -453,3 +453,82 @@ def test_write_parts_replaces_an_older_file_at_the_end(tmp_path: Path) -> None:
     pq.write_table(_part("old"), path)
     io_module.write_parts([_part("a")], path, PARTS_SCHEMA)
     assert pq.read_table(path).to_pydict()["record_id"] == ["a"]
+
+
+# --- benchmark_labels: the label table of a named benchmark (ADR 050, moved from scripts/library.py) ---
+# Written 2026-11-30 before the code. The YAML is read from ./configs/benchmarks/ (the working folder).
+
+
+def test_benchmark_labels_is_exported_from_the_io_package() -> None:
+    assert "benchmark_labels" in io_module.__all__
+    assert callable(io_module.benchmark_labels)
+
+
+def test_jacs25_labels_of_bh_validation_sit_under_private_benchmarks(
+    tmp_path: Path,
+) -> None:
+    path = io_module.benchmark_labels(
+        tmp_path, "jacs25", "buchwald_hartwig", "validation"
+    )
+    assert path == tmp_path / "private" / "benchmarks" / "jacs25" / "labels.parquet"
+
+
+def test_aichemeco_labels_of_amide_validation_sit_under_private_benchmarks(
+    tmp_path: Path,
+) -> None:
+    path = io_module.benchmark_labels(
+        tmp_path, "aichemeco", "amide_coupling", "validation"
+    )
+    assert path == tmp_path / "private" / "benchmarks" / "aichemeco" / "labels.parquet"
+
+
+def test_benchmark_of_another_class_is_refused(tmp_path: Path) -> None:
+    """Chemlex is an amide set; asking for it as a BH test set stops."""
+    with pytest.raises(ValueError, match="chemlex"):
+        io_module.benchmark_labels(tmp_path, "chemlex", "buchwald_hartwig", "test")
+
+
+def test_validation_set_asked_for_as_test_is_refused(tmp_path: Path) -> None:
+    """JACS.25 says split: validation, so it cannot be handed over as the test side."""
+    with pytest.raises(ValueError, match="jacs25"):
+        io_module.benchmark_labels(tmp_path, "jacs25", "buchwald_hartwig", "test")
+
+
+def test_test_set_asked_for_as_validation_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="chemlex"):
+        io_module.benchmark_labels(tmp_path, "chemlex", "amide_coupling", "validation")
+
+
+def test_benchmark_yaml_is_read_from_the_working_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A made-up benchmark in ./configs/benchmarks/ is found; the repository's folder is not used."""
+    folder = tmp_path / "configs" / "benchmarks"
+    folder.mkdir(parents=True)
+    (folder / "made_up.yml").write_text(
+        "name: made_up\nclass: amide_coupling\nsplit: validation\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    path = io_module.benchmark_labels(
+        tmp_path / "root", "made_up", "amide_coupling", "validation"
+    )
+    assert (
+        path
+        == tmp_path / "root" / "private" / "benchmarks" / "made_up" / "labels.parquet"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../benchmarks/aichemeco",
+        "aichemeco/../chemlex",
+        "/tmp/aichemeco",
+        "AIChemEco",
+        "",
+    ],
+)
+def test_benchmark_name_that_is_a_path_is_refused(tmp_path: Path, name: str) -> None:
+    """A path as the name could let the YAML check and the label table name two different sets."""
+    with pytest.raises(ValueError, match="not a benchmark name"):
+        io_module.benchmark_labels(tmp_path, name, "amide_coupling", "validation")

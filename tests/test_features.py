@@ -28,7 +28,8 @@ from platepu.standardise import molecule
 
 ROOT = Path(__file__).parents[1]
 RULE = load_class(ROOT / "configs" / "classes" / "amide_coupling.yml")
-CONFIG = load_feature_config(ROOT / "configs" / "features.yml")
+FEATURES_YML = ROOT / "configs" / "features.yml"
+CONFIG = load_feature_config(FEATURES_YML, "amide_coupling")
 
 FORMIC_ACID = "O=CO"
 ACETIC_ACID = "CC(=O)O"
@@ -77,13 +78,13 @@ def test_unparsable_electron_withdrawing_smarts_stops_loading(tmp_path: Path) ->
     path.write_text(
         "morgan: {radius: 2, n_bits: 2048}\n"
         "morgan_centre: {radius: 2, n_bits: 2048}\n"
-        "morgan_near: {radius: 2, n_bits: 2048, distance: 6}\n"
+        "morgan_near: {radius: 2, n_bits: 2048, distance: {amide_coupling: 5}}\n"
         "electron_withdrawing:\n"
         '  - {name: nitrile, smarts: "[CX2#N"}\n',
         encoding="utf-8",
     )
     with pytest.raises(ValueError):
-        load_feature_config(path)
+        load_feature_config(path, "amide_coupling")
 
 
 def test_formic_acid_has_no_alpha_atom() -> None:
@@ -739,7 +740,8 @@ def test_table_columns() -> None:
 
 # --- morgan_near: the Morgan environments rooted on every atom within `distance` bonds of R --------
 # ADR 030 (2026-11-02). The column name carries no number on purpose: the distance is chosen per
-# reaction class by a label-free rule (d = 6 for amide coupling) and lives in configs/features.yml,
+# reaction class by a label-free rule (d = 5 for amide coupling, 4 for
+# Buchwald-Hartwig, ADR 050) and lives in configs/features.yml,
 # so a name like `morgan_d6` would lie for a class that selects d = 3. `distance: 0` is the
 # morgan_centre block. Expected values were checked with RDKit on 2026-11-02 (radius 2, 2,048 bits);
 # that fromAtoms=[every atom] equals the unrestricted call was checked on ten molecules the same day.
@@ -768,6 +770,7 @@ NEAR_YAML = (
     "electron_withdrawing:\n"
     '  - {name: nitrile, smarts: "[CX2]#N"}\n'
 )
+NEAR_MAP = "radius: 2, n_bits: 2048, distance: %s"
 
 
 def near(smiles: str, role: str, distance: int) -> np.ndarray:
@@ -776,9 +779,29 @@ def near(smiles: str, role: str, distance: int) -> np.ndarray:
     return substrate_features(smiles, role, RULE, config)["morgan_near"]  # type: ignore[return-value]
 
 
-def test_feature_config_reads_the_near_block() -> None:
-    """configs/features.yml, morgan_near: radius 2, 2,048 bits, distance 6 (ADR 030, amide coupling)."""
-    assert (CONFIG.near_radius, CONFIG.near_bits, CONFIG.near_distance) == (2, 2048, 6)
+@pytest.mark.parametrize(
+    ("class_name", "distance"), [("amide_coupling", 5), ("buchwald_hartwig", 4)]
+)
+def test_feature_config_reads_the_near_block_per_class(
+    class_name: str, distance: int
+) -> None:
+    """configs/features.yml, morgan_near: radius 2, 2,048 bits; distance 5 for amide coupling and
+    4 for Buchwald-Hartwig (ADR 050, the ADR 030 rule on the rebuilt libraries)."""
+    config = load_feature_config(FEATURES_YML, class_name)
+    assert (config.near_radius, config.near_bits, config.near_distance) == (
+        2,
+        2048,
+        distance,
+    )
+
+
+def test_class_without_a_distance_stops_naming_file_and_class(tmp_path: Path) -> None:
+    """No default distance: a class missing from the map stops stage F (ADR 050, item 1)."""
+    path = tmp_path / "features.yml"
+    path.write_text(NEAR_YAML % NEAR_MAP % "{amide_coupling: 5}", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"features\.yml") as error:
+        load_feature_config(path, "buchwald_hartwig")
+    assert "buchwald_hartwig" in str(error.value)
 
 
 def test_near_vector_is_a_uint8_array_of_the_configured_width() -> None:
@@ -883,20 +906,22 @@ def test_near_config_accepts_a_non_negative_integer_distance(
 ) -> None:
     path = tmp_path / "features.yml"
     path.write_text(
-        NEAR_YAML % f"radius: 2, n_bits: 2048, distance: {distance}", encoding="utf-8"
+        NEAR_YAML % NEAR_MAP % f"{{amide_coupling: {distance}}}", encoding="utf-8"
     )
-    assert load_feature_config(path).near_distance == distance
+    assert load_feature_config(path, "amide_coupling").near_distance == distance
 
 
 @pytest.mark.parametrize(
     "entry",
     [
         "radius: 2, n_bits: 2048",
-        "radius: 2, n_bits: 2048, distance: -1",
-        "radius: 2, n_bits: 2048, distance: 2.5",
-        "radius: 2, n_bits: 2048, distance: far",
+        "radius: 2, n_bits: 2048, distance: {amide_coupling: -1}",
+        "radius: 2, n_bits: 2048, distance: {amide_coupling: 2.5}",
+        "radius: 2, n_bits: 2048, distance: {amide_coupling: far}",
+        "radius: 2, n_bits: 2048, distance: {amide_coupling: true}",
+        "radius: 2, n_bits: 2048, distance: 6",
     ],
-    ids=["missing", "negative", "fractional", "word"],
+    ids=["missing", "negative", "fractional", "word", "bool", "old_single_number"],
 )
 def test_near_config_with_a_bad_distance_names_the_file(
     tmp_path: Path, entry: str
@@ -904,7 +929,7 @@ def test_near_config_with_a_bad_distance_names_the_file(
     path = tmp_path / "features.yml"
     path.write_text(NEAR_YAML % entry, encoding="utf-8")
     with pytest.raises(ValueError, match="features.yml"):
-        load_feature_config(path)
+        load_feature_config(path, "amide_coupling")
 
 
 def test_table_carries_the_near_column_and_it_matches_the_substrate_features() -> None:
