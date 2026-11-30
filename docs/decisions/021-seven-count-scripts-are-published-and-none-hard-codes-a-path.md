@@ -1,7 +1,7 @@
 # 021 — Seven more count scripts are published, and no count script hard-codes a path
 
 - **Status:** Accepted, 2026-10-29
-- **Supersedes:** 011 in part (item 2) · **Superseded by:** —
+- **Supersedes:** 011 in part (item 2) · **Superseded by:** 051 in part (`count_baseline_aucs.py` pinned at `dccab9c`)
 
 ADR 011 is Accepted and is not rewritten (CLAUDE.md §8). This record replaces one sentence of its
 item 2, "the rest stay in `scratch/`", and nothing else. Item 1 (the three published scripts), item 3

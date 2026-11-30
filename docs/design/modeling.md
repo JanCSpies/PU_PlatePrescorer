@@ -1095,6 +1095,182 @@ hand; a planted separable case where the reliable negatives must be exactly the 
 that must contain no descriptor column, and an input carrying one, which must raise; realised spy
 recall equal to 0.95 under the written tie rule; two runs identical.
 
+### Stage S at full scale, and stage E (agreed with Luka 2026-11-30, ADR 051)
+
+The sections on S above were built in October for amide only. They assume one HATU family, two P
+widths, a Chemlex `validation.parquet`, a single literature-U file, and an inventory U from
+`scripts/unlabeled.py`. None of these holds any more.
+
+Two designs were written independently and agree on everything below except two points, which Luka
+decided (`scratch/stage_s_design_20261130/{claude,codex}/design.md`). Two counts and pilots also agree
+(`scratch/stage_s_counts_20261130/{claude,codex}/memo.md`). Two reviews of the first draft
+(`scratch/stage_s_review_20261130/`) found the beat rule, the per-draw interface and stage E
+underspecified; Luka decided the open points the same day, and this text is the revision.
+
+| | amide | BH |
+|---|---:|---:|
+| P rows (family `all`) | 133,006 | 18,385 |
+| U rows, draw 0 (draws 1–7 within 0.1 %) | 1,231,616 | 162,414 |
+| P ∩ U, every draw, stereo and flat | 0 | 0 |
+| library cross product | 257,895 | 211,792 |
+| library pairs in P (stereo / flat) | 2,375 / 2,922 | 744 / 756 |
+| validation scored pairs (stereo) | 581 (AIChemEco, 95 conditions) | 3,036 (JACS.25; 3,030 flat) |
+| distinct scored substrates, role A / role B (stereo) | 63 acids / 65 amines | 253 aryl halides / 348 amines |
+| `morgan_near` columns non-constant | 4,096 of 4,096 | 4,093 of 4,096 |
+| one naive fit, draw 0: wall time | 386 s at 16 threads, 772 s at 8 | 78 s at 16, 157 s at 8 |
+| one naive fit, draw 0: peak RSS | 91–93 GB | 15–21 GB |
+| one spy out-of-fold fold: wall / peak | **not yet measured** (job 475720) | 63 s / 13.8 GB |
+
+1. **Scope of the first run, per class, one code path.**
+   - **The PU model:** the spy arm (primary, ADR 014 item 1; the model that must beat G) and the naive
+     arm (control, ADR 016 item 2; reported, decides nothing). Both use `morgan_near` (amide d = 5, BH
+     d = 4; ADR 050) and the HGB settings of the existing configs.
+   - **Not in this run:** the `morgan` and `morgan_centre` blocks (one config each; a validation read
+     may add them, rebuild.md "Validation sets" item 4), and TACIT (ADR 044), which gets its own design.
+2. **The plate is scored, never fitted** (Luka, 2026-11-30).
+   - The training U is literature only (ADR 047 item 1). The plate's structures are used label-free in
+     stage F and in the ADR 050 distance, nowhere else.
+   - **If the spy arm does not beat G, that is a negative result** (Luka, 2026-11-30). It goes into the
+     journal. Fitting on the plate (ADR 035, ADR 047's fallback) is not chosen by the validation read:
+     it is not on the list of rebuild.md "Validation sets" (ADR 046 item 6), so it gets its own design
+     and ADR before it runs.
+3. **One fit per U draw (S2a, S2b), `--draw i`, i in 0–7.**
+   - Draw i reads `unlabeled/<class>/unlabeled_literature_k10/draw-<i>.parquet` with its `n_draws`
+     weights (ADR 029). The spy arm cuts its own reliable negatives per draw, because the cut depends on U.
+   - The config files keep one base `seed`. The run uses `seed + i`. `config_sha256` stays the hash of
+     the base config, the same for all eight draws, and the draw is a column, so (config, draw) names a
+     fit.
+   - **Paths.** S2a: `<root>/pu/<class>/<stem>/draw-<i>.negatives.parquet`. S2b:
+     `<root>/private/scores/<class>/<stem>/draw-<i>.parquet`. S1:
+     `<root>/private/scores/<class>/baselines.parquet`. S2c: `<root>/private/scores/<class>/<stem>.parquet`.
+     The family level goes away; the October tables under `HATU_DIPEA_DMF/` are not touched.
+4. **Bound inputs.** S2a writes, as constant columns of its table, `draw` int8, `positives_sha256`,
+   `features_sha256` and `unlabeled_sha256`: the bytes of the P, F and draw-i files it read. S2b reads
+   the same three files, hashes them, and raises unless all three equal the columns, and unless the
+   negatives' `draw` is its `--draw`. Its score rows carry the same four columns. This stops old d = 6
+   negatives meeting d = 5 features, a rebuilt P meeting old negatives, and draw j's negatives meeting
+   draw i's U. The F path holds only the ADR 050 table; the d = 6 table was moved aside.
+5. **The size control G** (ADR 047 item 9; rebuild.md "Validation sets" item 5). It is the naive arm
+   with `model: pair_hgb_size` and `feature_block: size`: a two-column float64 matrix
+   `[n_heavy_atoms of role A, n_heavy_atoms of role B]`, with the naive arm's draws, weights, learner and
+   settings. `PuScoreConfig` accepts `size` only with `pair_hgb_size`, and `pair_hgb_size` only with
+   `size`. `PuConfig` (S2a) keeps refusing `size`, so size never reaches the spy cut or a fingerprint arm.
+   This is within ADR 008 item 1, which allows hand-written features in "a baseline the model has to
+   beat". B7 (size, unfitted) stays beside it.
+6. **S2c, `scripts/score_mean_rank.py <class> ROOT --config PATH`, combines the draws.** Before
+   combining it raises unless:
+   - exactly draws 0–7 are present, with one `config_sha256`, one `positives_sha256` and one
+     `features_sha256`;
+   - each draw's `unlabeled_sha256` equals the sha256 of that draw file now on disk;
+   - each draw holds exactly one finite score per (`score_set`, `key_a_stereo`, `key_b_stereo`), and the
+     eight draws hold the same keys;
+   - no draw is constant within a `score_set` (a constant draw is a failed fit).
+
+   Then, within each `score_set` and each draw, it ranks the scores (rank 1 is the lowest, ties get the
+   average rank, `pandas.Series.rank(method="average")`), takes the plain mean of the eight ranks, and stores it
+   as `score` float32 (exact: the mean of eight ranks is a multiple of 1/16, at most about 4.1 M). Rows
+   keep S1's eleven columns with `p_width` `all`; the report lists the four hashes. The report also gives,
+   label-free, the Spearman correlation between every two draws on `library` and their top-96 overlap,
+   where a tie group crossing rank 96 is taken whole and the set size is reported (ADR 031 item 4).
+7. **Baselines (S1), per class, from `configs/models/baselines_<class>.yml`:**
+   - amide: B0, B1, B2, B4, B5, B6 and B7. B4–B6 stay, because the amine-subclass baselines were the
+     strongest in October (B6 0.822 on the old validation).
+   - BH: B0, B1, B2 and B7. BH has no subclasses, so no subclass code runs for it.
+   - B3 is not run: it did not differ from B2 (B2 − B3 +0.010, interval [−0.070, +0.084]). B8 is not run:
+     it existed to isolate what fitting adds on the model's own fingerprint, `morgan_centre`, and the model
+     is now on `morgan_near`. B2 keeps `morgan` (ADR 030 item 4).
+8. **What is scored, and by whom.**
+   - `score_set` `library`: the full cross product of `private/library/<class>.parquet`, built by one
+     function, `library_pairs(library, role_a, role_b)` in `src/platepu/library/pairs.py`. It subtracts
+     nothing, because exclusion is a plate rule, not a scoring rule; S1 counts the pairs in P (2,375 / 744)
+     and in each U draw. It replaces `library/unlabeled.py`.
+   - `score_set` `validation`: the distinct ordered stereo pairs of the `scored` rows.
+   - **The unit is the pair** (ADR 047 item 5). A condition-blind score can only rank pairs inside a
+     condition, and that is exactly the claim.
+9. **Validation input in S1, S2b, S2c's checks and E** works as in stage F: `--validation NAME` through
+   `io.benchmark_labels`; `read_table` with the four keys, `std_version`, `licence` and `scored`; only
+   scored rows; `scored` must be bool. This replaces ADR 031 item 6's file-name guard; nothing before E
+   reads `label`.
+10. **Memory and fits, per draw:** S2a fits 5 out-of-fold spy models plus one model on all of P and U
+    that scores U for the cut; S2b fits the final spy model (P against its reliable negatives), the naive
+    model and G. That is 9 fits per draw, 72 per class.
+    - `pair_matrix` fills one preallocated float64 array instead of `np.hstack`, and S2b predicts each
+      `score_set` separately instead of `np.vstack`-ing them (`score/pu_scores.py`). That removes the
+      transient copy: naive, G and the final fit drop from 91–93 GB to about 56 GB for amide and run on
+      `CPU`.
+    - **The amide out-of-fold fits stay above the 75 GB `CPU` cap:** the 44.7 GB matrix plus the 35.8 GB
+      `features[train]` copy is about 80 GB before the learner's own memory, predicted about 100 GB. They
+      run on `CPU_Express`. This and the time below are predictions until job 475720 measures one fold.
+    - Predicted at 16 threads, draws one after another: about 74 minutes for BH, about 6.1 hours for
+      amide. The draws are independent; how many run at once depends on free `CPU_Express` memory.
+11. **Stage E, `src/platepu/evaluate/` and `scripts/evaluate.py <class> ROOT --validation NAME`**
+    (Luka, 2026-11-30). It is the only step that reads a validation label.
+    - **Before any label is read**, it checks: the name resolves through `io.benchmark_labels` to a
+      validation set; the S2c tables of the spy, naive and G configs exist and each carries one hash set;
+      each holds exactly one score per scored stereo pair; the S1 table likewise. Only then is `label` read.
+    - **Join** on ordered stereo pairs (`key_a_stereo`, `key_b_stereo`): for AIChemEco many in-class
+      reactions (pair × condition) to one score, for JACS.25 one scored row to one score; any other
+      cardinality raises. **Resampling units** are the flat keys per role.
+    - **Primary measure.** AIChemEco: the set Q of conditions that hold both outcomes on the full scored
+      data is fixed once; for each condition in Q the ROC-AUC of the pair score against that condition's
+      reaction label; the primary number is the plain mean over Q (each condition counts once, rebuild.md
+      "AIChemEco" item 7). JACS.25: the ROC-AUC over its scored pairs.
+    - **The beat rule**, per class, spy arm against G (Luka, 2026-11-30). 2,000 replicates, seed 20261102
+      (ADR 031 item 5). In each replicate, role-A flat keys and role-B flat keys are drawn with replacement,
+      independently, as many as each role has; a row's weight is the product of the two keys'
+      multiplicities, and the same weights serve the model and G (paired). The statistic is the weighted
+      ROC-AUC (ties count one half), for AIChemEco within each condition of Q and then the plain mean over
+      the conditions of Q that still hold positive and negative weight in that replicate. A replicate with
+      no such condition is discarded and counted. The interval is the 2.5th and 97.5th percentiles
+      (`numpy.percentile`, linear) of (spy − G) over the kept replicates. **The spy arm beats G when the
+      lower end is strictly above 0**; exactly 0 does not beat. The naive arm's difference is reported with
+      its own interval and decides nothing.
+    - **Reported beside it:** every baseline's measure; ADR 008 item 7 (B7 and the mean heavy-atom count
+      of each scored set; for amide the per-amine-class strata with their sizes; the adversarial AUC of
+      `morgan_near` per role); AIChemEco's secondary numbers of rebuild.md (pair-level ROC-AUC on the
+      any-well label, well-level ROC-AUC); the conditions in and out of Q; for JACS.25, the 436 rows left
+      out as `shares_test_substrate` (ADR 049).
+    - **ADR 008 item 6 governs the test, not this step** (Luka, 2026-11-30). Its pooled within-amine
+      statistic and its interval against B1 and B4 are the pre-registered primary for the one Chemlex read
+      on the frozen model, unchanged. ADR 051 sets the validation measure only.
+    - The code is new, not moved: one `weighted_auc` (the two October copies become one), one pigeonhole
+      resampler, and `within_condition_auc`. No configurable aggregation.
+    - Output: `private/evaluation/<class>/<validation>.report.json`. Every run gets a dated
+      `LAB_JOURNAL.md` line with its reason (ADR 046 point 7).
+    - New subpackage: CLAUDE.md §5 (evaluate after score in the import order) and §10 change in the same
+      commit; architecture-reviewer runs before it is called ready.
+12. **Retired from HEAD**, each pinned at `dccab9c`, its last version: `scripts/counts/count_{pu,within_amine,baseline}_aucs.py`,
+    `count_b2_vs_b3.py`, `scripts/unlabeled.py` and `library/unlabeled.py`. This follows
+    `reproduce_scores.py` (ADR 050).
+13. **Leakage: reported, never removed.**
+    - Every S1, S2c and E report counts the scored pairs in P and in each U draw, on stereo and flat keys.
+    - S and E read no test table. Test substrates are already refused from the library (rebuild.md "Library"). The
+      3 AIChemEco acids that Chemlex shares on stereo keys (rebuild.md "AIChemEco") are reported in E;
+      whether they are scored is open (see the journal of 2026-11-30).
+14. **Size.** `score/pu.py` (317 lines) and `scripts/score_pu_scores.py` (312) are already over 300.
+    The draw argument and the hash checks go into one helper module `score/bound.py`, used by S2a, S2b
+    and S2c, not into those files.
+
+**Verification,** tests first on hand-written open rows (chem-verifier):
+
+1. `library_pairs` returns every role-A × role-B pair once, subtracts nothing, and refuses a library
+   with a role outside the class.
+2. S1 per class: the amide config runs B4–B6, the BH config raises on any subclass baseline; a
+   `--validation` naming a test set raises before any read; a non-bool `scored` raises.
+3. S2a writes `draw` and the three hashes; S2b raises when P, F or the draw file changed after S2a, and
+   when `--draw` disagrees with the negatives.
+4. `seed + i` reaches the learner; `config_sha256` is the same for draws 0 and 1.
+5. G: `pair_hgb_size` with `size` builds a two-column matrix in role order; `size` with a spy or naive
+   model raises; `pair_hgb_size` with a fingerprint raises; `PuConfig` with `size` raises.
+6. S2c: a planted three-draw case whose mean ranks are written by hand (ties included); a missing
+   draw, a second hash, a changed draw file, a duplicate pair, a NaN and a constant draw each raise.
+7. E: the label is not read when a check fails (the label column is absent from the fixture until the
+   checks pass); a planted AIChemEco case whose within-condition mean is written by hand; a condition
+   with one outcome is left out of Q and counted; a planted case whose interval lower end is exactly 0
+   does not beat; a fixed seed gives identical intervals twice; a cardinality other than the two allowed
+   raises.
+8. Two runs of each step give identical tables and reports but for timestamps.
+
 ### The information axis — the Setting-4 protocol (agreed 2026-10-30, ADR 023)
 
 ADR 018 item 3 asked for the ROC-AUC of ranking P above U, cross-fitted over 5 folds grouped on the acid

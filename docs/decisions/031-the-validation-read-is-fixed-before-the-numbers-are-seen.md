@@ -1,7 +1,7 @@
 # 031 — The stage S2 validation read is fixed before the numbers are seen
 
 - **Status:** Accepted, 2026-11-02, **before the stage S2 validation read**
-- **Supersedes:** — · **Superseded by:** —
+- **Supersedes:** — · **Superseded by:** 051 in part (`count_pu_aucs.py` pinned at `dccab9c`)
 
 I write this record before I look at any validation ROC-AUC of a stage S2b score table. That is its whole
 purpose. It fixes what will be read, how it is measured and which configuration is the headline, so that none
