@@ -618,6 +618,7 @@ def test_signatures_take_no_label_argument() -> None:
         "scored",
         "substrates",
         "config",
+        "draw",
     ]
 
 
@@ -686,3 +687,307 @@ def test_pair_scores_runs_on_the_morgan_near_block() -> None:
     """The planted case is separable in every block, so the two score levels are the same."""
     scores, _ = run(replace(NAIVE_CONFIG, feature_block="morgan_near"))
     assert len(set(scores["validation"].tolist())) == 2
+
+
+# --- the size control G and one fit per call (stage S, piece A1, 2026-12-01; ADR 051 items 5, 10) --
+
+
+def size_config() -> PuScoreConfig:
+    """G: the naive arm on the two size columns. A function, so a refusal fails one test and not
+    the collection of this whole file."""
+    return replace(
+        NAIVE_CONFIG, model="pair_hgb_size", feature_block="size", negatives=None
+    )
+
+
+def test_arms_are_spy_naive_and_size() -> None:
+    from platepu.score.pu_config import ARMS
+
+    assert ARMS == ("pair_hgb_spy", "pair_hgb_naive", "pair_hgb_size")
+
+
+def test_size_control_config_is_accepted() -> None:
+    assert size_config().feature_block == "size"
+    assert size_config().model == "pair_hgb_size"
+
+
+def test_size_control_config_loads_from_a_file(tmp_path: Path) -> None:
+    text = (
+        SCORE_YAML.replace("pair_hgb_spy", "pair_hgb_size")
+        .replace("feature_block: morgan_centre", "feature_block: size")
+        .replace("negatives: pu_spy_morgan_centre", "negatives:")
+    )
+    assert load_pu_score_config(write_config(tmp_path, text)) == size_config()
+
+
+@pytest.mark.parametrize(
+    "arm", ["pair_hgb_spy", "pair_hgb_naive"], ids=["spy", "naive"]
+)
+def test_size_block_with_a_fingerprint_arm_is_refused(arm: str) -> None:
+    negatives = "pu_spy_morgan_centre" if arm == "pair_hgb_spy" else None
+    with pytest.raises(ValueError, match="size"):
+        replace(SPY_CONFIG, model=arm, feature_block="size", negatives=negatives)
+
+
+def test_size_arm_with_a_fingerprint_block_is_refused() -> None:
+    config = (
+        size_config()
+    )  # built outside the raises block: it must be valid on its own
+    with pytest.raises(ValueError, match="pair_hgb_size"):
+        replace(config, feature_block="morgan_near")
+
+
+def test_size_arm_with_a_negatives_stem_is_refused() -> None:
+    config = (
+        size_config()
+    )  # built outside the raises block: it must be valid on its own
+    with pytest.raises(ValueError, match="negatives"):
+        replace(config, negatives="pu_spy_morgan_near")
+
+
+def test_s2a_config_still_refuses_the_size_block() -> None:
+    with pytest.raises(ValueError, match="size"):
+        replace(S2A_CONFIG, feature_block="size")
+
+
+# Two extra substrates with the heavy-atom counts of (PA0, PN0) = (20, 10) but ODD fingerprints.
+EXTRA = pd.DataFrame(
+    substrate_rows("acid", ["XA0"], ODD_ACID, [20])
+    + substrate_rows("amine", ["XN0"], ODD_AMINE, [10])
+)
+SUBSTRATES_WITH_TWINS = pd.concat([SUBSTRATES, EXTRA], ignore_index=True)
+
+
+def test_size_arm_scores_depend_only_on_heavy_atoms() -> None:
+    twins = pair_table([("PA0", "PN0"), ("XA0", "XN0"), ("OA0", "ON0")])
+    scores, _ = pair_scores(
+        TRAIN, {"twins": twins}, SUBSTRATES_WITH_TWINS, size_config()
+    )
+    same_size_p_like, same_size_odd, small = scores["twins"]
+    assert same_size_p_like == same_size_odd
+    assert same_size_p_like > small
+    assert scores["twins"].dtype == np.float32
+
+
+def test_pair_scores_on_two_sets_equal_one_fit_on_the_stacked_matrix() -> None:
+    """The old path: stack both sets, predict once, split back. The new one must give the same."""
+    from platepu.score.pairs import pair_matrix
+    from platepu.score.pu_fit import Learner, fit_predict
+
+    block = NAIVE_CONFIG.feature_block
+    stacked = fit_predict(
+        pair_matrix(TRAIN, SUBSTRATES, block),
+        TRAIN["target"].to_numpy(),
+        np.vstack(
+            [
+                pair_matrix(VALIDATION, SUBSTRATES, block),
+                pair_matrix(INVENTORY, SUBSTRATES, block),
+            ]
+        ),
+        TRAIN["weight"].to_numpy(),
+        Learner(params=NAIVE_CONFIG.learner_params, seed=NAIVE_CONFIG.seed),
+    )
+    scores, _ = run()
+    assert scores["validation"].dtype == np.float32
+    assert scores["inventory"].dtype == np.float32
+    assert np.array_equal(scores["validation"], stacked[: len(VALIDATION)])
+    assert np.array_equal(scores["inventory"], stacked[len(VALIDATION) :])
+
+
+def test_pair_scores_calls_fit_learner_once_for_two_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    original = pu_scores_module.fit_learner
+
+    def counting_fit_learner(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pu_scores_module, "fit_learner", counting_fit_learner)
+    run()
+    assert len(calls) == 1
+
+
+# --- review follow-ups (stage S, piece A1, 2026-12-01) ------------------------------------------
+
+
+def test_empty_scored_mapping_raises_before_any_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("fit_learner was called")
+
+    monkeypatch.setattr(pu_scores_module, "fit_learner", fail)
+    with pytest.raises(ValueError):
+        pair_scores(TRAIN, {}, SUBSTRATES, NAIVE_CONFIG)
+
+
+def test_each_scored_set_is_predicted_in_its_own_call_in_mapping_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = pu_scores_module.positive_probability
+    row_counts: list[int] = []
+
+    def recorder(model: object, matrix: np.ndarray) -> np.ndarray:
+        row_counts.append(len(matrix))
+        return real(model, matrix)
+
+    monkeypatch.setattr(pu_scores_module, "positive_probability", recorder)
+    pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG)
+    assert row_counts == [len(VALIDATION), len(INVENTORY)]
+
+
+def test_naive_arm_with_a_negatives_stem_raises() -> None:
+    with pytest.raises(ValueError, match="negatives"):
+        replace(SPY_CONFIG, model="pair_hgb_naive")
+
+
+def test_spy_arm_without_negatives_raises() -> None:
+    with pytest.raises(ValueError, match="negatives"):
+        replace(SPY_CONFIG, negatives=None)
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted((Path(__file__).parents[1] / "configs" / "models").glob("pu_score_*.yml")),
+    ids=lambda path: path.stem,
+)
+def test_every_shipped_pu_score_config_loads(path: Path) -> None:
+    assert load_pu_score_config(path).model in {
+        "pair_hgb_spy",
+        "pair_hgb_naive",
+        "pair_hgb_size",
+    }
+
+
+# --- the draw (stage S at full scale, piece A2, 2026-12-01) -------------------------------------
+# S2b is one fit per U draw: the learner's seed is the config's seed + draw (ADR 051 item 2).
+
+
+def test_draw_config_adds_the_draw_to_the_score_config_seed() -> None:
+    from platepu.score.pu_config import draw_config
+
+    drawn = draw_config(SPY_CONFIG, 3)
+    assert drawn.seed == SPY_CONFIG.seed + 3
+    assert drawn == replace(SPY_CONFIG, seed=SPY_CONFIG.seed + 3)
+    assert draw_config(NAIVE_CONFIG, 0) == NAIVE_CONFIG
+
+
+def test_draw_config_leaves_the_hash_of_the_record_it_is_given_alone() -> None:
+    from platepu.score.pu_config import draw_config
+
+    assert config_sha256(draw_config(NAIVE_CONFIG, 0)) == config_sha256(NAIVE_CONFIG)
+    assert config_sha256(draw_config(NAIVE_CONFIG, 1)) != config_sha256(NAIVE_CONFIG)
+
+
+def test_draw_config_refuses_a_negative_draw_for_a_score_config() -> None:
+    from platepu.score.pu_config import draw_config
+
+    with pytest.raises(ValueError, match="draw"):
+        draw_config(NAIVE_CONFIG, -1)
+
+
+def learner_seeds(monkeypatch: pytest.MonkeyPatch, **options: int) -> list[int]:
+    """The learner seeds ``pair_scores`` fits with, read off the Learner handed to fit_learner."""
+    seeds: list[int] = []
+    real = pu_scores_module.fit_learner
+
+    def spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+        learner = args[3] if len(args) > 3 else kwargs["learner"]
+        seeds.append(learner.seed)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pu_scores_module, "fit_learner", spy)
+    pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG, **options)
+    return seeds
+
+
+def test_pair_scores_draw_zero_is_the_old_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    before, _ = run()
+    explicit, _ = pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG, draw=0)
+    for name in SCORED:
+        assert np.array_equal(before[name], explicit[name])
+    assert learner_seeds(monkeypatch) == [NAIVE_CONFIG.seed]
+    assert learner_seeds(monkeypatch, draw=0) == [NAIVE_CONFIG.seed]
+
+
+def test_pair_scores_draw_one_fits_with_the_seed_plus_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert learner_seeds(monkeypatch, draw=1) == [NAIVE_CONFIG.seed + 1]
+
+
+def test_pair_scores_refuses_a_negative_draw() -> None:
+    with pytest.raises(ValueError, match="draw"):
+        pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG, draw=-1)
+
+
+def test_pair_scores_refuses_a_scored_set_with_no_rows_before_any_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty set would write no rows and the output would not show it; the set is named."""
+
+    def fit_must_not_run(*args: object, **kwargs: object) -> None:
+        raise AssertionError("fit_learner was called")
+
+    monkeypatch.setattr(pu_scores_module, "fit_learner", fit_must_not_run)
+    scored = {**SCORED, "library": SCORED["validation"].iloc[:0]}
+    with pytest.raises(ValueError, match="library"):
+        pair_scores(TRAIN, scored, SUBSTRATES, NAIVE_CONFIG)
+
+
+# --- no zero or negative training weight (Codex review item 5) ------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
+def test_a_spy_arm_reliable_negative_with_a_bad_weight_raises_naming_weight(
+    bad: float,
+) -> None:
+    s2a = s2a_table()
+    s2a.loc[0, "weight"] = bad
+    with pytest.raises(ValueError, match="weight"):
+        training_rows(FIXTURE_POSITIVES, s2a, SPY_CONFIG)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
+def test_a_naive_arm_u_row_with_a_bad_n_draws_raises_naming_weight(bad: float) -> None:
+    unlabeled = pair_table(
+        [("OA0", "ON0"), ("OA2", "ON1")], std_version=STD_VERSION, licence="open"
+    ).assign(n_draws=[1.0, bad])
+    with pytest.raises(ValueError, match="weight"):
+        training_rows(FIXTURE_POSITIVES, unlabeled, NAIVE_CONFIG)
+
+
+def test_a_zero_weight_on_a_row_that_is_not_a_reliable_negative_is_not_a_training_weight() -> (
+    None
+):
+    """Only the chosen rows are weighed: the unflagged U row and the spies are not in training."""
+    s2a = s2a_table()
+    s2a.loc[2, "weight"] = 0.0
+    s2a.loc[3, "weight"] = float("nan")
+    train = training_rows(FIXTURE_POSITIVES, s2a, SPY_CONFIG)
+    assert len(train) == 6
+
+
+# --- G has a checked-in config, equal to the naive one but for the block (ADR 051 item 3) ---------------
+
+CONFIGS = Path(__file__).parents[1] / "configs" / "models"
+
+
+def test_the_size_control_config_loads_as_the_naive_arm_on_size() -> None:
+    config = load_pu_score_config(CONFIGS / "pu_score_size.yml")
+    assert config.model == "pair_hgb_size"
+    assert config.feature_block == "size"
+    assert config.negatives is None
+
+
+@pytest.mark.parametrize(
+    "key", ["p_width", "unlabeled", "learner", "learner_params", "seed"]
+)
+def test_the_size_control_config_equals_the_primary_naive_config_on_shared_keys(
+    key: str,
+) -> None:
+    size = load_pu_score_config(CONFIGS / "pu_score_size.yml")
+    naive = load_pu_score_config(CONFIGS / "pu_score_naive_morgan_near.yml")
+    assert getattr(size, key) == getattr(naive, key)

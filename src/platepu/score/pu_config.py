@@ -8,13 +8,13 @@ it says should be refused once, where it is built, rather than in each step that
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from platepu.features.blocks import FINGERPRINT_BLOCKS
+from platepu.features.blocks import FINGERPRINT_BLOCKS, SIZE_BLOCK
 
 # The one implemented learner (ADR 013 item 3, ADR 016 item 3); `learner` records it, it is not a
 # branch, and any other value raises.
@@ -182,7 +182,10 @@ def config_sha256(config: "PuConfig | PuScoreConfig") -> str:
 # The two arms of stage S2b (ADR 028 decision 4). They carry different `model` values because the
 # stage S layout promises that (model, feature block, scored pair) identifies a row, so stage E
 # needs no lookup of which arm a row came from.
-ARMS = ("pair_hgb_spy", "pair_hgb_naive")
+ARMS = ("pair_hgb_spy", "pair_hgb_naive", "pair_hgb_size")
+# The size control G (ADR 051 item 3): the naive arm on the two heavy-atom counts, and the one model
+# allowed a block that is not a fingerprint, because it is the opponent and not the model.
+SIZE_ARM = "pair_hgb_size"
 
 
 @dataclass(frozen=True)
@@ -195,8 +198,9 @@ class PuScoreConfig:
     No key here is inert in either arm.
 
     Attributes:
-        model: ``pair_hgb_spy`` or ``pair_hgb_naive``, which is also the arm.
-        feature_block: ``morgan_centre`` (primary, ADR 014 item 2) or ``morgan``, nothing else.
+        model: ``pair_hgb_spy``, ``pair_hgb_naive`` or ``pair_hgb_size`` (the size control G, ADR
+            051 item 3), which is also the arm.
+        feature_block: A fingerprint block, or ``size`` for ``pair_hgb_size`` and for it alone.
         p_width: The ``family`` of positives to train on; ``all`` is the class width.
         unlabeled: The stage U stem. In the naive arm it is the table read as the negative class; in
             the spy arm it is the assertion that the negatives were cut from that U, checked against
@@ -223,7 +227,14 @@ class PuScoreConfig:
         """Refuse a config that cannot mean what it says, where it is built."""
         if self.model not in ARMS:
             raise ValueError(f"model must be one of {list(ARMS)}, not {self.model!r}")
-        if self.feature_block not in FINGERPRINT_BLOCKS:
+        if self.model == SIZE_ARM:
+            _check_size_arm(self)
+        elif (self.model == "pair_hgb_spy") != (self.negatives is not None):
+            raise ValueError(
+                f"model {self.model!r} disagrees with negatives {self.negatives!r}: the spy arm "
+                f"names its S2a negatives and the naive arm reads none, and the model is the arm"
+            )
+        elif self.feature_block not in FINGERPRINT_BLOCKS:
             raise ValueError(
                 f"feature_block {self.feature_block!r} is not a fingerprint, and a PU model may "
                 f"see nothing else (ADR 008 item 1); use one of {list(FINGERPRINT_BLOCKS)}"
@@ -238,6 +249,29 @@ class PuScoreConfig:
                 "an empty string says nothing"
             )
         check_learner_params(self.learner_params)
+
+
+def _check_size_arm(config: PuScoreConfig) -> None:
+    """The size control sees the size block and nothing else, and has no spy step (ADR 051 item 3)."""
+    if config.feature_block != SIZE_BLOCK:
+        raise ValueError(
+            f"{SIZE_ARM} reads feature_block {SIZE_BLOCK!r} only, not {config.feature_block!r}"
+        )
+    if config.negatives is not None:
+        raise ValueError(
+            f"{SIZE_ARM} is the naive arm on size; negatives must be null, not {config.negatives!r}"
+        )
+
+
+def draw_config[Config: (PuConfig, PuScoreConfig)](config: Config, draw: int) -> Config:
+    """The config a fit on U draw ``draw`` runs under: the base seed plus the draw (ADR 051 item 2).
+
+    Only the run sees this record. Rows keep ``config_sha256`` of the base config, the same for all
+    eight draws, and carry the draw in a column of their own.
+    """
+    if draw < 0:
+        raise ValueError(f"draw must be 0 or more, not {draw}")
+    return replace(config, seed=config.seed + draw)
 
 
 def load_pu_score_config(path: Path) -> PuScoreConfig:

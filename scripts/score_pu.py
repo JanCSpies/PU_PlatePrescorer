@@ -9,8 +9,14 @@ all -- not a validation split, not a labels table, and never a `test.parquet` --
 argument through which one could be handed to it, and `tests/test_score_pu_script.py` runs it in a
 tree where no such file exists.
 
+One run cuts from **one** U draw (ADR 051 item 2): ``--draw I`` reads
+``unlabeled/<class>/<stem>/draw-I.parquet``, fits under ``seed + I``, and stamps the draw and the
+sha256 of the P, F and draw files it read on every row, so that S2b can refuse negatives cut from
+other inputs (``score/bound.py``).
+
 Usage:
-    uv run python scripts/score_pu.py amide_coupling ROOT --config configs/models/pu_spy_morgan_centre.yml
+    uv run python scripts/score_pu.py amide_coupling ROOT \
+        --config configs/models/pu_spy_morgan_near.yml --draw 0
 """
 
 import argparse
@@ -21,6 +27,7 @@ import pyarrow as pa
 
 from platepu.features.blocks import SIZE
 from platepu.io import read_table, write_report, write_table
+from platepu.score.bound import HASH_COLUMNS, Draw
 from platepu.score.pu import reliable_negatives
 from platepu.score.pu_config import load_pu_config
 
@@ -33,39 +40,45 @@ UNLABELED_COLUMNS = [*PAIR_KEYS, "n_draws", "std_version", "licence"]
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Cut the reliable negatives under one config and write the table and its report."""
+    """Cut the reliable negatives of one U draw under one config; write the table and its report."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name")
     parser.add_argument("root", type=Path)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--draw", type=int, required=True)
     args = parser.parse_args(argv)
 
     config = load_pu_config(args.config)
-    positives = read_table(
-        args.root / "positives" / args.name / "positives.parquet",
-        POSITIVE_COLUMNS,
-        "the positives table",
-    )
+    draw = Draw(args.root, args.name, args.draw)
+    # Stamped before the reads and verified after, so the hashes are those of the bytes read.
+    stamp = draw.stamp(config.unlabeled)
+    positives = read_table(draw.positives, POSITIVE_COLUMNS, "the positives table")
     positives = positives[positives["family"] == config.p_width]
     unlabeled = read_table(
-        args.root / "unlabeled" / args.name / f"{config.unlabeled}.parquet",
+        draw.unlabeled(config.unlabeled),
         UNLABELED_COLUMNS,
-        f"the unlabeled table the config's `unlabeled` key names ({config.unlabeled!r})",
+        f"draw {args.draw} of the unlabeled table the config names ({config.unlabeled!r})",
     )
     substrates = read_table(
-        args.root / "private" / "features" / args.name / "substrates.parquet",
+        draw.features,
         ["key_stereo", config.feature_block, SIZE, "std_version"],
         f"the feature table, read for block {config.feature_block!r}",
     )
+    draw.verify(stamp, config.unlabeled)
 
-    negatives, report = reliable_negatives(positives, unlabeled, substrates, config)
-    out = args.root / "pu" / args.name / f"{args.config.stem}.negatives.parquet"
+    negatives, report = reliable_negatives(
+        positives, unlabeled, substrates, config, draw=args.draw
+    )
+    # `draw` is already on the rows, as int8, from `reliable_negatives`; the hashes are added here.
+    negatives = negatives.assign(**{column: stamp[column] for column in HASH_COLUMNS})
+    out = draw.negatives(args.config.stem)
     report |= {
         "stage": "score_pu",
         "class": args.name,
         "config": str(args.config),
         "p_width": config.p_width,
         "unlabeled": config.unlabeled,
+        **stamp,
         "rows_in": {
             "positives": len(positives),
             "unlabeled": len(unlabeled),
@@ -75,17 +88,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         # One value by construction: `pair_matrix` refuses a mixed std_version across the inputs.
         "std_version": min(set(negatives["std_version"])),
     }
-    # The licence travels with the rows and `write_table` enforces the path from it: the moment a
-    # licensed positive enters P this run **stops**, because `pu/` sits outside `private/`. That is
-    # a refusal and not a reroute on purpose (CLAUDE.md §8): P is 100 % open today (counted
-    # 2026-11-02), so a branch for the other case would be a branch for a case the data does not
-    # have, and the day Pistachio enters P the path is a decision for a human to take.
+    # The licence travels with the rows and `write_table` enforces the path from it (ADR 040 keeps
+    # no private tier, so every licence is written; the label is provenance).
     write_table(
         pa.Table.from_pandas(negatives, preserve_index=False), out, root=args.root
     )
     write_report(out.with_suffix(".report.json"), report, [args.config])
     print(
-        f"{args.name} {args.config.stem}: {len(negatives):,} rows, "
+        f"{args.name} {args.config.stem} draw {args.draw}: {len(negatives):,} rows, "
         f"{report['n_reliable_negatives']:,} reliable negatives -> {out}"
     )
 

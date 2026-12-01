@@ -413,6 +413,7 @@ def test_columns_and_dtypes_follow_the_design() -> None:
         "config_sha256",
         "std_version",
         "licence",
+        "draw",
     ]
     assert table["spy_score"].dtype == np.float32
     assert table["in_p"].dtype == bool
@@ -858,7 +859,7 @@ def test_reliable_negatives_takes_no_label_argument() -> None:
     """The design: S2 reads no label and computes no metric against one. A function that is never
     handed a label cannot read it; this pins the signature."""
     parameters = list(inspect.signature(reliable_negatives).parameters)
-    assert parameters == ["positives", "unlabeled", "substrates", "config"]
+    assert parameters == ["positives", "unlabeled", "substrates", "config", "draw"]
 
 
 def test_module_imports_no_benchmark_and_reads_no_table() -> None:
@@ -897,3 +898,164 @@ def test_config_has_exactly_the_designed_keys() -> None:
         "learner_params",
         "seed",
     }
+
+
+# --- fit_learner and positive_probability (stage S, piece A1, 2026-12-01) -----------------------
+# S2b fits once and predicts each scored set separately (ADR 051 item 10), so the fit and the
+# prediction are two functions; fit_predict stays as their composition.
+
+
+def separable_fit_data() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Eight rows of one feature: 0..3 are negatives, 4..7 positives; weights 1, 2, 1, 2, ..."""
+    features = np.arange(8, dtype=np.float64).reshape(-1, 1)
+    target = np.array([0, 0, 0, 0, 1, 1, 1, 1])
+    weights = np.array([1.0, 2.0] * 4)
+    return features, target, weights
+
+
+def test_fit_learner_returns_a_fitted_hist_gradient_boosting_classifier() -> None:
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    from platepu.score.pu_fit import Learner, fit_learner
+
+    features, target, weights = separable_fit_data()
+    learner = Learner(params=CONFIG.learner_params, seed=CONFIG.seed)
+    model = fit_learner(features, target, weights, learner)
+    assert isinstance(model, HistGradientBoostingClassifier)
+    assert model.predict(features).tolist() == target.tolist()
+
+
+def test_positive_probability_is_float32_of_the_positive_class() -> None:
+    from platepu.score.pu_fit import Learner, fit_learner, positive_probability
+
+    features, target, weights = separable_fit_data()
+    learner = Learner(params=CONFIG.learner_params, seed=CONFIG.seed)
+    model = fit_learner(features, target, weights, learner)
+    probability = positive_probability(model, features)
+    assert probability.dtype == np.float32
+    assert np.array_equal(
+        probability, model.predict_proba(features)[:, 1].astype(np.float32)
+    )
+
+
+def test_fit_predict_is_positive_probability_of_fit_learner() -> None:
+    from platepu.score.pu_fit import (
+        Learner,
+        fit_learner,
+        fit_predict,
+        positive_probability,
+    )
+
+    features, target, weights = separable_fit_data()
+    learner = Learner(params=CONFIG.learner_params, seed=CONFIG.seed)
+    together = fit_predict(features, target, features, weights, learner)
+    apart = positive_probability(
+        fit_learner(features, target, weights, learner), features
+    )
+    assert together.dtype == np.float32
+    assert np.array_equal(together, apart)
+
+
+# --- the draw (stage S at full scale, piece A2, 2026-12-01) -------------------------------------
+# One fit per U draw: the run uses seed + draw, the table says so in `seed` and in `draw`, and
+# config_sha256 stays the hash of the base config, so (config, draw) names a fit (ADR 051 item 2).
+
+
+def test_draw_config_adds_the_draw_to_the_seed_and_changes_nothing_else() -> None:
+    from platepu.score.pu_config import draw_config
+
+    drawn = draw_config(CONFIG, 3)
+    assert drawn.seed == CONFIG.seed + 3
+    assert drawn == replace(CONFIG, seed=CONFIG.seed + 3)
+
+
+def test_draw_config_of_draw_zero_is_the_config() -> None:
+    from platepu.score.pu_config import config_sha256, draw_config
+
+    assert draw_config(CONFIG, 0) == CONFIG
+    assert config_sha256(draw_config(CONFIG, 0)) == config_sha256(CONFIG)
+
+
+def test_draw_config_refuses_a_negative_draw() -> None:
+    from platepu.score.pu_config import draw_config
+
+    with pytest.raises(ValueError, match="draw"):
+        draw_config(CONFIG, -1)
+
+
+def test_reliable_negatives_default_draw_is_draw_zero() -> None:
+    default, _ = run()
+    explicit, _ = reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=0)
+    pd.testing.assert_frame_equal(default, explicit)
+
+
+def test_draw_zero_table_has_the_old_columns_and_a_draw_column_of_int8_zeros() -> None:
+    table, _ = reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=0)
+    assert [name for name in table.columns if name != "draw"] == [
+        *PAIR_KEYS, "in_p", "weight", "fold", "spy_score", "reliable_negative",
+        "threshold", "model", "feature_block", "seed", "config_sha256",
+        "std_version", "licence",
+    ]  # fmt: skip
+    assert table["draw"].dtype == np.int8
+    assert set(table["draw"]) == {0}
+    assert set(table["seed"]) == {CONFIG.seed}
+
+
+def test_draw_one_stamps_seed_plus_one_and_the_base_config_hash() -> None:
+    from platepu.score.pu_config import config_sha256
+
+    table, _ = reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=1)
+    assert table["draw"].dtype == np.int8
+    assert set(table["draw"]) == {1}
+    assert set(table["seed"]) == {CONFIG.seed + 1}
+    assert set(table["config_sha256"]) == {config_sha256(CONFIG)}
+
+
+def test_draw_one_draws_other_spies_than_draw_zero() -> None:
+    """15 of 60 at random coincide with probability far below 1e-9: the seed reaches the spy draw."""
+    zero, _ = reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=0)
+    one, _ = reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=1)
+    assert keys_of(zero[zero["in_p"]]) != keys_of(one[one["in_p"]])
+
+
+def test_draw_one_is_the_run_of_the_config_with_seed_plus_one() -> None:
+    """Everything but the draw column and the hash is what the seed-8 config gives: the spy draw, the
+    folds and every fit use draw_config(config, draw)."""
+    from platepu.score.pu_config import config_sha256
+
+    drawn, _ = reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=1)
+    plain, _ = run(seed=CONFIG.seed + 1)
+    assert set(drawn["config_sha256"]) == {config_sha256(CONFIG)}
+    assert set(plain["config_sha256"]) == {config_sha256(replace(CONFIG, seed=8))}
+    ignored = ["draw", "config_sha256"]
+    pd.testing.assert_frame_equal(
+        drawn.drop(columns=ignored), plain.drop(columns=ignored, errors="ignore")
+    )
+
+
+def test_every_fit_of_draw_one_uses_the_learner_seed_plus_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeds: list[int] = []
+    real_folds, real_fit = pu_module.cross_fitted_scores, pu_module.fit_predict
+
+    def folds_spy(*args: object, **kwargs: object) -> object:
+        learner = args[-1] if args else kwargs["learner"]
+        seeds.append(learner.seed)  # type: ignore[attr-defined]
+        return real_folds(*args, **kwargs)  # type: ignore[arg-type]
+
+    def fit_spy(*args: object, **kwargs: object) -> object:
+        learner = args[-1] if args else kwargs["learner"]
+        seeds.append(learner.seed)  # type: ignore[attr-defined]
+        return real_fit(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pu_module, "cross_fitted_scores", folds_spy)
+    monkeypatch.setattr(pu_module, "fit_predict", fit_spy)
+    reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=1)
+    assert seeds
+    assert set(seeds) == {CONFIG.seed + 1}
+
+
+def test_reliable_negatives_refuses_a_negative_draw() -> None:
+    with pytest.raises(ValueError, match="draw"):
+        reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, CONFIG, draw=-1)

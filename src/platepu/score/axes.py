@@ -29,10 +29,16 @@ was printed next to.
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_predict
+
+from platepu.classify.engine import ClassRule
+from platepu.features.blocks import SIZE, block_matrix
+from platepu.score.baselines import AdversarialSettings
+from platepu.score.pairs import substrate_index
 
 # Above this many columns the boosting model is slow and no better, so the linear one is used.
 WIDE = 100
@@ -195,3 +201,60 @@ def _interval(
         )
     low, high = np.percentile(means, [2.5, 97.5])
     return float(low), float(high)
+
+
+def role_provenance(
+    literature: list[str],
+    library: list[str],
+    substrates: pd.DataFrame,
+    block: str,
+    settings: ProvenanceSettings,
+) -> dict[str, float | int]:
+    """The adversarial AUC of one role: literature-only substrates (0) against library-only ones (1).
+
+    ADR 008 item 7.1 reports it beside every model, as the honest statement of how far the plate's
+    substrates lie from the ones the model learned from. ``literature`` and ``library`` are stereo
+    keys of the stage F table; it needs no label.
+    """
+    index = substrate_index(substrates)
+    rows = [index[key] for key in [*literature, *library]]
+    features = block_matrix(substrates, block)[rows]
+    size = substrates[SIZE].to_numpy(dtype=np.float64)[rows]
+    source = np.array([0] * len(literature) + [1] * len(library))
+    result = provenance_auc(features, source, size, settings)
+    return {
+        "auc": result.auc,
+        "adjusted_auc": result.adjusted_auc,
+        "with_size_auc": result.with_size_auc,
+        "ci_low": result.ci_low,
+        "ci_high": result.ci_high,
+        "n_literature": len(literature),
+        "n_library": len(library),
+    }
+
+
+def library_provenance(
+    positives: pd.DataFrame,
+    library: pd.DataFrame,
+    substrates: pd.DataFrame,
+    rule: ClassRule,
+    settings: AdversarialSettings,
+) -> dict[str, dict[str, float | int]]:
+    """Per role, literature-only substrates of P against library-only ones (ADR 008 item 7.1).
+
+    On flat keys: a library compound whose flat key P reports is in neither population.
+    """
+    result = {}
+    for role, side in ((rule.role_a, "a"), (rule.role_b, "b")):
+        mine = library[library["role"] == role]
+        reported = positives[[f"key_{side}_stereo", f"key_{side}_flat"]]
+        literature = reported[~reported[f"key_{side}_flat"].isin(set(mine["key_flat"]))]
+        in_p = set(reported[f"key_{side}_flat"])
+        result[role] = role_provenance(
+            sorted(set(literature[f"key_{side}_stereo"])),
+            sorted(set(mine.loc[~mine["key_flat"].isin(in_p), "key_stereo"])),
+            substrates,
+            settings.block,
+            ProvenanceSettings(settings.seed, settings.repeats, settings.resamples),
+        )
+    return result

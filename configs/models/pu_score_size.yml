@@ -1,0 +1,17 @@
+# Stage S2b, the size control G (ADR 051 item 3; docs/design/modeling.md "Stage S at full scale",
+# item 5). The naive arm fitted on the two heavy-atom counts instead of a fingerprint: the opponent
+# the spy arm must beat. ADR 008 item 1 allows a hand-written feature in a baseline the model has to
+# beat, and `pair_hgb_size` is the one model that may read `size`.
+#
+# Every other value equals `pu_score_naive_morgan_near.yml`, so G differs from the naive arm in the
+# features alone (tests/test_score_pu_scores.py pins the parity).
+model: pair_hgb_size
+feature_block: size
+p_width: all
+unlabeled: unlabeled_literature_k10
+negatives:
+learner: HistGradientBoostingClassifier
+learner_params:
+  max_iter: 200
+  early_stopping: false
+seed: 20261102

@@ -70,9 +70,27 @@ def fit_predict(
     leaves them out, so they always arrive in ``learner.params``; a default in this module would be a
     second opinion about the thing ADR 016 item 3 wrote down.
     """
+    model = fit_learner(train_features, train_target, weights, learner)
+    return positive_probability(model, scored_features)
+
+
+def fit_learner(
+    train_features: np.ndarray,
+    train_target: np.ndarray,
+    weights: np.ndarray,
+    learner: Learner,
+) -> HistGradientBoostingClassifier:
+    """The weighted fit alone, so a caller can score several sets without stacking them."""
     model = HistGradientBoostingClassifier(random_state=learner.seed, **learner.params)
     model.fit(train_features, train_target, sample_weight=weights)
-    probability: np.ndarray = model.predict_proba(scored_features)[:, 1]
+    return model
+
+
+def positive_probability(
+    model: HistGradientBoostingClassifier, features: np.ndarray
+) -> np.ndarray:
+    """The positive-class probability as float32, the dtype the stage stores (see ``fit_predict``)."""
+    probability: np.ndarray = model.predict_proba(features)[:, 1]
     return probability.astype(np.float32)
 
 

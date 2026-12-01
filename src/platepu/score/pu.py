@@ -36,7 +36,7 @@ import pandas as pd
 from platepu.io import strictest_licence
 from platepu.score.pairs import pair_matrix
 from platepu.score.pu_audit import score_deciles, selection_shift
-from platepu.score.pu_config import SCORINGS, PuConfig, config_sha256
+from platepu.score.pu_config import SCORINGS, PuConfig, config_sha256, draw_config
 from platepu.score.pu_fit import Learner, cross_fitted_scores, fit_predict
 
 # The four keys that identify a pair, in the order stages P and U write them.
@@ -168,6 +168,8 @@ def reliable_negatives(
     unlabeled: pd.DataFrame,
     substrates: pd.DataFrame,
     config: PuConfig,
+    *,
+    draw: int = 0,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """``(negatives, report)``: one row per U pair and per spy, with its score and its flag.
 
@@ -178,6 +180,8 @@ def reliable_negatives(
         substrates: The stage F table; only ``config.feature_block`` and, for the report,
             ``n_heavy_atoms`` are read from it.
         config: Hashed into every row. No label is passed, and none is read (ADR 008 item 6).
+        draw: The U draw this run cuts from. The spies and every fit use ``seed + draw``
+            (``draw_config``); ``config_sha256`` stays the base config's, and ``draw`` is a column.
 
     Returns:
         The table of ``docs/design/modeling.md`` "S2a output", and the audit report that goes beside
@@ -187,11 +191,14 @@ def reliable_negatives(
         ValueError: from ``pair_matrix``, a pair key missing from the feature table or a
             ``std_version`` that disagrees across the three inputs; from ``spy_threshold``, no spies.
     """
-    labels = spy_labels(positives, unlabeled, config)
+    run = draw_config(config, draw)
+    labels = spy_labels(positives, unlabeled, run)
     features = pair_matrix(labels, substrates, config.feature_block)
-    scored = _score_rows(features, labels, config)
+    scored = _score_rows(features, labels, run)
     licence = strictest_licence([*positives["licence"], *unlabeled["licence"]])
-    table = _negatives_table(labels, scored, licence, config)
+    table = _negatives_table(labels, scored, licence, run).assign(
+        config_sha256=config_sha256(config), draw=np.int8(draw)
+    )
     return table, _audit_report(table, scored, unlabeled, substrates, config)
 
 

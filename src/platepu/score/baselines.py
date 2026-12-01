@@ -32,40 +32,125 @@ MORGAN = "morgan"
 MORGAN_CENTRE = "morgan_centre"
 
 
+# The baselines a full-scale S1 run may list (ADR 051; modeling.md "Stage S at full scale", item 7),
+# and the three that read the amine subclass. B3 and B8 stay implemented for the October numbers but
+# are not run: B3 did not differ from B2, and B8 isolated fitting on a block the model left.
+RUNNABLE = ("B0", "B1", "B2", "B4", "B5", "B6", "B7")
+SUBCLASS_MODELS = ("B4", "B5", "B6")
+NOT_RUN = ("B3", "B8")
+CONFIG_KEYS = {
+    "model",
+    "seed",
+    "models",
+    "unlabeled",
+    "adversarial",
+    "amine_subclass_scores",
+}
+
+
+@dataclass(frozen=True)
+class AdversarialSettings:
+    """The adversarial AUC S1 reports beside the baselines (ADR 008 item 7.1; ADR 018 item 2)."""
+
+    block: str
+    seed: int
+    repeats: int
+    resamples: int
+
+
 @dataclass(frozen=True)
 class BaselinesConfig:
-    """The two choices the baselines read from ``configs/models/baselines.yml``.
+    """What one class's S1 run reads from ``configs/models/baselines_<class>.yml``.
 
     Attributes:
-        seed: The stream B0 draws from. It is stamped on every score row, so a run is reproducible
-            from the table alone.
-        amine_subclass_scores: One value per amine subclass for B4, with ``other`` named explicitly
-            so a new subclass cannot slip in with a silent default.
+        seed: The stream B0 draws from, stamped on every score row.
+        models: The baselines run, in this order.
+        adversarial: The block and settings of the literature-vs-library adversarial AUC.
+        unlabeled: The stage U stem whose draws the report counts the scored pairs against; how
+            many draws it has is that stage U config's ``draws``, read where it is used.
+        amine_subclass_scores: One value per amine subclass for B4 to B6, ``other`` named
+            explicitly; ``None`` when no subclass baseline is listed (BH has no subclasses).
     """
 
     seed: int
-    amine_subclass_scores: Mapping[str, float]
+    models: tuple[str, ...]
+    unlabeled: str
+    adversarial: AdversarialSettings
+    amine_subclass_scores: Mapping[str, float] | None
 
 
 def load_baselines_config(path: Path) -> BaselinesConfig:
-    """Read the model YAML into a record, so no raw dictionary crosses into the scoring layer.
-
-    Raises:
-        ValueError: a key is missing, or its value is not of the shape the baselines need. The
-            message names the file, because the caller sees only a path.
-    """
+    """Read one class's S1 YAML into a record; every refusal is a ValueError naming the file."""
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     try:
-        seed = int(config["seed"])
-        scores = {
-            str(name): float(value)
-            for name, value in config["amine_subclass_scores"].items()
-        }
+        unknown = sorted(set(config) - CONFIG_KEYS)
+        if unknown:
+            raise ValueError(f"unknown key(s) {unknown}")
+        if config["model"] != "baselines":
+            raise ValueError(f"model must be 'baselines', not {config['model']!r}")
+        models = tuple(str(model) for model in config["models"])
+        _check_models(models, "amine_subclass_scores" in config)
+        scores = config.get("amine_subclass_scores")
+        if "amine_subclass_scores" in config and not scores:
+            raise ValueError(
+                "amine_subclass_scores is empty; B4 to B6 need one score per subclass"
+            )
+        return BaselinesConfig(
+            seed=_whole(config, "seed"),
+            models=models,
+            unlabeled=str(config["unlabeled"]),
+            adversarial=_adversarial(config["adversarial"]),
+            amine_subclass_scores=None
+            if scores is None
+            else {str(name): float(value) for name, value in scores.items()},
+        )
     except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{path} is not a stage S1 config: {error}") from error
+
+
+def _adversarial(settings: object) -> AdversarialSettings:
+    """The ``adversarial`` mapping as a record; a missing or wrongly typed setting is refused."""
+    if not isinstance(settings, dict):
+        raise TypeError(f"adversarial must be a mapping, not {settings!r}")
+    unknown = sorted(set(settings) - {"block", "seed", "repeats", "resamples"})
+    if unknown:
+        raise ValueError(f"adversarial has unknown key(s) {unknown}")
+    return AdversarialSettings(
+        block=str(settings["block"]),
+        seed=_whole(settings, "seed"),
+        repeats=_whole(settings, "repeats"),
+        resamples=_whole(settings, "resamples"),
+    )
+
+
+def _whole(config: dict[str, object], key: str) -> int:
+    """``config[key]`` as an int, coerced as ``load_feature_config`` does, or a message naming it."""
+    try:
+        return int(str(config[key]))
+    except ValueError as error:
         raise ValueError(
-            f"{path} must give an integer seed and a mapping of amine subclass scores: {error}"
+            f"{key} must be a whole number, not {config[key]!r}"
         ) from error
-    return BaselinesConfig(seed=seed, amine_subclass_scores=scores)
+
+
+def _check_models(models: tuple[str, ...], has_scores: bool) -> None:
+    """The listed baselines must be runnable, once each, and the subclass scores used if given."""
+    if not models:
+        raise ValueError("models lists no baseline")
+    repeated = sorted({model for model in models if models.count(model) > 1})
+    if repeated:
+        raise ValueError(f"models lists {repeated} more than once")
+    stopped = [model for model in models if model in NOT_RUN]
+    if stopped:
+        raise ValueError(f"{stopped} are not run at full scale (ADR 051)")
+    outside = [model for model in models if model not in RUNNABLE]
+    if outside:
+        raise ValueError(f"{outside} are not baselines; use {list(RUNNABLE)}")
+    subclass = [model for model in models if model in SUBCLASS_MODELS]
+    if subclass and not has_scores:
+        raise ValueError(f"{subclass} need amine_subclass_scores")
+    if has_scores and not subclass:
+        raise ValueError("amine_subclass_scores is given but no B4, B5 or B6 reads it")
 
 
 def random_scores(paired: pd.DataFrame, seed: int, score_set: str) -> np.ndarray:

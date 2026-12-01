@@ -14,8 +14,11 @@ of the difference between them:
   appear in exactly one pair, against 0 % anywhere in U), while the grid the plate is picked from
   averages 23.73. The naive arm touches none of that.
 
+The size control G (``pair_hgb_size``, ADR 051 item 3) is the naive arm fitted on the two heavy-atom
+counts (``score/pairs.size_matrix``) instead of a fingerprint: the opponent the spy arm must beat.
+
 **No label and no metric.** Nothing here reads a benchmark label and nothing computes a ROC-AUC: the
-validation read is a separate step, as ``scripts/counts/count_baseline_aucs.py`` is for stage S1, and
+validation read is a separate step, stage E (``scripts/evaluate.py``), for S1 and S2 alike, and
 every stratum, comparison and interval is stage E (ADR 008 item 6). Reading and writing files is the
 script's job, so both functions below take values and return values.
 """
@@ -26,10 +29,11 @@ import numpy as np
 import pandas as pd
 
 from platepu.features.blocks import SIZE
-from platepu.score.pairs import pair_matrix
+from platepu.io import strictest_licence
+from platepu.score.pairs import model_matrix
 from platepu.score.pu_audit import score_deciles
-from platepu.score.pu_config import PuConfig, PuScoreConfig, config_sha256
-from platepu.score.pu_fit import Learner, fit_predict
+from platepu.score.pu_config import PuConfig, PuScoreConfig, config_sha256, draw_config
+from platepu.score.pu_fit import Learner, fit_learner, positive_probability
 
 PAIR_KEYS = ["key_a_stereo", "key_b_stereo", "key_a_flat", "key_b_flat"]
 STEREO_KEYS = ("key_a_stereo", "key_b_stereo")
@@ -103,6 +107,12 @@ def training_rows(
     else:
         chosen = negatives[negatives["reliable_negative"].to_numpy()]
         weights = chosen["weight"]
+    values = weights.to_numpy(dtype=np.float64)
+    if not (np.isfinite(values) & (values > 0)).all():
+        raise ValueError(
+            "a negative's weight is not a finite number above 0; a zero weight would count the "
+            "row as a negative while removing it from the fit"
+        )
     train = pd.concat(
         [
             positives[PAIR_KEYS].assign(target=1, weight=1.0),
@@ -121,30 +131,37 @@ def pair_scores(
     scored: dict[str, pd.DataFrame],
     substrates: pd.DataFrame,
     config: PuScoreConfig,
+    *,
+    draw: int = 0,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """``(scores, report)``: one float32 array per scored set, from **one** fit.
 
-    The scored sets are stacked into a single matrix and predicted in one call, so the learner is
-    fitted once however many sets are passed. They are not cross-fitted: no validation pair is in P,
+    The learner is fitted once, then each scored set is predicted on its own, however many sets
+    are passed. They are not cross-fitted: no validation pair is in P,
     and the pairs that *are* in the training rows are counted in the report and kept rather than
     dropped, because dropping them would filter a scoring set (ADR 028 item 7).
     """
-    features = pair_matrix(train, substrates, config.feature_block)
-    blocks = {
-        name: pair_matrix(pairs, substrates, config.feature_block)
+    if not scored:
+        raise ValueError(
+            "no scored set: a fit that scores nothing is not a stage S2b run"
+        )
+    empty = [name for name, pairs in scored.items() if pairs.empty]
+    if empty:
+        raise ValueError(f"scored set(s) {empty} have no rows; refused before the fit")
+    model = fit_learner(
+        model_matrix(train, substrates, config.feature_block),
+        train["target"].to_numpy(),
+        train["weight"].to_numpy(),
+        Learner(params=config.learner_params, seed=draw_config(config, draw).seed),
+    )
+    # Each set is built and predicted on its own, so the library matrix is never stacked onto the
+    # validation one (a second copy of 8.45 GB for amide; modeling.md, item 10).
+    scores = {
+        name: positive_probability(
+            model, model_matrix(pairs, substrates, config.feature_block)
+        )
         for name, pairs in scored.items()
     }
-    predicted = fit_predict(
-        features,
-        train["target"].to_numpy(),
-        np.vstack(list(blocks.values())),
-        train["weight"].to_numpy(),
-        Learner(params=config.learner_params, seed=config.seed),
-    )
-    scores, start = {}, 0
-    for name, block in blocks.items():
-        scores[name] = predicted[start : start + len(block)]
-        start += len(block)
     return scores, _report(train, scored, scores, substrates, negative_source(config))
 
 
@@ -237,3 +254,44 @@ def _in_training(
     """
     known = {tuple(row) for row in train[list(keys)].to_numpy()}
     return int(sum(tuple(row) in known for row in pairs[list(keys)].to_numpy()))
+
+
+def one_std_version(tables: dict[str, pd.DataFrame]) -> str:
+    """The single standardisation every input agrees on, or a ValueError naming the disagreement.
+
+    Checked here and not in the library: ``training_rows`` keeps only the keys, the target and the
+    weight, so ``pair_matrix`` never sees a ``std_version`` to compare. A key written under one
+    standardisation can be absent from, or mean something else in, a table built under another
+    (CLAUDE.md §6).
+    """
+    found = {name: sorted(set(table["std_version"])) for name, table in tables.items()}
+    versions = {version for values in found.values() for version in values}
+    if len(versions) != 1:
+        raise ValueError(f"the inputs disagree on std_version: {found}")
+    return versions.pop()
+
+
+def scored_licences(
+    scored: dict[str, pd.DataFrame],
+    positives: pd.DataFrame,
+    negatives: pd.DataFrame,
+) -> dict[str, str]:
+    """One licence per scored set, widened by every table the fit read.
+
+    Per set and not one for the whole table: every score comes from a model fitted on all of P and
+    all of the negative class, so an open validation row's score is derived from every licensed row
+    the fit saw -- but one value for the whole table would promote the validation rows to the
+    inventory's ``internal`` and lose a true fact about them.
+
+    **Known gap, recorded rather than closed** (``docs/design/modeling.md``, S2b "Licence"): the
+    feature table's own licences are not in this merge. It is incomplete rather than wrong today,
+    because the fit sees only fingerprint counts of molecules that are in an open corpus, and the
+    ``internal`` and ``noncommercial`` stamps on 535 and 16 of those feature rows record
+    co-occurrence with the lab inventory or with validation, which never reaches the fit. It becomes
+    wrong the day a substrate whose structure comes only from a private source enters P or U.
+    """
+    trained_on = [*positives["licence"], *negatives["licence"]]
+    return {
+        name: strictest_licence([*pairs["licence"], *trained_on])
+        for name, pairs in scored.items()
+    }
