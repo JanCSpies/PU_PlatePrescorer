@@ -6,7 +6,7 @@ around, and harder to see because it looks like caution. A per-row flag is not w
 derived from a CC BY-NC-ND benchmark has no place in a table licensed ``open``.
 
 The counts are **not comparable** with the stage F report's ``overlaps`` (stereo keys, validation split
-only) or ``scripts/unlabeled.py``'s; ``docs/design/modeling.md`` tabulates all three under "The
+only) or the retired ``scripts/unlabeled.py``'s (at ``dccab9c``); ``docs/design/modeling.md`` tabulates all three under "The
 substrate overlap is reported and never removed".
 """
 
