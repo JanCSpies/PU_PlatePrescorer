@@ -1114,12 +1114,12 @@ underspecified; Luka decided the open points the same day, and this text is the 
 | P ∩ U, every draw, stereo and flat | 0 | 0 |
 | library cross product | 257,895 | 211,792 |
 | library pairs in P (stereo / flat) | 2,375 / 2,922 | 744 / 756 |
-| validation scored pairs (stereo) | 581 (AIChemEco, 95 conditions) | 3,036 (JACS.25; 3,030 flat) |
-| distinct scored substrates, role A / role B (stereo) | 63 acids / 65 amines | 253 aryl halides / 348 amines |
+| validation scored pairs (stereo) | 560 (AIChemEco after ADR 052; 581 before), 95 conditions | 3,036 (JACS.25; 3,030 flat) |
+| distinct scored substrates, role A / role B | 59 acids / 64 amines (ADR 052; 63 / 65 before) | 253 aryl halides / 348 amines |
 | `morgan_near` columns non-constant | 4,096 of 4,096 | 4,093 of 4,096 |
 | one naive fit, draw 0: wall time | 386 s at 16 threads, 772 s at 8 | 78 s at 16, 157 s at 8 |
 | one naive fit, draw 0: peak RSS | 91–93 GB | 15–21 GB |
-| one spy out-of-fold fold: wall / peak | **not yet measured** (job 475720) | 63 s / 13.8 GB |
+| one spy out-of-fold fold: fit / peak RSS | 349 s / 98.3 GB (job 475720) | 63 s / 13.8 GB |
 
 1. **Scope of the first run, per class, one code path.**
    - **The PU model:** the spy arm (primary, ADR 014 item 1; the model that must beat G) and the naive
@@ -1198,18 +1198,19 @@ underspecified; Luka decided the open points the same day, and this text is the 
       `score_set` separately instead of `np.vstack`-ing them (`score/pu_scores.py`). That removes the
       transient copy: naive, G and the final fit drop from 91–93 GB to about 56 GB for amide and run on
       `CPU`.
-    - **The amide out-of-fold fits stay above the 75 GB `CPU` cap:** the 44.7 GB matrix plus the 35.8 GB
-      `features[train]` copy is about 80 GB before the learner's own memory, predicted about 100 GB. They
-      run on `CPU_Express`. This and the time below are predictions until job 475720 measures one fold.
-    - Predicted at 16 threads, draws one after another: about 74 minutes for BH, about 6.1 hours for
-      amide. The draws are independent; how many run at once depends on free `CPU_Express` memory.
+    - **The amide out-of-fold fits stay above the 75 GB `CPU` cap.** Measured on one fold (job 475720,
+      draw 0, 16 threads): the 44.7 GB matrix plus the 35.8 GB `features[train]` copy, peak RSS 98.3 GB
+      (`getrusage`; sacct MaxRSS 93.7 GB), fit 348.7 s. They run on `CPU_Express`.
+    - At 16 threads, draws one after another: about 74 minutes for BH and about 6.6 hours for amide (the
+      earlier 6.1 h estimate assumed 309 s per fold; 5 folds × 40 s × 8 draws add about 27 minutes). The
+      draws are independent; how many run at once depends on free `CPU_Express` memory.
 11. **Stage E, `src/platepu/evaluate/` and `scripts/evaluate.py <class> ROOT --validation NAME`**
     (Luka, 2026-11-30). It is the only step that reads a validation label.
     - **Before any label is read**, it checks: the name resolves through `io.benchmark_labels` to a
       validation set; the S2c tables of the spy, naive and G configs exist and each carries one hash set;
       each holds exactly one score per scored stereo pair; the S1 table likewise. Only then is `label` read.
-    - **Join** on ordered stereo pairs (`key_a_stereo`, `key_b_stereo`): for AIChemEco many in-class
-      reactions (pair × condition) to one score, for JACS.25 one scored row to one score; any other
+    - **Join** on ordered stereo pairs (`key_a_stereo`, `key_b_stereo`): for AIChemEco many scored
+      reactions (pair × condition, `scored` true only) to one score, for JACS.25 one scored row to one score; any other
       cardinality raises. **Resampling units** are the flat keys per role.
     - **Primary measure.** AIChemEco: the set Q of conditions that hold both outcomes on the full scored
       data is fixed once; for each condition in Q the ROC-AUC of the pair score against that condition's
@@ -1228,8 +1229,8 @@ underspecified; Luka decided the open points the same day, and this text is the 
     - **Reported beside it:** every baseline's measure; ADR 008 item 7 (B7 and the mean heavy-atom count
       of each scored set; for amide the per-amine-class strata with their sizes; the adversarial AUC of
       `morgan_near` per role); AIChemEco's secondary numbers of rebuild.md (pair-level ROC-AUC on the
-      any-well label, well-level ROC-AUC); the conditions in and out of Q; for JACS.25, the 436 rows left
-      out as `shares_test_substrate` (ADR 049).
+      any-well label, well-level ROC-AUC); the conditions in and out of Q; the rows left out as
+      `shares_test_substrate` (AIChemEco 1,518, ADR 052; JACS.25 436, ADR 049).
     - **ADR 008 item 6 governs the test, not this step** (Luka, 2026-11-30). Its pooled within-amine
       statistic and its interval against B1 and B4 are the pre-registered primary for the one Chemlex read
       on the frozen model, unchanged. ADR 051 sets the validation measure only.
@@ -1244,9 +1245,9 @@ underspecified; Luka decided the open points the same day, and this text is the 
     `reproduce_scores.py` (ADR 050).
 13. **Leakage: reported, never removed.**
     - Every S1, S2c and E report counts the scored pairs in P and in each U draw, on stereo and flat keys.
-    - S and E read no test table. Test substrates are already refused from the library (rebuild.md "Library"). The
-      3 AIChemEco acids that Chemlex shares on stereo keys (rebuild.md "AIChemEco") are reported in E;
-      whether they are scored is open (see the journal of 2026-11-30).
+    - S and E read no test table. Test substrates are already refused from the library (rebuild.md "Library").
+    - Validation rows sharing a test substrate are flagged and not scored, in both classes (ADR 049, ADR 052):
+      AIChemEco 1,518 rows (4 acids and 1 amine on flat keys), JACS.25 436. E reports both counts.
 14. **Size.** `score/pu.py` (317 lines) and `scripts/score_pu_scores.py` (312) are already over 300.
     The draw argument and the hash checks go into one helper module `score/bound.py`, used by S2a, S2b
     and S2c, not into those files.
