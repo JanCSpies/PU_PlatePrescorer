@@ -1279,7 +1279,13 @@ underspecified; Luka decided the open points the same day, and this text is the 
   before they are read and checked after; S2b's scored sets are checked downstream instead (S2c
   against the library now, E against the validation pairs); S1 and S2c write the sha256 of the table they wrote into its report, and E
   refuses a table that is not its report's; E parses the labels from one snapshot of their bytes. This
-  catches a file rebuilt or replaced during or between runs. It does not catch two runs writing the
+  catches a file rebuilt or replaced during or between runs. The validation labels are bound the same
+  way: `benchmark.py` writes the table's `table_sha256` into `labels.report.json`, and E requires it
+  and S1's `labels.sha256` to equal the hash of the snapshot it parses, compares the file with the
+  snapshot right after its label-free structure read, and opens the labels report (which carries
+  outcome-derived shares) only after the label-free checks. The S2b reports also record the labels
+  hash, but E does not compare it: S2b scores are label-free and keyed by pair, so an S2b table from
+  an earlier labels file with the same scored pairs gives the same measure. It does not catch two runs writing the
   same output at the same time, or a file swapped and swapped back between two hashes of one run.
   Runs on Reaction have one writer per output and are never concurrent; that is the operating rule,
   and the code does not enforce it.
@@ -1287,7 +1293,10 @@ underspecified; Luka decided the open points the same day, and this text is the 
   condition), not per well, and the decision does not need it; TACIT's well-level number stays a
   comparison in their paper. E reports the primary measure and the pair-level ROC-AUC.
 - **The adversarial AUC of ADR 008 item 7 is label-free and computed in S1** (Luka); E copies it
-  into its report. The validation read stays short and fits nothing.
+  into its report. The validation read stays short and fits nothing. Each population holds one row
+  per flat identity (the fingerprints are chirality-blind, so two stereo variants are one row).
+- **An undefined pair-level AUC is `null`**, not an error: when every pair is positive under some
+  condition, the secondary number does not exist, and the primary measure is still reported.
 - **The number of U draws** lives only in the stage U config (`draws`); S1 and S2c read it from there.
 - **S1's licence** is widened by P, which B1 and B2 read, as S2b's is by its training side.
 
