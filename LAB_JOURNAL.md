@@ -5,6 +5,80 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-01 — Stage S and stage E built, not yet run
+
+**Context.** The design in `docs/design/modeling.md` ("Stage S at full scale, and stage E", ADR 051) was agreed.
+Today I built it in pieces. Each piece went through the same steps: failing tests first (chem-verifier), code,
+the gates, pr-reviewer, then a Codex review. No run happened. This entry records code, and no number in it is new
+data.
+
+**Done.**
+- A1. `pair_matrix` fills a preallocated float64 array in chunks, with no `np.hstack`. This lowers the peak memory
+  for the amide naive/G/final fit; the new peak is not measured yet. Size control G is the model `pair_hgb_size`
+  on the feature block `size` (two `n_heavy_atoms` columns), allowed for that arm only. `fit_learner` and
+  `positive_probability` are separate functions. S2b predicts each scored set separately. `library_pairs` is the
+  full cross product.
+- A2. `--draw i` on S2a and S2b: seed + draw, `config_sha256` of the base config, per-draw paths through `Draw` in
+  `score/bound.py`. The P, F and U files are hashed before they are read and verified after. S2b refuses S2a
+  negatives from another P, F, U, draw or S2a config (column `spy_config_sha256`). `--validation NAME` reads labels
+  through `io.benchmark_labels`, structure columns only; `io.read_validation` is shared with stage F.
+- B. S1 per class, with `configs/models/baselines_<class>.yml`. Amide runs B0, B1, B2, B4–B7. BH runs B0, B1, B2,
+  B7. B3 and B8 are refused. B2 uses width all on morgan. The licence is widened by P. The report counts scored
+  pairs in P and in each U draw (stereo and flat), mean heavy atoms per set, and an adversarial AUC per role
+  (literature-only against library-only, `morgan_near`, label-free). The adversarial check was my decision. The
+  library and the labels are hashed.
+- C. `scripts/score_mean_rank.py` (S2c). It checks draws 0..n-1, one config, one P and F, U files unchanged, the
+  current S2a config, library coverage, finite unique scores, and no constant draw. It writes the mean rank
+  (pandas average ranks, float32), the Spearman correlation and the tie-aware top-96 overlap between draws, and
+  `table_sha256` in the report.
+- D1 and D2. Stage E: `src/platepu/evaluate/` (auc, bootstrap, checks, config, secondary, summary),
+  `scripts/evaluate.py`, `configs/evaluate.yml`.
+  - Every score table is checked label-free: current config hash, finite scores, exact S1 roster, `table_sha256`,
+    one P/F/U generation. Rows per pair and condition are checked before the label is read. Labels are parsed from
+    one byte snapshot. Null and non-bool labels are refused.
+  - Primary measure: AIChemEco within-condition mean over Q, and JACS.25 pooled. Beat rule: spy against G,
+    pigeonhole bootstrap, 2,000 replicates, seed 20261102, lower end strictly above 0. Naive is reported.
+  - Secondary: pair-level AUC, per-amine-subclass strata, copies of S1's overlap, mean heavy atoms and adversarial
+    AUC.
+  - I decided against a well-level AUC. The labels hold one row per reaction, not one per well.
+- E. Retired from HEAD (they stay at `dccab9c`): `scripts/counts/count_pu_aucs.py`,
+  `count_within_amine_aucs.py`, `count_baseline_aucs.py`, `count_b2_vs_b3.py`, `scripts/unlabeled.py`,
+  `src/platepu/library/unlabeled.py`, their tests, and `configs/models/baselines.yml`.
+- Configs and docs. `configs/models/pu_score_size.yml` is G; a test pins its parity with the naive config. The
+  comments in the `*morgan_near*.yml` files now cite the ADR 050 distances. The values are unchanged, so
+  `config_sha256` by value is unchanged. CLAUDE.md §5 and §10 list `evaluate/`. `modeling.md` gained "Decided while
+  building (2026-12-01)": what the hashes guarantee and what they do not (no concurrent writers; an ABA swap is
+  not caught, which I accept as an operating rule), no well-level AUC, adversarial AUC in S1, draws counted from
+  the stage U config, S1 licence widened by P.
+- Reviews. Codex reviewed A1, A–C combined, D1 and their re-checks. Its review service failed with HTTP 400 on
+  several attempts, so the reviews of A2, B, D2 and one of A1+A2 did not run. I chose to continue and to get the
+  Codex review before the commit.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest`.
+
+**Result.**
+
+| gate | outcome |
+|---|---|
+| ruff check, ruff format, mypy src | clean |
+| pytest | 2,251 passed, 1 skipped, about 80 s |
+
+Command: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest`.
+
+**Interpretation.** Stage S and stage E are code-complete. They have never run on real data, and nothing has read a
+validation label. The passing gates say the code does what the tests say. They say nothing about the result. The
+Codex review of A2, B and D2 is still missing, so those pieces have one review fewer than the others.
+
+**Next.**
+1. Codex review of the whole tree (pending; the 400 errors).
+2. data-guardian.
+3. Commit split by piece, when I say so.
+4. Sync to Reaction.
+5. Run BH first: S1, S2a ×8, S2b ×8 ×3, S2c ×3, then E. That E run is the first read of a validation label. I
+   journal it with its reason.
+6. Then amide on CPU_Express (the out-of-fold fits need about 98 GB).
+
+---
+
 ## 2026-12-01 — Stage S memory pilot, AIChemEco test overlap, ADR 052
 
 **Context.** Two reviews of the stage S design (pr-reviewer and Codex, `scratch/stage_s_review_20261130/`) found it

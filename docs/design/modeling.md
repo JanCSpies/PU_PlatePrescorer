@@ -28,7 +28,7 @@ are. Each writes a table, a report and, where rows can be dropped, a rejected ta
 | step | code | reads | writes | verified by |
 |---|---|---|---|---|
 | lab library | `library/inventory.py`, `scripts/library.py` | the inventory export (xlsx, header on row 3; internal) and the class YAML | `private/library/<class>.parquet`: one row per compound (by `key_stereo`) with its role, containers, name, CAS; `.rejected.parquet` per container: `no_smiles`, `unparsable`, `neutralise_failed`, `no_inchikey`, `no_role`, `both_roles`, `multiple_groups` | `tests/test_library.py`; full export 10,212 containers → 529 acids, 538 amines |
-| unlabeled U | `library/unlabeled.py`, `scripts/unlabeled.py` | the library, the positives, the benchmark validation set | `private/unlabeled/<class>/<family>.parquet`: every role-A × role-B library pair not in P of the family (by stereo keys); report: overlap of lab and validation substrates with P (flat keys) | `tests/test_unlabeled.py`; 284,600 pairs, 2 lab pairs in P against the rebuilt P of 2026-10-29 (284,595 and 7 before it) |
+| unlabeled U (October; **retired 2026-12-01**, ADR 051 item 6, kept at `dccab9c`; replaced by `library/pairs.py` and the stage S1 overlap report) | `library/unlabeled.py`, `scripts/unlabeled.py` | the library, the positives, the benchmark validation set | `private/unlabeled/<class>/<family>.parquet`: every role-A × role-B library pair not in P of the family (by stereo keys); report: overlap of lab and validation substrates with P (flat keys) | `tests/test_unlabeled.py`; 284,600 pairs, 2 lab pairs in P against the rebuilt P of 2026-10-29 (284,595 and 7 before it) |
 | U literature | `positives/unlabeled.py`, `scripts/unlabeled_literature.py` | the positives at `family = "all"`, the U config | `unlabeled/<class>/<config>.parquet`: one row per drawn counter-pair, one side replaced from the same heavy-atom decile, P subtracted on flat pair keys | `tests/test_unlabeled_literature.py`; the joint size probe at ~0.5 against a uniform-U control |
 | S2a reliable negatives | `score/pu.py`, `scripts/score_pu.py` | features, positives, U, the S2 config | `pu/<class>/<config>.negatives.parquet`: one row per U pair and per spy, with its spy score and whether it is a reliable negative | `tests/test_score_pu.py`; realised spy recall equals the configured 0.95 |
 | S2b PU scores | `score/pu_scores.py`, `scripts/score_pu_scores.py` (written and run on all six configurations, 2026-11-02) | features, positives, the S2a negatives, the validation pairs, the inventory grid | the stage S score layout, one row per (model, feature block, scored pair) | two runs identical; B2 and B8 reproduce from the shared pair assembly |
@@ -478,7 +478,7 @@ it and reported a count of pairs as a count of molecules:
 |---|---|---|---|
 | stage F, `overlaps` | stereo | substrate keys | the family validation split |
 | stage P, `leak_pairs_one_side` / `leak_pairs_both_sides` | flat | **pairs** | every labelled Chemlex row, test side included |
-| `scripts/unlabeled.py`, `share` / `pair_groups` | flat | pairs | the family validation split |
+| `scripts/unlabeled.py` (retired, at `dccab9c`), `share` / `pair_groups` | flat | pairs | the family validation split |
 
 So stage F's 17 acids and 6 amines and stage P's 215 are answers to three different questions, and
 putting two of them in one sentence is a mistake. The stage P keys were `leak_substrate` and
@@ -1187,7 +1187,7 @@ underspecified; Luka decided the open points the same day, and this text is the 
    - `score_set` `validation`: the distinct ordered stereo pairs of the `scored` rows.
    - **The unit is the pair** (ADR 047 item 5). A condition-blind score can only rank pairs inside a
      condition, and that is exactly the claim.
-9. **Validation input in S1, S2b, S2c's checks and E** works as in stage F: `--validation NAME` through
+9. **Validation input in S1, S2b and E** works as in stage F (S2c reads no benchmark at all): `--validation NAME` through
    `io.benchmark_labels`; `read_table` with the four keys, `std_version`, `licence` and `scored`; only
    scored rows; `scored` must be bool. This replaces ADR 031 item 6's file-name guard; nothing before E
    reads `label`.
@@ -1229,7 +1229,7 @@ underspecified; Luka decided the open points the same day, and this text is the 
     - **Reported beside it:** every baseline's measure; ADR 008 item 7 (B7 and the mean heavy-atom count
       of each scored set; for amide the per-amine-class strata with their sizes; the adversarial AUC of
       `morgan_near` per role); AIChemEco's secondary numbers of rebuild.md (pair-level ROC-AUC on the
-      any-well label, well-level ROC-AUC); the conditions in and out of Q; the rows left out as
+      any-well label; well-level dropped, see "Decided while building"); the conditions in and out of Q; the rows left out as
       `shares_test_substrate` (AIChemEco 1,518, ADR 052; JACS.25 436, ADR 049).
     - **ADR 008 item 6 governs the test, not this step** (Luka, 2026-11-30). Its pooled within-amine
       statistic and its interval against B1 and B4 are the pre-registered primary for the one Chemlex read
@@ -1271,6 +1271,25 @@ underspecified; Luka decided the open points the same day, and this text is the 
    does not beat; a fixed seed gives identical intervals twice; a cardinality other than the two allowed
    raises.
 8. Two runs of each step give identical tables and reports but for timestamps.
+
+**Decided while building (2026-12-01).**
+
+- **What a hash guarantees, and what it does not.** The P, F and U files of S1, S2a, S2b and S2c,
+  and S1's library and validation labels (its adversarial AUC and overlap read them), are hashed
+  before they are read and checked after; S2b's scored sets are checked downstream instead (S2c
+  against the library now, E against the validation pairs); S1 and S2c write the sha256 of the table they wrote into its report, and E
+  refuses a table that is not its report's; E parses the labels from one snapshot of their bytes. This
+  catches a file rebuilt or replaced during or between runs. It does not catch two runs writing the
+  same output at the same time, or a file swapped and swapped back between two hashes of one run.
+  Runs on Reaction have one writer per output and are never concurrent; that is the operating rule,
+  and the code does not enforce it.
+- **No well-level ROC-AUC in E** (Luka). The label table holds one row per reaction (pair x
+  condition), not per well, and the decision does not need it; TACIT's well-level number stays a
+  comparison in their paper. E reports the primary measure and the pair-level ROC-AUC.
+- **The adversarial AUC of ADR 008 item 7 is label-free and computed in S1** (Luka); E copies it
+  into its report. The validation read stays short and fits nothing.
+- **The number of U draws** lives only in the stage U config (`draws`); S1 and S2c read it from there.
+- **S1's licence** is widened by P, which B1 and B2 read, as S2b's is by its training side.
 
 ### The information axis — the Setting-4 protocol (agreed 2026-10-30, ADR 023)
 

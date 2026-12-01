@@ -5,10 +5,10 @@
 # the naive arm wins, that is reported as "the choice of PU method changed the answer by X", not as
 # a substitution; Luka kept ADR 014 item 1 on 2026-11-02, before any validation read.
 model: pair_hgb_spy
-# `morgan_near` at distance 6 (ADR 030). It must agree with the S2a config named below, because the
+# `morgan_near` at the per-class distance of ADR 050 (amide 5, BH 4). It must agree with the S2a config named below, because the
 # reliable negatives it trains on were cut under that block, and the script refuses the pair if not.
 feature_block: morgan_near
-# The class width, 11,396 positives (ADR 008 item 8). Not the HATU family.
+# The class width, family `all` (ADR 008 item 8): every source, not one condition family.
 p_width: all
 unlabeled: unlabeled_literature_k10
 # **The arm.** This names the S2a config whose <stem>.negatives.parquet supplies the negative class.

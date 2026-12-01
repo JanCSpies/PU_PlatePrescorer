@@ -1,14 +1,14 @@
 # Stage S2, the spy step, PRIMARY configuration from 2026-11-02 (ADR 030) (docs/design/modeling.md "Stage S2"; ADR 013 item 3,
 # ADR 014 items 1 and 2, ADR 016, ADR 024, ADR 026). Every value here is hashed into every score row.
 model: pair_hgb
-# `morgan_near` at distance 6, chosen by the label-free rule of ADR 030: the smallest distance whose
-# share of uniquely-resolved pairs on the set to be scored is within 5 points of the best achievable.
-# At distance 0 (`morgan_centre`) only 2.0 % of the 284,600 laboratory candidate pairs have a feature
-# vector no other candidate shares, and the first S2b run could not rank a plate -- its top 96 pairs
-# shared one score with 1,300 others. The distance lives in `configs/features.yml`, not in this name.
+# `morgan_near` at the distance chosen by the label-free rule of ADR 030 on each class's library
+# (ADR 050: amide 5, BH 4): the smallest distance whose share of uniquely-resolved pairs on the set to
+# be scored is within 5 points of the best achievable. In October, at distance 0 (`morgan_centre`),
+# the first S2b run could not rank a plate -- its top 96 pairs shared one score with 1,300 others.
+# The distance lives in `configs/features.yml`, not in this name.
 # The other two blocks keep their own runs beside this one; the reliable negatives depend on the block.
 feature_block: morgan_near
-# The class width, 11,396 positives, which is what the model trains on (ADR 008 item 8).
+# The class width, family `all`, which is what the model trains on (ADR 008 item 8).
 p_width: all
 unlabeled: unlabeled_literature_k10
 

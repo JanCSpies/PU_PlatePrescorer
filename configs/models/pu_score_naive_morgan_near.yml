@@ -5,9 +5,9 @@
 # arm wins, that is reported as "the choice of PU method changed the answer by X", not as a
 # substitution; Luka kept ADR 014 item 1 on 2026-11-02, before any validation read.
 model: pair_hgb_naive
-# `morgan_near` at distance 6 (ADR 030); the distance lives in `configs/features.yml`.
+# `morgan_near` at the per-class distance of ADR 050 (amide 5, BH 4); it lives in `configs/features.yml`.
 feature_block: morgan_near
-# The class width, 11,396 positives (ADR 008 item 8). Not the HATU family.
+# The class width, family `all` (ADR 008 item 8): every source, not one condition family.
 p_width: all
 unlabeled: unlabeled_literature_k10
 # **The arm.** `null` means there is no reliable-negative table: train P against ALL of U, weighted
