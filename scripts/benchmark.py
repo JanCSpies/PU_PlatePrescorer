@@ -36,6 +36,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
+from platepu.benchmarks.keys import role_keys
 from platepu.benchmarks.labels import load_label_rule
 from platepu.benchmarks.measurements import (
     any_well_labels,
@@ -48,7 +49,7 @@ from platepu.ingest.aichemeco import condition_ids, read_aichemeco
 from platepu.ingest.bh_hte import authors_labels, read_bh_hte
 from platepu.ingest.chemlex import load_chemlex, splits_from_table
 from platepu.ingest.record import records_to_table
-from platepu.io import source_dir, write_report, write_table
+from platepu.io import benchmark_labels, source_dir, write_report, write_table
 from platepu.positives.build import group_fails
 from platepu.standardise.molecule import StdConfig, load_std_config
 
@@ -195,8 +196,15 @@ def build(
         measured = measurements(records, rule, std)
         min_pct = float(config["label_rule"]["positive_min_pct"])
         labels = any_well_labels(measured, condition_ids(io.BytesIO(data)), min_pct)
-        labels = labels.assign(scored=scored_rows(labels, rule))
-        scored = {"rows_scored": int(labels["scored"].sum())}
+        shared = shares_named_test_substrate(args, config, rule, labels)
+        labels = labels.assign(
+            shares_test_substrate=shared, scored=scored_rows(labels, rule, shared)
+        )
+        scored = {
+            "rows_scored": int(labels["scored"].sum()),
+            "rows_sharing_test_substrate": int(shared.sum()),
+            "rows_left_out_for_test_substrate": left_out(labels, rule, shared),
+        }
         return labels, validation_summary(labels, measured) | scored
     measured = measurements(records, rule, std)
     classified = pq.read_table(folder / "5_classified.parquet").to_pandas()
@@ -240,18 +248,19 @@ def authors_build(
     if split == "test":
         return labels, counts
     shared = shares_test_substrate(labels, data, rule, std)
-    scored = scored_rows(labels, rule) & ~shared
+    scored = scored_rows(labels, rule, shared)
     labels = labels.assign(shares_test_substrate=shared, scored=scored)
-    return labels, counts | scored_summary(labels)
+    lost = {"rows_left_out_for_test_substrate": left_out(labels, rule, shared)}
+    return labels, counts | scored_summary(labels) | lost
 
 
-def scored_rows(labels: pd.DataFrame, rule: ClassRule) -> pd.Series:
-    """Rows in class whose substrates pass the single-group rule; JACS.25 also drops shared rows.
+def scored_rows(labels: pd.DataFrame, rule: ClassRule, shared: pd.Series) -> pd.Series:
+    """Rows in class, inside the single-group rule, and sharing no test substrate (ADR 049, 052).
 
     The one place the scored rows of a validation set are decided; evaluation and stage F read
     the column (rebuild.md point 4, modeling.md "Stage F at full scale").
     """
-    return labels["in_class"] & ~group_fails(labels, rule)
+    return labels["in_class"] & ~group_fails(labels, rule) & ~shared
 
 
 def shares_test_substrate(
@@ -267,6 +276,46 @@ def shares_test_substrate(
     return labels["key_a_flat"].isin(set(test["key_a_flat"])) | labels[
         "key_b_flat"
     ].isin(set(test["key_b_flat"]))
+
+
+def left_out(labels: pd.DataFrame, rule: ClassRule, shared: pd.Series) -> int:
+    """Rows the test-substrate flag alone keeps out of scoring: scorable without it, flagged."""
+    scorable = scored_rows(labels, rule, pd.Series(False, index=labels.index))
+    return int((scorable & shared).sum())
+
+
+def shares_named_test_substrate(
+    args: argparse.Namespace,
+    config: dict[str, Any],
+    rule: ClassRule,
+    labels: pd.DataFrame,
+) -> pd.Series:
+    """Rows whose role-A or role-B flat key is a substrate of that role in the named test (ADR 052).
+
+    The test is the one the validation config names; its label table is read for its key columns
+    and ``std_version`` only, through the same reader stage L uses.
+
+    Raises:
+        ValueError: The config names no test, the name is not the class's test set, or the test's
+            keys come from another standardisation than these labels.
+    """
+    if "test" not in config:
+        raise ValueError(
+            f"{args.config}: a validation set names its class's test (`test:`), whose "
+            f"substrates its scored rows must not share (ADR 052)"
+        )
+    versions = set(labels["std_version"])
+    if len(versions) != 1:
+        raise ValueError(
+            f"{args.name}: labels of {sorted(versions)}; the test keys are compared under one "
+            f"standardisation (ADR 052)"
+        )
+    (version,) = versions
+    path = benchmark_labels(args.root, config["test"], config["class"], "test")
+    keys = role_keys(path, rule, version)
+    return labels["key_a_flat"].isin(keys[rule.role_a]) | labels["key_b_flat"].isin(
+        keys[rule.role_b]
+    )
 
 
 def scored_summary(labels: pd.DataFrame) -> dict[str, object]:
@@ -292,14 +341,15 @@ def console_line(name: str, config: dict[str, Any], report: dict[str, Any]) -> s
         shown = "n/a" if share is None else f"{share:.1%}"
         return (
             f"{name}: {report['reactions']:,} reactions, {report['rows_scored']:,} scored "
-            f"({report['rows_sharing_test_substrate']:,} left out for a JnJ25 substrate), "
+            f"({report['rows_left_out_for_test_substrate']:,} left out for a test substrate), "
             f"{shown} of them positive"
         )
     if config["label_source"] == "any_well":
         share = report["positive_share_pairs_in_class"]
         return (
             f"{name}: {report['reactions']:,} reactions, {report['pairs']:,} pairs, "
-            f"{share:.1%} of in-class pairs positive"
+            f"{report['rows_scored']:,} scored ({report['rows_left_out_for_test_substrate']:,} "
+            f"left out for a test substrate), {share:.1%} of in-class pairs positive"
         )
     share = report["positive_share_outside_test"]
     return f"{name}: {report['labelled']:,} labelled reactions, {share:.1%} positive"

@@ -6,6 +6,7 @@ configs/classes/amide_coupling.yml and configs/standardise.yml, so run from the 
 Written 2026-10-22 before the code.
 """
 
+import argparse
 from pathlib import Path
 
 import benchmark as benchmark_script
@@ -19,6 +20,7 @@ from ingest import main as ingest
 
 from platepu.classify.engine import load_class
 from platepu.io import write_table
+from platepu.standardise.molecule import load_std_config, standardize
 
 FIXTURE = Path(__file__).parent / "data" / "chemlex_like_6rows.parquet"
 CONFIG = Path("configs/benchmarks/chemlex.yml")
@@ -280,12 +282,53 @@ def test_out_of_class_row_stays_in_labels_and_rows_in_class_drops(
 AICHEMECO_CONFIG = Path("configs/benchmarks/aichemeco.yml")
 
 
+STD = load_std_config(Path("configs/standardise.yml"))
+PIVALIC_ACID = "CC(C)(C)C(=O)O"  # in no made-up AIChemEco well
+CYCLOHEXYLAMINE = "NC1CCCCC1"  # likewise
+BENZOIC_ACID_OTHER_SPELLING = "OC(=O)c1ccccc1"
+
+
+def flat_key(smiles: str) -> str:
+    """Flat InChIKey of a made-up substrate, through the project's own standardisation."""
+    key = standardize(smiles, "substrate", STD).key_flat
+    assert key is not None
+    return key
+
+
+def stereo_key(smiles: str) -> str:
+    key = standardize(smiles, "substrate", STD).key_stereo
+    assert key is not None
+    return key
+
+
+def write_chemlex_like(
+    root: Path, acid: str, amine: str, version: str = STD.std_version
+) -> Path:
+    """Made-up labels of the test set 'chemlex': one row, its two substrates, and a `label` column
+    holding an object the stage must never read. Never a row of the real file (CC BY-NC-ND)."""
+    path = root / "private" / "benchmarks" / "chemlex" / "labels.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "key_a_stereo": [stereo_key(acid)],
+            "key_b_stereo": [stereo_key(amine)],
+            "key_a_flat": [flat_key(acid)],
+            "key_b_flat": [flat_key(amine)],
+            "std_version": [version],
+            "label": [True],
+        }
+    ).to_parquet(path)
+    return path
+
+
 def prepare_aichemeco(root: Path) -> tuple[Path, Path]:
-    """Synthetic CSV, ingested into root, and a config copy pinning its sha256."""
+    """Synthetic CSV, ingested into root, a config copy pinning its sha256, and Chemlex-like labels
+    that share no substrate with it (ADR 052), so a test of another rule keeps its meaning."""
     from aichemeco_synthetic import sha256, write_csv
 
     raw = write_csv(root / "aichemeco.csv")
     ingest(["aichemeco", str(raw), str(root)])
+    write_chemlex_like(root, PIVALIC_ACID, CYCLOHEXYLAMINE)
     config = yaml.safe_load(AICHEMECO_CONFIG.read_text(encoding="utf-8"))
     pinned = root / "aichemeco.yml"
     pinned.write_text(
@@ -431,6 +474,241 @@ def test_aichemeco_sulfonamide_amine_is_never_scored(tmp_path: Path) -> None:
     assert not labels.loc[sulfonamide, "scored"].any()
 
 
+# --- AIChemEco rows that share a Chemlex substrate (ADR 052); made-up Chemlex keys; written 2026-12-01 ---
+
+
+def test_aichemeco_config_names_chemlex_as_its_test() -> None:
+    config = yaml.safe_load(AICHEMECO_CONFIG.read_text(encoding="utf-8"))
+    assert config["test"] == "chemlex"
+
+
+def aichemeco_labels(root: Path) -> pd.DataFrame:
+    return pd.read_parquet(aichemeco_out(root) / "labels.parquet")
+
+
+def test_benzoic_acid_in_chemlex_flags_and_unscores_its_aichemeco_rows(
+    tmp_path: Path,
+) -> None:
+    """Chemlex holds benzoic acid (another spelling, same flat key) as an acid: the three in-class
+    benzoic acid reactions are flagged and not scored; acetic acid + aniline stays scored."""
+    raw, pinned = prepare_aichemeco(tmp_path)
+    write_chemlex_like(tmp_path, BENZOIC_ACID_OTHER_SPELLING, CYCLOHEXYLAMINE)
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = aichemeco_labels(tmp_path)
+    in_class = labels[labels["in_class"]]
+    assert labels["shares_test_substrate"].dtype == bool
+    benzoic = in_class["substrate_a"] == "O=C(O)c1ccccc1"
+    assert benzoic.sum() == 3
+    assert in_class.loc[benzoic, "shares_test_substrate"].all()
+    assert not in_class.loc[benzoic, "scored"].any()
+    assert not in_class.loc[~benzoic, "shares_test_substrate"].any()
+    assert in_class.loc[~benzoic, "scored"].all()
+    assert len(labels) == 6  # the six reactions of the eight wells; flagged rows stay
+
+
+def test_morpholine_in_chemlex_flags_the_one_aichemeco_row_with_it(
+    tmp_path: Path,
+) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    write_chemlex_like(tmp_path, PIVALIC_ACID, "C1COCCN1")
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = aichemeco_labels(tmp_path)
+    in_class = labels[labels["in_class"]]
+    morpholine = in_class["substrate_b"] == "C1COCCN1"
+    assert morpholine.sum() == 1
+    assert in_class.loc[morpholine, "shares_test_substrate"].all()
+    assert not in_class.loc[morpholine, "scored"].any()
+    assert in_class.loc[~morpholine, "scored"].sum() == 3
+
+
+def test_a_chemlex_amine_equal_to_an_aichemeco_acid_flags_nothing(
+    tmp_path: Path,
+) -> None:
+    """Roles are not exchangeable: benzoic acid as a Chemlex amine, morpholine as a Chemlex acid."""
+    raw, pinned = prepare_aichemeco(tmp_path)
+    write_chemlex_like(tmp_path, "C1COCCN1", BENZOIC_ACID_OTHER_SPELLING)
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = aichemeco_labels(tmp_path)
+    assert not labels["shares_test_substrate"].any()
+    assert labels["scored"].sum() == 4
+
+
+def test_report_counts_the_rows_sharing_a_chemlex_substrate(tmp_path: Path) -> None:
+    import json
+
+    raw, pinned = prepare_aichemeco(tmp_path)
+    write_chemlex_like(tmp_path, BENZOIC_ACID_OTHER_SPELLING, CYCLOHEXYLAMINE)
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = aichemeco_labels(tmp_path)
+    report = json.loads(
+        (aichemeco_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    flagged = int(labels["shares_test_substrate"].sum())
+    assert flagged >= 3
+    assert report["rows_sharing_test_substrate"] == flagged
+    assert report["rows_scored"] == int(labels["scored"].sum()) == 1
+    assert not (labels["scored"] & labels["shares_test_substrate"]).any()
+
+
+def test_report_of_a_set_sharing_nothing_counts_zero(tmp_path: Path) -> None:
+    import json
+
+    raw, pinned = prepare_aichemeco(tmp_path)
+    run_aichemeco(tmp_path, raw, pinned)
+    report = json.loads(
+        (aichemeco_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    assert report["rows_sharing_test_substrate"] == 0
+    assert report["rows_scored"] == 4
+
+
+def test_aichemeco_config_without_a_test_stops_naming_adr_052(tmp_path: Path) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    del config["test"]
+    pinned.write_text(yaml.safe_dump(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="052"):
+        run_aichemeco(tmp_path, raw, pinned)
+    assert not aichemeco_out(tmp_path).exists()
+
+
+@pytest.mark.parametrize("not_a_test", ["jacs25", "aichemeco"])
+def test_aichemeco_whose_test_is_a_validation_set_stops(
+    tmp_path: Path, not_a_test: str
+) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    config = yaml.safe_load(pinned.read_text(encoding="utf-8"))
+    pinned.write_text(yaml.safe_dump({**config, "test": not_a_test}), encoding="utf-8")
+    with pytest.raises(ValueError, match="not the test set"):
+        run_aichemeco(tmp_path, raw, pinned)
+    assert not aichemeco_out(tmp_path).exists()
+
+
+def test_aichemeco_without_chemlex_labels_stops_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    (tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet").unlink()
+    with pytest.raises((FileNotFoundError, ValueError)):
+        run_aichemeco(tmp_path, raw, pinned)
+    assert not aichemeco_out(tmp_path).exists()
+
+
+def test_chemlex_keys_of_another_std_version_stop_the_stage(tmp_path: Path) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    write_chemlex_like(tmp_path, PIVALIC_ACID, CYCLOHEXYLAMINE, version="bh-mol-v2")
+    with pytest.raises(ValueError, match="bh-mol-v2"):
+        run_aichemeco(tmp_path, raw, pinned)
+    assert not aichemeco_out(tmp_path).exists()
+
+
+def test_chemlex_labels_are_read_for_their_key_columns_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spy on both parquet readers: every read of the Chemlex file names columns, never `label`."""
+    raw, pinned = prepare_aichemeco(tmp_path)
+    chemlex = str(tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet")
+    seen: list[set[str] | None] = []
+    real_read_table, real_read_parquet = pq.read_table, pd.read_parquet
+
+    def spy_table(source: object, *args: object, **kwargs: object) -> object:
+        columns = kwargs.get("columns", args[0] if args else None)
+        if str(source) == chemlex:
+            seen.append(None if columns is None else set(columns))  # type: ignore[call-overload]
+        return real_read_table(source, *args, **kwargs)  # type: ignore[arg-type]
+
+    def spy_pandas(path: object, *args: object, **kwargs: object) -> object:
+        columns = kwargs.get("columns")
+        if str(path) == chemlex:
+            seen.append(None if columns is None else set(columns))  # type: ignore[call-overload]
+        return real_read_parquet(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pq, "read_table", spy_table)
+    monkeypatch.setattr(pd, "read_parquet", spy_pandas)
+    run_aichemeco(tmp_path, raw, pinned)
+    assert seen
+    assert all(
+        columns == {"key_a_flat", "key_b_flat", "std_version"} for columns in seen
+    )
+
+
+S_PHENYLPROPANOIC_ACID = "C[C@H](c1ccccc1)C(=O)O"
+R_PHENYLPROPANOIC_ACID = "C[C@@H](c1ccccc1)C(=O)O"
+
+
+def test_chemlex_enantiomer_flags_an_aichemeco_acid_by_its_flat_key(
+    tmp_path: Path,
+) -> None:
+    """Chemlex holds (R)-2-phenylpropanoic acid, the set holds (S): same flat key, different stereo
+    key. The match is flat, so the (S) row is flagged; a benzoic acid row is not."""
+    assert flat_key(S_PHENYLPROPANOIC_ACID) == flat_key(R_PHENYLPROPANOIC_ACID)
+    assert stereo_key(S_PHENYLPROPANOIC_ACID) != stereo_key(R_PHENYLPROPANOIC_ACID)
+    write_chemlex_like(tmp_path, R_PHENYLPROPANOIC_ACID, CYCLOHEXYLAMINE)
+    rows = pd.DataFrame(
+        {
+            "key_a_flat": [
+                flat_key(S_PHENYLPROPANOIC_ACID),
+                flat_key(BENZOIC_ACID_OTHER_SPELLING),
+            ],
+            "key_b_flat": [flat_key("NCc1ccccc1")] * 2,
+            "key_a_stereo": [
+                stereo_key(S_PHENYLPROPANOIC_ACID),
+                stereo_key(BENZOIC_ACID_OTHER_SPELLING),
+            ],
+            "key_b_stereo": [stereo_key("NCc1ccccc1")] * 2,
+            "std_version": [STD.std_version] * 2,
+        }
+    )
+    config = yaml.safe_load(AICHEMECO_CONFIG.read_text(encoding="utf-8"))
+    args = argparse.Namespace(config=AICHEMECO_CONFIG, root=tmp_path, name="aichemeco")
+    rule = load_class(Path("configs/classes/amide_coupling.yml"))
+    shared = benchmark_script.shares_named_test_substrate(args, config, rule, rows)
+    assert shared.tolist() == [True, False]
+
+
+def test_report_counts_left_out_rows_apart_from_all_flagged_rows(
+    tmp_path: Path,
+) -> None:
+    """Benzoic acid in Chemlex flags four rows: three in class (left out of scoring) and the
+    out-of-class N,O-dimethylhydroxylamine amide, which would not have been scored anyway."""
+    import json
+
+    raw, pinned = prepare_aichemeco(tmp_path)
+    write_chemlex_like(tmp_path, BENZOIC_ACID_OTHER_SPELLING, CYCLOHEXYLAMINE)
+    run_aichemeco(tmp_path, raw, pinned)
+    labels = aichemeco_labels(tmp_path)
+    report = json.loads(
+        (aichemeco_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    flagged = labels["shares_test_substrate"]
+    assert report["rows_sharing_test_substrate"] == int(flagged.sum()) == 4
+    assert report["rows_left_out_for_test_substrate"] == int(
+        (flagged & labels["in_class"]).sum()
+    )
+    assert report["rows_left_out_for_test_substrate"] == 3
+
+
+def test_aichemeco_printed_line_counts_the_left_out_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw, pinned = prepare_aichemeco(tmp_path)
+    write_chemlex_like(tmp_path, BENZOIC_ACID_OTHER_SPELLING, CYCLOHEXYLAMINE)
+    capsys.readouterr()
+    run_aichemeco(tmp_path, raw, pinned)
+    assert "(3 left out for a test substrate)" in capsys.readouterr().out
+
+
+def test_aichemeco_sharing_nothing_leaves_out_zero_rows(tmp_path: Path) -> None:
+    import json
+
+    raw, pinned = prepare_aichemeco(tmp_path)
+    run_aichemeco(tmp_path, raw, pinned)
+    report = json.loads(
+        (aichemeco_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    assert report["rows_left_out_for_test_substrate"] == 0
+
+
 def test_in_class_row_whose_amine_has_two_nh_groups_is_not_scored() -> None:
     """`scored_rows` is in_class AND the single-group rule: piperazine carries two amine groups, so
     a row marked in class with it is still not scored (the group_fails half of ADR 050 item 2)."""
@@ -442,7 +720,11 @@ def test_in_class_row_whose_amine_has_two_nh_groups_is_not_scored() -> None:
             "in_class": [True, True],
         }
     )
-    assert benchmark_script.scored_rows(rows, rule).tolist() == [True, False]
+    none_shared = pd.Series([False, False])
+    assert benchmark_script.scored_rows(rows, rule, none_shared).tolist() == [
+        True,
+        False,
+    ]
 
 
 # --- jacs25 (BH validation set, ADR 046, ADR 049): made-up CSV, never the real file; written 2026-11-27 ---
@@ -547,6 +829,9 @@ def test_jacs25_report_counts_what_is_shared_and_what_is_scored(tmp_path: Path) 
     assert report["conditions_per_pair"] == {"1": 5}
     assert report["reactions_outside_single_site"] == 1  # 4-bromoaniline, free NH2
     assert report["rows_sharing_test_substrate"] == 2
+    assert (
+        report["rows_left_out_for_test_substrate"] == 2
+    )  # both in class, both single-site
     assert report["rows_scored"] == 2  # 4-bromoanisole (1) and 4-bromobenzonitrile (0)
     assert report["positive_share_scored"] == 0.5
 
@@ -677,8 +962,12 @@ def test_jacs25_with_nothing_scored_writes_counts_and_no_share(
     report = json.loads((jacs_out(tmp_path) / "labels.report.json").read_text())
     assert report["rows_scored"] == 0
     assert report["rows_sharing_test_substrate"] == 1
+    assert report["rows_left_out_for_test_substrate"] == 1
     assert report["positive_share_scored"] is None
-    assert "n/a" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "n/a" in printed
+    assert "(1 left out for a test substrate)" in printed
+    assert "JnJ25 substrate" not in printed
 
 
 def test_reading_jacs25_never_parses_a_line_of_another_source(

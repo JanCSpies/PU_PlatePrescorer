@@ -11,6 +11,8 @@ roles: [acid, amine]    # reactants[0] (sub_2_smiles) plays the class's first ro
 label_source: any_well
 # The amide validation set, read as often as needed and journalled each time (ADR 046).
 split: validation
+# Its rows sharing a substrate of this test are flagged and not scored (ADR 052, as ADR 049 for JACS.25).
+test: chemlex
 label_rule:
   positive_min_pct: 20
 # data/all_HTE_with_condition.csv of github.com/aichemeco/amide_coupling at commit

@@ -5,6 +5,105 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-01 — Stage S memory pilot, AIChemEco test overlap, ADR 052
+
+**Context.** Two reviews of the stage S design (pr-reviewer and Codex, `scratch/stage_s_review_20261130/`) found it
+not ready: beat rule details, ADR 008 item 6, the per-draw interface, the G code path, the binding of P, the
+stage E joins, memory. On 2026-11-30 I decided: spy alone must beat G, per class; conditions fixed once and
+equally weighted; a condition without both outcomes is skipped in a replicate; a replicate without a usable
+condition is discarded and counted; the lower end must be strictly above 0. ADR 008 item 6 stays the primary of
+the Chemlex test read, and ADR 051 sets only the validation measure. If the model does not beat G, that is a
+negative result and the plate fallback gets its own design and ADR. I rewrote the section "Stage S at full
+scale, and stage E" in `docs/design/modeling.md` (commit 76935d0). The Codex review also found that AIChemEco
+had no rule like ADR 049. I chose the same rule as for BH.
+
+**Done.**
+- Amide spy pilot, one out-of-fold fold, draw 0, 16 threads, CPU_Express. Job 475720, script
+  `scratch/stage_s_counts_20261130/claude/spy_pilot.py`, log
+  `scratch/stage_s_counts_20261130/claude/spy_cl_spy_475720.log`. Peak RSS from `getrusage`, MaxRSS from `sacct`.
+- AIChemEco against the Chemlex test substrates, counted twice and independently, on structure columns only (no
+  outcome column of either table). Claude: job 477906, `scratch/aichemeco_test_overlap_20261130/claude/count.py`,
+  output `count.out`. Codex: job 477633, `scratch/aichemeco_test_overlap_20261130/codex/`.
+- Code and ADR 052 (`docs/decisions/052-aichemeco-rows-that-share-a-chemlex-substrate-are-not-scored.md`),
+  tests first (chem-verifier).
+  - `configs/benchmarks/aichemeco.yml` gains `test: chemlex`.
+  - `role_keys` and `role_keys_from` moved unchanged from `scripts/library.py` to
+    `src/platepu/benchmarks/keys.py`.
+  - In `scripts/benchmark.py` the `any_well` path flags `shares_test_substrate` through `io.benchmark_labels` and
+    `role_keys`. It reads `key_a_flat`, `key_b_flat` and `std_version` only. `scored_rows(labels, rule, shared)`
+    is the one place the scored rule lives.
+  - The report gains `rows_sharing_test_substrate` (all flagged) and `rows_left_out_for_test_substrate`
+    (scorable without the flag, flagged), for AIChemEco and JACS.25.
+  - Tests: new `tests/test_benchmark_keys.py`, changed `tests/test_benchmark_script.py`. They include a
+    (R)/(S)-2-phenylpropanoic acid case (flat key equal, stereo key not) and a spy that the Chemlex file is read
+    for exactly three columns. One verifier assertion was wrong (8 label rows expected; the 8 wells are 6
+    reactions). I corrected it.
+  - Reviews. pr-reviewer: no blocker. MAJOR: I had edited the committed ADR 051. I reverted it. Minors fixed.
+    Codex: MAJOR, count only rows that were scorable before, so `rows_left_out_for_test_substrate`. Minors
+    (flat-versus-stereo test, exact projection, stage E join on scored rows) fixed.
+- Rerun on Reaction, job 480195, `scratch/adr052_run_20261201/run.sbatch`:
+  `scripts/benchmark.py aichemeco ROOT RAW`. The old table moved aside to
+  `derived/private/benchmarks/aichemeco.pre-adr052-20261201`. Nothing deleted. Comparison:
+  `scratch/adr052_run_20261201/same_labels.py`, which reads every column except `label`.
+- Gates: `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest`.
+
+**Result.** Spy pilot (job 475720).
+
+| quantity | value |
+|---|---:|
+| pair_matrix, float64, 1,364,622 × 4,096 | 44.72 GB, 18.8 s |
+| fold train copy, 1,091,697 × 4,096 | 35.77 GB |
+| fit | 348.7 s |
+| predict, 272,925 held-out rows | 0.8 s |
+| peak RSS (`getrusage`) | 98.30 GB |
+| MaxRSS (`sacct`) | 93.7 GB |
+| earlier prediction | about 100 GB, 309 s |
+| full amide stage S, 16 threads, draws in sequence | about 6.6 h (was 6.1 h) |
+
+The extra 0.5 h is 5 folds × 40 s × 8 draws, about 27 min. The out-of-fold amide fits stay above the 75 GB CPU cap,
+so they run on CPU_Express. This is written into `modeling.md` item 10, not into ADR 051, which is accepted. The
+job waited about one day in the queue. Our jobs carry Slurm priority 1, other users' jobs 100,000, all factors
+0, account (null). I chose to let them wait.
+
+AIChemEco against Chemlex (job 477906 and job 477633; the two counts agree on every number). `std_version` is '2'
+on both sides.
+
+| quantity | value |
+|---|---:|
+| Chemlex distinct flat acids / amines | 260 / 180 |
+| AIChemEco scored acids shared, flat key | 4 of 63 |
+| of these, also on the stereo key | 3 |
+| AIChemEco scored amines shared, flat key | 1 of 65 |
+| of these, also on the stereo key | 0 |
+| shared across roles | 0 |
+| all rows flagged | 1,595 of 46,212 |
+| scored rows flagged | 1,518 of 42,845 |
+| scored pairs touched | 21 of 581 |
+| conditions touched | 94 of 95 |
+| after the cut: rows / pairs | 41,327 / 560 |
+| after the cut: acids / amines / conditions | 59 / 64 / 95 |
+
+The one shared amine, 3-methylmorpholine, matches only on the flat key.
+
+Rerun (job 480195): `aichemeco: 46,212 reactions, 632 pairs, 41,327 scored (1,518 left out for a test
+substrate), 96.0% of in-class pairs positive`. `same_labels.py`: the new columns are the old ones plus
+`shares_test_substrate`; every old column except `scored` is equal; new `scored` = old `scored` and not the flag.
+Report: `rows_scored` 41,327, `rows_sharing_test_substrate` 1,595, `rows_left_out_for_test_substrate` 1,518.
+Gates: pytest 1,711 passed, 1 skipped; ruff, format and mypy src clean.
+
+Validation read log (ADR 046 point 7): this run printed the in-class pair positive share, 96.0 %, unchanged from
+2026-11-27. It rebuilt a label table. It was not a model read.
+
+**Interpretation.** The cut is small, 1,518 of 42,845 scored rows (3.5 %), and both classes now follow one rule.
+The peak memory of one amide fold is 98.30 GB, above the 75 GB CPU cap, so amide stage S needs CPU_Express. Stage F is not rebuilt. Its table holds the substrates of the old scored rows, a superset of the new
+ones, and its report still names the sha256 of the pre-ADR-052 labels. I record it here so the provenance gap is
+visible.
+
+**Next.** Stage S code, tests first (chem-verifier), from `modeling.md` "Stage S at full scale, and stage E".
+`scripts/benchmark.py` is 387 lines and is the next split candidate.
+
+---
+
 ## 2026-11-30 — Stage F at full scale for both classes
 
 **Context.** I built stage F in October for amide only, with a Chemlex split as its validation input. Since

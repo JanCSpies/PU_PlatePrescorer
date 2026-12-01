@@ -789,6 +789,13 @@ One well has a malformed `condition_SMILES`. `train_or_test` is the authors' spl
    and the well-level ROC-AUC TACIT reports. The stage 7b table is unchanged; this is computed at
    evaluation.
 
+8. **Rows sharing a Chemlex substrate are not scored** (agreed with Luka 2026-11-30, ADR 052, extending
+   ADR 049 to this set). A row whose acid or amine has the flat InChIKey of a Chemlex substrate of the same
+   role is flagged `shares_test_substrate`; `scored` = in class, inside the single-group rule, and not
+   flagged. The Chemlex keys are read through `io.benchmark_labels` (`key_*_flat`, `std_version` only), the
+   test named by `test: chemlex` in `configs/benchmarks/aichemeco.yml`. Counted 2026-12-01: 1,518 of 42,845
+   scored rows (4 acids, 1 amine on flat keys), leaving 41,327 rows, 560 pairs and all 95 conditions.
+
 The first look at the file, on 2026-11-27, printed one whole row by mistake while checking the
 download (its yield among it), before the overlap count; it is logged as the first read.
 
