@@ -211,7 +211,10 @@ def test_check_rows_swapped_roles_are_another_pair() -> None:
 
 
 def structure() -> pd.DataFrame:
-    return scored_rows(("a1", "b1", "c1"), ("a2", "b2", "c1"))
+    """The scored rows with the flat keys the structure read carries (equal to the stereo keys)."""
+    return scored_rows(("a1", "b1", "c1"), ("a2", "b2", "c1")).assign(
+        key_a_flat=["a1", "a2"], key_b_flat=["b1", "b2"]
+    )
 
 
 def labelled(label: object, rows: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -263,3 +266,13 @@ def test_check_labels_with_a_row_more_than_the_structure_raises() -> None:
     extra = pd.concat([structure(), structure().iloc[[0]]], ignore_index=True)
     with pytest.raises(ValueError, match="structure"):
         check_labels(labelled([True, False, True], extra), structure())
+
+
+@pytest.mark.parametrize("column", ["key_a_flat", "key_b_flat"])
+def test_check_labels_with_a_flat_key_that_differs_from_the_structure_raises(
+    column: str,
+) -> None:
+    """Stereo keys and conditions agree; only the flat key of one row moved."""
+    rows = structure().assign(**{column: ["a1", "other"]})
+    with pytest.raises(ValueError, match="structure"):
+        check_labels(labelled([True, False], rows), structure())

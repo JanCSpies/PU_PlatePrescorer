@@ -233,6 +233,16 @@ def role_provenance(
     }
 
 
+def one_per_flat(rows: pd.DataFrame, stereo: str, flat: str) -> list[str]:
+    """One stereo key per flat identity (the first in sorted order), sorted.
+
+    The fingerprints are chirality-blind, so two stereo variants are one row of features; kept
+    both, they could sit on both sides of a fold and in the bootstrap as two substrates.
+    """
+    first = rows.sort_values(stereo).drop_duplicates(flat)
+    return sorted(first[stereo])
+
+
 def library_provenance(
     positives: pd.DataFrame,
     library: pd.DataFrame,
@@ -242,7 +252,8 @@ def library_provenance(
 ) -> dict[str, dict[str, float | int]]:
     """Per role, literature-only substrates of P against library-only ones (ADR 008 item 7.1).
 
-    On flat keys: a library compound whose flat key P reports is in neither population.
+    On flat keys: a library compound whose flat key P reports is in neither population, and each
+    population holds one row per flat identity.
     """
     result = {}
     for role, side in ((rule.role_a, "a"), (rule.role_b, "b")):
@@ -250,9 +261,10 @@ def library_provenance(
         reported = positives[[f"key_{side}_stereo", f"key_{side}_flat"]]
         literature = reported[~reported[f"key_{side}_flat"].isin(set(mine["key_flat"]))]
         in_p = set(reported[f"key_{side}_flat"])
+        only_library = mine[~mine["key_flat"].isin(in_p)]
         result[role] = role_provenance(
-            sorted(set(literature[f"key_{side}_stereo"])),
-            sorted(set(mine.loc[~mine["key_flat"].isin(in_p), "key_stereo"])),
+            one_per_flat(literature, f"key_{side}_stereo", f"key_{side}_flat"),
+            one_per_flat(only_library, "key_stereo", "key_flat"),
             substrates,
             settings.block,
             ProvenanceSettings(settings.seed, settings.repeats, settings.resamples),

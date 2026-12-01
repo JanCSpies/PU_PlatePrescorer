@@ -325,7 +325,13 @@ def write_case(root: Path, case: Case, left_out: int = LEFT_OUT) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     labels.to_parquet(folder / "labels.parquet")
     (folder / "labels.report.json").write_text(
-        json.dumps({"rows_left_out_for_test_substrate": left_out}), encoding="utf-8"
+        json.dumps(
+            {
+                "rows_left_out_for_test_substrate": left_out,
+                "table_sha256": sha256(folder / "labels.parquet"),
+            }
+        ),
+        encoding="utf-8",
     )
     scores = root / "private" / "scores" / case.name
     scores.mkdir(parents=True, exist_ok=True)
@@ -358,6 +364,10 @@ def write_case(root: Path, case: Case, left_out: int = LEFT_OUT) -> None:
                 "features_sha256": features_hash,
                 "unlabeled_sha256": UNLABELED_HASHES,
                 "table_sha256": sha256(scores / "baselines.parquet"),
+                "labels": {
+                    "path": f"private/benchmarks/{case.bench}/labels.parquet",
+                    "sha256": sha256(folder / "labels.parquet"),
+                },
                 "overlap": OVERLAP,
                 "mean_heavy_atoms": MEAN_HEAVY_ATOMS,
                 "adversarial": adversarial_for(case),
@@ -411,11 +421,26 @@ def rebind(path: Path) -> None:
     )
 
 
+def rebind_labels(path: Path) -> None:
+    """Make the labels report and every S1 report name the labels file's bytes as they are now."""
+    here = sha256(path)
+    report = path.with_suffix(".report.json")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    report.write_text(json.dumps(data | {"table_sha256": here}), encoding="utf-8")
+    root = path.parents[3]
+    for s1 in (root / "private" / "scores").glob("*/baselines.report.json"):
+        data = json.loads(s1.read_text(encoding="utf-8"))
+        data["labels"]["sha256"] = here
+        s1.write_text(json.dumps(data), encoding="utf-8")
+
+
 def rewrite(path: Path, change: Callable[[pd.DataFrame], pd.DataFrame]) -> None:
     """Rewrite a table; a score table stays bound to its report, so only the change is tested."""
     pd.read_parquet(path).pipe(change).to_parquet(path)
     if path.with_suffix(".report.json").exists() and "/scores/" in str(path):
         rebind(path)
+    if path.name == "labels.parquet":
+        rebind_labels(path)
 
 
 def scores_file(root: Path, case: Case, stem: str) -> Path:
@@ -559,15 +584,21 @@ def test_labels_are_read_once_with_exactly_the_seven_columns_after_the_scores(
 def test_the_label_free_structure_of_the_labels_is_read_before_the_label(
     amide_root: tuple[Path, Case], spy: ReadSpy
 ) -> None:
-    """Every earlier read of labels.parquet names columns, and none of them is ``label``."""
+    """Every earlier read of the labels names columns, and none of them is ``label``.
+
+    Since the Codex re-check of 2026-12-01 the structure is parsed from the same byte snapshot as
+    the labels (so both reads see one generation by construction); a snapshot read has no path."""
     root, case = amide_root
     run(root, case)
     by_path = [
         (index, columns)
         for index, (path, columns) in enumerate(spy.calls)
-        if path.endswith("labels.parquet")
+        if path.endswith("labels.parquet") or "BytesIO" in path
     ]
-    assert by_path, "no label-free read of the labels file came first"
+    by_path = [
+        (index, columns) for index, columns in by_path if "label" not in (columns or [])
+    ]
+    assert by_path, "no label-free read of the labels came first"
     assert all(columns is not None and "label" not in columns for _, columns in by_path)
     structure = {"key_a_stereo", "key_b_stereo", "key_a_flat", "key_b_flat"}
     assert any(structure | {"condition", "scored"} <= set(c or []) for _, c in by_path)
@@ -1481,3 +1512,135 @@ def test_jacs25_report_copies_its_roles_adversarial_from_s1(
     assert set(report["adversarial"]) == {"electrophile", "amine"}
     assert report["adversarial"] == adversarial_for(case)
     assert report["mean_heavy_atoms"] == MEAN_HEAVY_ATOMS
+
+
+# --- one generation of labels, across the stages (Codex review, 2026-12-01) -------------------
+
+
+def test_labels_file_replaced_between_the_snapshot_and_the_structure_read_raises_before_the_label(
+    amide_root: tuple[Path, Case], spy: ReadSpy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The structure read (``platepu.score.sets.read_validation``) sees the new file; only a column
+    nobody reads moved, so only the comparison with the snapshot can notice, before any label parse."""
+    root, case = amide_root
+    from platepu.score import sets
+
+    real = sets.read_validation
+    path = labels_file(root, case)
+    # The replacement is built before the run, so the spy sees only the run's own reads.
+    other = path.with_name("other.parquet")
+    pd.read_parquet(path).assign(conversion_mean=99.0).to_parquet(other)
+    replacement = other.read_bytes()
+    other.unlink()
+    spy.calls.clear()
+
+    def read_then_replace(*args: Any, **kwargs: Any) -> Any:
+        table = real(*args, **kwargs)
+        path.write_bytes(replacement)
+        return table
+
+    monkeypatch.setattr(sets, "read_validation", read_then_replace)
+    fail_with(root, case, spy, "changed while the run read it")
+    assert not report_path(root, case).exists()
+
+
+def test_labels_report_naming_another_table_raises_naming_table_sha256(
+    amide_root: tuple[Path, Case], spy: ReadSpy
+) -> None:
+    root, case = amide_root
+    edit_report(
+        labels_file(root, case).with_suffix(".report.json"), table_sha256="9" * 64
+    )
+    fail_with(root, case, spy, "table_sha256")
+
+
+def test_labels_report_without_table_sha256_raises_naming_table_sha256(
+    amide_root: tuple[Path, Case], spy: ReadSpy
+) -> None:
+    root, case = amide_root
+    report = labels_file(root, case).with_suffix(".report.json")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    del data["table_sha256"]
+    report.write_text(json.dumps(data), encoding="utf-8")
+    fail_with(root, case, spy, "table_sha256")
+
+
+def test_s1_scored_other_labels_than_the_snapshot_raises_naming_labels_and_baselines(
+    amide_root: tuple[Path, Case], spy: ReadSpy
+) -> None:
+    root, case = amide_root
+    report = scores_file(root, case, "baselines").with_suffix(".report.json")
+    labels = json.loads(report.read_text(encoding="utf-8"))["labels"]
+    edit_report(report, labels=labels | {"sha256": "9" * 64})
+    fail_with(root, case, spy, r"(?s)(?=.*labels)(?=.*baselines)")
+
+
+def test_labels_rewritten_after_both_stages_ran_raises_before_the_label_is_read(
+    amide_root: tuple[Path, Case], spy: ReadSpy
+) -> None:
+    """A labels file that is no longer the one benchmark.py wrote and S1 scored."""
+    root, case = amide_root
+    path = labels_file(root, case)
+    pd.read_parquet(path).assign(conversion_mean=99.0).to_parquet(path)
+    spy.calls.clear()
+    fail_with(root, case, spy, "table_sha256")
+
+
+def test_a_missing_labels_report_is_not_the_first_error_when_a_score_check_fails(
+    amide_root: tuple[Path, Case], spy: ReadSpy
+) -> None:
+    """labels.report.json holds outcome-derived shares; it is read only after the label-free checks."""
+    root, case = amide_root
+    labels_file(root, case).with_suffix(".report.json").unlink()
+    rewrite(
+        scores_file(root, case, SPY),
+        lambda t: t.drop(t.index[(t["score_set"] == "validation")][0]),
+    )
+    fail_with(root, case, spy, SPY)
+
+
+def test_a_missing_labels_report_is_not_the_first_error_when_a_row_check_fails(
+    amide_root: tuple[Path, Case], spy: ReadSpy
+) -> None:
+    root, case = amide_root
+    labels_file(root, case).with_suffix(".report.json").unlink()
+    path = labels_file(root, case)
+    pd.concat([pd.read_parquet(path)] * 2, ignore_index=True).to_parquet(path)
+    spy.calls.clear()
+    fail_with(root, case, spy, "c1")
+
+
+def test_a_missing_labels_report_is_not_the_first_error_when_a_stratum_check_fails(
+    amide_root: tuple[Path, Case], spy: ReadSpy
+) -> None:
+    root, case = amide_root
+    labels_file(root, case).with_suffix(".report.json").unlink()
+    rewrite(features_file(root, case), lambda t: t[t["key_stereo"] != "b2"])
+    rebind_features(root, case)
+    fail_with(root, case, spy, "b2")
+
+
+# --- an undefined pair-level AUC does not stop stage E ----------------------------------------
+
+
+def test_every_pair_positive_on_some_condition_gives_a_null_pair_level_and_a_full_report(
+    tmp_path: Path,
+) -> None:
+    """c1 makes a1b1, a1b2 positive, c2 makes a2b1, a2b2 positive: every pair is positive somewhere,
+    so no negative pair is left to rank, while each condition still holds both outcomes
+    (spy: c1 AUC 1, c2 AUC 0, primary 1/2)."""
+    root, case = tmp_path / "derived", amide()
+    case.labels = [
+        ("c1", "a1", "b1", True, True), ("c1", "a1", "b2", True, True),
+        ("c1", "a2", "b1", False, True), ("c1", "a2", "b2", False, True),
+        ("c2", "a2", "b1", True, True), ("c2", "a2", "b2", True, True),
+        ("c2", "a1", "b1", False, True), ("c2", "a1", "b2", False, True),
+    ]  # fmt: skip
+    write_case(root, case)
+    module = importlib.import_module("evaluate")
+    module.main([case.name, str(root), "--validation", case.bench])
+    report = no_nan(report_path(root, case).read_text(encoding="utf-8"))
+    assert set(report["pair_level"]) == {SPY, SIZE, NAIVE, "B1", "B7"}
+    assert all(value is None for value in report["pair_level"].values())
+    assert report["models"][SPY]["value"] == pytest.approx(0.5)
+    assert report["beat"]["model"] == SPY

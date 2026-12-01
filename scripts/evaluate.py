@@ -27,6 +27,7 @@ import pyarrow.parquet as pq
 from platepu.evaluate.checks import (
     STEREO,
     check_inputs,
+    check_label_generation,
     check_labels,
     check_models,
     check_rows,
@@ -193,11 +194,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise ValueError(f"{args.validation}: no labels at {labels_path}")
     # One snapshot of the labels: its hash is reported and the outcomes are parsed from it.
     snapshot = labels_path.read_bytes()
-    validation = read_validation_pairs(args.root, args.name, args.validation)
+    digest = hashlib.sha256(snapshot).hexdigest()
+    validation = read_validation_pairs(args.root, args.name, args.validation, snapshot)
+    if labels_path.read_bytes() != snapshot:
+        raise ValueError(f"{labels_path} changed while the run read it; run it again")
     check_rows(validation.rows, within)
     pairs = set(validation.pairs[STEREO].itertuples(index=False, name=None))
     scores = read_scores(args.root, args.name, config, pairs)
-    left_out = read_report(labels_path.with_suffix(".report.json"), args.validation)
     column = config.strata.get(args.name)
     by_stratum = (
         None
@@ -210,7 +213,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             scores.inputs["features_sha256"],
         )
     )
-    # Every check above is label-free; the label is read only from here on.
+    # The benchmark's report holds outcome-derived shares, so it is opened after the label-free
+    # checks; its table_sha256 must name the snapshot.
+    left_out = read_report(labels_path.with_suffix(".report.json"), args.validation)
+    check_label_generation(left_out, scores.s1, digest, args.validation)
+    # Every check above is label-free; the label is parsed only from here on.
     rows = read_labels(labels_path, validation.rows, snapshot)
     report = {
         "stage": "evaluate",
@@ -218,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "validation": args.validation,
         "labels": {
             "path": str(labels_path.relative_to(args.root)),
-            "sha256": hashlib.sha256(snapshot).hexdigest(),
+            "sha256": digest,
         },
         "measure": config.measure[args.validation],
         "rows": len(rows),

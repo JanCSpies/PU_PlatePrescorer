@@ -19,8 +19,10 @@ Decision pinned in test_bootstrap_interval_covers_all_repeats: repeat r uses see
 """
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 from sklearn.metrics import roc_auc_score
 
@@ -282,3 +284,67 @@ def test_provenance_of_two_identical_classes_is_about_half():
         result.ci_high,
     ):
         assert figure == pytest.approx(0.5, abs=0.1)
+
+
+# --- one stereo key per flat key in the adversarial populations (Codex review, 2026-12-01) -----
+
+
+def _capture_populations(
+    monkeypatch: pytest.MonkeyPatch,
+    positives: pd.DataFrame,
+    library: pd.DataFrame,
+) -> dict[str, dict[str, float | int]]:
+    """Run ``library_provenance`` with ``role_provenance`` replaced by a recorder of its two lists."""
+
+    def record(literature, library_keys, substrates, block, settings):
+        return {
+            "literature": literature,
+            "library": library_keys,
+            "n_literature": len(literature),
+            "n_library": len(library_keys),
+        }
+
+    monkeypatch.setattr(axes, "role_provenance", record)
+    rule = SimpleNamespace(role_a="acid", role_b="amine")
+    settings = SimpleNamespace(block="morgan_near", seed=1, repeats=1, resamples=1)
+    return axes.library_provenance(positives, library, None, rule, settings)  # type: ignore[arg-type]
+
+
+def _positives(acids: list[tuple[str, str]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "key_a_stereo": [stereo for stereo, _ in acids],
+            "key_a_flat": [flat for _, flat in acids],
+            "key_b_stereo": "N1",
+            "key_b_flat": "N",
+        }
+    )
+
+
+def _library(rows: list[tuple[str, str, str]]) -> pd.DataFrame:
+    return pd.DataFrame(rows, columns=["role", "key_stereo", "key_flat"])
+
+
+def test_two_stereo_variants_of_one_literature_acid_enter_the_fit_once(monkeypatch):
+    """P reports X1 and X1s, one flat substrate X; fingerprints are chirality-blind, so only the
+    first in sorted order, X1, is kept, and n_literature counts the flat identity once."""
+    positives = _positives([("X1s", "X"), ("X1", "X"), ("W1", "W")])
+    library = _library([("acid", "W1", "W"), ("acid", "Z1", "Z"), ("amine", "M1", "M")])
+    acid = _capture_populations(monkeypatch, positives, library)["acid"]
+    assert acid["literature"] == ["X1"]
+    assert acid["n_literature"] == 1
+
+
+def test_two_stereo_variants_of_one_library_only_acid_enter_the_fit_once(monkeypatch):
+    positives = _positives([("X1", "X")])
+    library = _library(
+        [
+            ("acid", "Y1s", "Y"),
+            ("acid", "Y1", "Y"),
+            ("acid", "Z1", "Z"),
+            ("amine", "M1", "M"),
+        ]
+    )
+    acid = _capture_populations(monkeypatch, positives, library)["acid"]
+    assert acid["library"] == ["Y1", "Z1"]
+    assert acid["n_library"] == 2

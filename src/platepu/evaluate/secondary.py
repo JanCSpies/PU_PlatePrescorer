@@ -12,7 +12,9 @@ from platepu.evaluate.bootstrap import measure, panel
 from platepu.evaluate.checks import STEREO
 
 
-def pair_level(rows: pd.DataFrame, scores: dict[str, np.ndarray]) -> dict[str, float]:
+def pair_level(
+    rows: pd.DataFrame, scores: dict[str, np.ndarray]
+) -> dict[str, float | None]:
     """Pooled AUC over the scored pairs; a pair is positive when any of its conditions is.
 
     ``scores`` are aligned with ``rows``; a pair's score is the same on each of its rows.
@@ -24,6 +26,10 @@ def pair_level(rows: pd.DataFrame, scores: dict[str, np.ndarray]) -> dict[str, f
         {"label": "any", **{name: "first" for name in scores}}
     )
     positive = pairs["label"].to_numpy(dtype=bool)
+    if positive.all() or not positive.any():
+        # Every pair on one side of the any-condition label: the secondary AUC is undefined, and
+        # that must not stop the primary measure from being reported.
+        return dict.fromkeys(scores)
     unit = np.ones(len(pairs))
     return {
         name: weighted_auc(positive, pairs[name].to_numpy(dtype=np.float64), unit)

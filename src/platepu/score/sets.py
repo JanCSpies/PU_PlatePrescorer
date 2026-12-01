@@ -44,8 +44,12 @@ class ValidationPairs:
     configs: list[Path]
 
 
-def read_validation_pairs(root: Path, name: str, validation: str) -> ValidationPairs:
+def read_validation_pairs(
+    root: Path, name: str, validation: str, snapshot: bytes | None = None
+) -> ValidationPairs:
     """The scored validation pairs, resolved by name first, so a test set never opens.
+
+    ``snapshot``: the labels file's bytes, when the caller parses its labels from them too (E).
 
     Raises:
         ValueError: from ``io.benchmark_labels`` (not this class's validation set), or no row is
@@ -53,7 +57,10 @@ def read_validation_pairs(root: Path, name: str, validation: str) -> ValidationP
     """
     labels_path = benchmark_labels(root, validation, name, "validation")
     labels = read_validation(
-        labels_path, [*VALIDATION_COLUMNS, "condition"], f"{validation} labels"
+        labels_path,
+        [*VALIDATION_COLUMNS, "condition"],
+        f"{validation} labels",
+        snapshot,
     )
     rows = labels[labels["scored"].to_numpy()]
     if rows.empty:

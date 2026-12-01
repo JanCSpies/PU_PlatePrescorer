@@ -49,7 +49,7 @@ from platepu.ingest.aichemeco import condition_ids, read_aichemeco
 from platepu.ingest.bh_hte import authors_labels, read_bh_hte
 from platepu.ingest.chemlex import load_chemlex, splits_from_table
 from platepu.ingest.record import records_to_table
-from platepu.io import benchmark_labels, source_dir, write_report, write_table
+from platepu.io import benchmark_labels, sha256, source_dir, write_report, write_table
 from platepu.positives.build import group_fails
 from platepu.standardise.molecule import StdConfig, load_std_config
 
@@ -376,6 +376,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     out = args.root / "private" / "benchmarks" / args.name
     table = pa.Table.from_pandas(labels, preserve_index=False)
     write_table(table, out / "labels.parquet", root=args.root)
+    # The bytes just written, so a later reader can tell this report's table from another.
+    counts["table_sha256"] = sha256(out / "labels.parquet")
     report = {"stage": "benchmark", "benchmark": args.name, "class": config["class"]}
     report |= counts | {"seconds": round(time.perf_counter() - start, 1)}
     configs = [args.config, class_path, args.standardise]

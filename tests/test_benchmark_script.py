@@ -994,3 +994,32 @@ def test_reading_jacs25_never_parses_a_line_of_another_source(
     module.authors_labels(raw, name="jacs25")
     assert parsed
     assert all(set(table["Source"]) == {"Merck 2025"} for table in parsed)
+
+
+# --- the report names the labels file it was written with (Codex review, 2026-12-01) ---------
+
+
+def test_aichemeco_report_names_the_labels_file_by_table_sha256(tmp_path: Path) -> None:
+    import json
+
+    from platepu.io import sha256
+
+    raw, pinned = prepare_aichemeco(tmp_path)
+    run_aichemeco(tmp_path, raw, pinned)
+    report = json.loads(
+        (aichemeco_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    assert report["table_sha256"] == sha256(aichemeco_out(tmp_path) / "labels.parquet")
+
+
+def test_jacs25_report_names_the_labels_file_by_table_sha256(tmp_path: Path) -> None:
+    import json
+
+    from platepu.io import sha256
+
+    raw, pinned = prepare_jacs(tmp_path)
+    run_jacs(tmp_path, raw, pinned)
+    report = json.loads(
+        (jacs_out(tmp_path) / "labels.report.json").read_text(encoding="utf-8")
+    )
+    assert report["table_sha256"] == sha256(jacs_out(tmp_path) / "labels.parquet")

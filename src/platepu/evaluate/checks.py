@@ -94,10 +94,31 @@ def check_labels(labelled: pd.DataFrame, structure: pd.DataFrame) -> None:
         pd.api.types.is_bool_dtype(label) or str(label.dtype) == "boolean"
     ):
         raise ValueError("a scored row's label is null or not bool")
-    columns = [*STEREO, "condition"]
+    columns = [*STEREO, "key_a_flat", "key_b_flat", "condition"]
     mine = sorted(labelled[columns].astype(str).itertuples(index=False, name=None))
     theirs = sorted(structure[columns].astype(str).itertuples(index=False, name=None))
     if mine != theirs:
         raise ValueError(
             "the label read gave other scored rows than the structure read"
         )
+
+
+def check_label_generation(
+    labels_report: Mapping[str, object],
+    s1: Mapping[str, object],
+    digest: str,
+    name: str,
+) -> None:
+    """The benchmark's report and S1 must both name the labels snapshot E is about to parse.
+
+    Raises:
+        ValueError: the benchmark report's ``table_sha256`` or S1's ``labels.sha256`` is missing
+            or is not ``digest``.
+    """
+    if labels_report.get("table_sha256") != digest:
+        raise ValueError(
+            f"{name}: its report's table_sha256 is not the labels read now"
+        )
+    labels = s1.get("labels")
+    if not isinstance(labels, Mapping) or labels.get("sha256") != digest:
+        raise ValueError("baselines: S1 scored other labels than the ones read now")

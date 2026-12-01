@@ -162,3 +162,29 @@ def test_pooled_strata_use_one_auc_per_stratum() -> None:
     models = result["aniline"]["models"]
     assert models["spy"] == {"value": pytest.approx(1.0), "n_conditions": 1}  # type: ignore[index]
     assert models["reverse"] == {"value": pytest.approx(0.0), "n_conditions": 1}  # type: ignore[index]
+
+
+# --- an undefined pair-level AUC is None, not an error (Codex review, 2026-12-01) --------------
+
+
+def test_pair_level_is_none_when_every_pair_is_positive_on_some_condition() -> None:
+    """The toy panel with a2b1 positive on c1: all four pairs positive, no negative to rank."""
+    rows = toy_rows().assign(
+        label=lambda t: (
+            t["label"] | ((t["condition"] == "c1") & (t["key_b_stereo"] == "b1"))
+        )
+    )
+    assert pair_level(rows, toy_scores()) == {
+        "spy": None,
+        "constant": None,
+        "reverse": None,
+    }
+
+
+def test_pair_level_is_none_when_no_pair_is_positive_on_any_condition() -> None:
+    rows = toy_rows().assign(label=False)
+    assert pair_level(rows, toy_scores()) == {
+        "spy": None,
+        "constant": None,
+        "reverse": None,
+    }
