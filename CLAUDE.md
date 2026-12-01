@@ -70,7 +70,7 @@ The prototype became unreadable through leftover files. These rules prevent it.
 
 - **Stages talk through tables, not through each other.** Each stage reads one table and writes
   one table. Imports go one way only: ingest → reactions → classify → standardise → positives /
-  benchmarks / library → features, with `io` below all. A module never imports from a later stage; no circular
+  benchmarks / library → features → score → evaluate, with `io` below all. A module never imports from a later stage; no circular
   imports.
 - **Separate I/O from chemistry.** Reading and writing files happens at the edges (adapters,
   scripts). Chemistry functions take values and return values; they never open files or read
@@ -157,7 +157,8 @@ The prototype became unreadable through leftover files. These rules prevent it.
 ## 10. Layout (only what exists — update in the same commit when it changes)
 
     src/platepu/      package, one subpackage per stage: ingest/, reactions/ (smiles, mapping, clean),
-                      classify/, standardise/, positives/, benchmarks/, library/, features/, score/;
+                      classify/, standardise/, positives/, benchmarks/, library/, features/, score/,
+                      evaluate/ (stage E, the only stage that reads a validation label);
                       io/ writes outputs (tables, paths, report) and records freezes (manifest, digest)
     tests/            tests for every module
     docs/design/      rebuild plan and stage designs; rebuild.md holds the target layout
