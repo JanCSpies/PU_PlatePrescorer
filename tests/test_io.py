@@ -532,3 +532,15 @@ def test_benchmark_name_that_is_a_path_is_refused(tmp_path: Path, name: str) -> 
     """A path as the name could let the YAML check and the label table name two different sets."""
     with pytest.raises(ValueError, match="not a benchmark name"):
         io_module.benchmark_labels(tmp_path, name, "amide_coupling", "validation")
+
+
+def test_read_validation_refuses_scored_in_the_columns_it_is_given(
+    tmp_path: Path,
+) -> None:
+    """read_validation adds ``scored`` itself; a caller who lists it has misread the contract."""
+    from platepu.io import read_validation
+
+    path = tmp_path / "labels.parquet"
+    pd.DataFrame({"key": ["a"], "scored": [True]}).to_parquet(path)
+    with pytest.raises(ValueError, match="scored"):
+        read_validation(path, ["key", "scored"], "the labels")

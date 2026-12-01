@@ -115,3 +115,24 @@ def read_table(path: Path, columns: list[str], what: str) -> pd.DataFrame:
     if absent:
         raise ValueError(f"{what} lacks column(s) {absent}: {path}")
     return pd.read_parquet(path, columns=columns)
+
+
+def read_validation(path: Path, columns: list[str], what: str) -> pd.DataFrame:
+    """A validation label table read with ``columns`` plus ``scored``, whose ``scored`` is bool.
+
+    One function because stage F and stage S2b read the same table (ADR 050 item 2, ADR 051): the
+    ``scored`` column is decided once, by ``scripts/benchmark.py``, and every reader keeps the rows
+    where it is true. All rows are returned, so a reader can count what it left out.
+
+    Raises:
+        ValueError: from ``read_table``; or ``scored`` is not bool. A nullable or numeric mask would
+            drop an unknown row as if it were unscored.
+    """
+    if "scored" in columns:
+        raise ValueError(
+            "read_validation adds `scored` itself; leave it out of `columns`"
+        )
+    labels = read_table(path, [*columns, "scored"], what)
+    if labels["scored"].dtype != bool:
+        raise ValueError(f"{path}: scored is {labels['scored'].dtype}, not bool")
+    return labels

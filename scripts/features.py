@@ -28,7 +28,13 @@ from platepu.features.substrate import (
     load_feature_config,
     substrate_table,
 )
-from platepu.io import benchmark_labels, read_table, sha256, write_report, write_table
+from platepu.io import (
+    benchmark_labels,
+    read_validation,
+    sha256,
+    write_report,
+    write_table,
+)
 
 
 def to_arrow(table: pd.DataFrame, widths: dict[str, int]) -> pa.Table:
@@ -97,7 +103,6 @@ VALIDATION_COLUMNS = [
     "key_b_flat",
     "std_version",
     "licence",
-    "scored",
 ]
 
 
@@ -144,10 +149,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     rule = load_class(class_path)
     config = load_feature_config(config_path, args.name)
     labels_path = benchmark_labels(args.root, args.validation, rule.name, "validation")
-    labels = read_table(labels_path, VALIDATION_COLUMNS, f"{args.validation} labels")
-    # A nullable or non-bool mask would drop an unknown row as if it were unscored.
-    if labels["scored"].dtype != bool:
-        raise ValueError(f"{labels_path}: scored is {labels['scored'].dtype}, not bool")
+    labels = read_validation(
+        labels_path, VALIDATION_COLUMNS, f"{args.validation} labels"
+    )
     validation = labels[labels["scored"]]
     positives = pd.read_parquet(
         args.root / "positives" / args.name / "positives.parquet"

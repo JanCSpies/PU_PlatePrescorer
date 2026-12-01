@@ -37,6 +37,8 @@ MODEL_DESCRIPTORS = (
     "n_ewg_on_ring",
 )
 SIZE = "n_heavy_atoms"
+# The feature block of the size control G (ADR 051 item 3): the two heavy-atom counts of a pair.
+SIZE_BLOCK = "size"
 # Columns holding one fixed-size count vector per substrate (stage F writes uint8, 2,048 wide).
 # `morgan_near` is rooted on every atom within the configured distance of the reacting atom;
 # the distance is per reaction class (ADR 030), which is why the name carries no number.

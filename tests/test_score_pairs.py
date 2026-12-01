@@ -210,3 +210,176 @@ def test_substrate_index_counts_two_null_keys_as_one_duplicated_value() -> None:
     with pytest.raises(ValueError, match=r"\(1 on 2 rows\)") as refusal:
         substrate_index(table)
     assert "nan" in str(refusal.value)
+
+
+# --- chunked pair_matrix, size_matrix, model_matrix (stage S, piece A1, 2026-12-01) --------------
+# ADR 051 item 10: pair_matrix fills one preallocated array in row chunks of ROWS_PER_CHUNK instead
+# of np.hstack, which removes the transient copy. Values, dtype and errors must not change.
+
+CHUNK_BITS = {
+    "A1": [1, 0, 2, 0],
+    "A2": [0, 3, 0, 1],
+    "N1": [0, 0, 1, 4],
+    "N2": [5, 1, 0, 0],
+}
+CHUNK_HEAVY = {"A1": 4, "A2": 9, "N1": 7, "N2": 11}
+
+
+def chunk_substrates() -> pd.DataFrame:
+    """Two acids and two amines with distinct counts and distinct heavy-atom numbers."""
+    keys = list(CHUNK_BITS)
+    return pd.DataFrame(
+        {
+            "key_stereo": keys,
+            "morgan_centre": [np.array(CHUNK_BITS[k], dtype=np.uint8) for k in keys],
+            "n_heavy_atoms": [CHUNK_HEAVY[k] for k in keys],
+            "std_version": [STD] * len(keys),
+        }
+    )
+
+
+def seven_pairs() -> pd.DataFrame:
+    """Seven rows, so chunks of 2 and 3 end ragged; repeats and a swapped order are on purpose."""
+    acids = ["A1", "A2", "A2", "A1", "A1", "A2", "A1"]
+    amines = ["N2", "N1", "N2", "N1", "N2", "N2", "N1"]
+    return pd.DataFrame({"key_a_stereo": acids, "key_b_stereo": amines})
+
+
+@pytest.mark.parametrize("rows_per_chunk", [1, 2, 3])
+def test_pair_matrix_in_chunks_equals_hstack_of_the_two_sides(
+    monkeypatch: pytest.MonkeyPatch, rows_per_chunk: int
+) -> None:
+    """The old definition: hstack of the block rows of the acids and of the amines."""
+    import platepu.score.pairs as pairs_module
+    from platepu.features.blocks import block_matrix
+
+    monkeypatch.setattr(pairs_module, "ROWS_PER_CHUNK", rows_per_chunk)
+    substrates, pairs = chunk_substrates(), seven_pairs()
+    bits = block_matrix(substrates, "morgan_centre")
+    index = {key: row for row, key in enumerate(substrates["key_stereo"])}
+    expected = np.hstack(
+        [
+            bits[[index[k] for k in pairs["key_a_stereo"]]],
+            bits[[index[k] for k in pairs["key_b_stereo"]]],
+        ]
+    )
+    matrix = pair_matrix(pairs, substrates, "morgan_centre")
+    assert matrix.shape == (7, 8)
+    assert np.array_equal(matrix, expected)
+
+
+def test_pair_matrix_is_one_c_contiguous_float64_array() -> None:
+    matrix = pair_matrix(seven_pairs(), chunk_substrates(), "morgan_centre")
+    assert matrix.dtype == np.float64
+    assert matrix.flags["C_CONTIGUOUS"]
+
+
+def test_pair_matrix_rows_per_chunk_is_a_positive_integer_constant() -> None:
+    import platepu.score.pairs as pairs_module
+
+    assert isinstance(pairs_module.ROWS_PER_CHUNK, int)
+    assert pairs_module.ROWS_PER_CHUNK > 0
+
+
+def test_pair_matrix_of_no_pairs_is_zero_rows_and_both_widths() -> None:
+    no_pairs = seven_pairs().iloc[:0]
+    matrix = pair_matrix(no_pairs, chunk_substrates(), "morgan_centre")
+    assert matrix.shape == (0, 8)
+    assert matrix.dtype == np.float64
+
+
+def test_size_matrix_is_heavy_atoms_of_the_acid_then_of_the_amine() -> None:
+    from platepu.score.pairs import size_matrix
+
+    matrix = size_matrix(seven_pairs(), chunk_substrates())
+    assert matrix.dtype == np.float64
+    assert matrix.shape == (7, 2)
+    # (A1,N2) = (4, 11); (A2,N1) = (9, 7); (A2,N2) = (9, 11); the order is the pairs' order.
+    assert matrix[:3].tolist() == [[4.0, 11.0], [9.0, 7.0], [9.0, 11.0]]
+
+
+def test_size_matrix_refuses_a_missing_key() -> None:
+    from platepu.score.pairs import size_matrix
+
+    with pytest.raises(ValueError, match="A_MISSING"):
+        size_matrix(one_pair(acid="A_MISSING", amine="N1"), chunk_substrates())
+
+
+def test_size_matrix_refuses_a_table_that_mixes_std_versions() -> None:
+    from platepu.score.pairs import size_matrix
+
+    mixed = chunk_substrates().assign(std_version=[STD, STD, STD, "std2"])
+    with pytest.raises(ValueError, match="std_version"):
+        size_matrix(seven_pairs(), mixed)
+
+
+@pytest.mark.parametrize("block", ["size", "n_heavy_atoms"])
+def test_pair_matrix_still_refuses_size_as_a_block(block: str) -> None:
+    """ADR 008 item 1: the fingerprint guard stays; size has its own function."""
+    with pytest.raises(ValueError, match=block):
+        pair_matrix(seven_pairs(), chunk_substrates(), block)
+
+
+def test_model_matrix_gives_the_size_columns_for_the_size_block() -> None:
+    from platepu.score.pairs import model_matrix, size_matrix
+
+    pairs, substrates = seven_pairs(), chunk_substrates()
+    assert np.array_equal(
+        model_matrix(pairs, substrates, "size"), size_matrix(pairs, substrates)
+    )
+
+
+def test_model_matrix_gives_the_fingerprints_for_a_fingerprint_block() -> None:
+    from platepu.score.pairs import model_matrix
+
+    pairs, substrates = seven_pairs(), chunk_substrates()
+    assert np.array_equal(
+        model_matrix(pairs, substrates, "morgan_centre"),
+        pair_matrix(pairs, substrates, "morgan_centre"),
+    )
+
+
+# --- review follow-ups for size_matrix (stage S, piece A1, 2026-12-01) --------------------------
+
+
+def test_size_matrix_refuses_a_referenced_substrate_without_a_heavy_atom_count() -> (
+    None
+):
+    from platepu.score.pairs import size_matrix
+
+    missing = chunk_substrates().astype({"n_heavy_atoms": "float64"})
+    missing.loc[missing["key_stereo"] == "N2", "n_heavy_atoms"] = np.nan
+    with pytest.raises(ValueError, match="N2"):
+        size_matrix(seven_pairs(), missing)
+
+
+def test_size_matrix_ignores_a_null_count_on_an_unreferenced_substrate() -> None:
+    from platepu.score.pairs import size_matrix
+
+    extra = pd.DataFrame(
+        {
+            "key_stereo": ["A9"],
+            "morgan_centre": [np.array([0, 0, 0, 0], dtype=np.uint8)],
+            "n_heavy_atoms": [np.nan],
+            "std_version": [STD],
+        }
+    )
+    substrates = pd.concat([chunk_substrates(), extra], ignore_index=True)
+    matrix = size_matrix(seven_pairs(), substrates)
+    assert not np.isnan(matrix).any()
+
+
+def test_size_matrix_refuses_a_repeated_key_like_pair_matrix() -> None:
+    from platepu.score.pairs import size_matrix
+
+    doubled = pd.concat(
+        [chunk_substrates(), chunk_substrates().iloc[:1]], ignore_index=True
+    )
+    with pytest.raises(ValueError, match="duplicated key_stereo values"):
+        size_matrix(seven_pairs(), doubled)
+
+
+def test_size_block_is_importable_from_the_features_blocks_module() -> None:
+    from platepu.features.blocks import SIZE_BLOCK
+
+    assert SIZE_BLOCK == "size"

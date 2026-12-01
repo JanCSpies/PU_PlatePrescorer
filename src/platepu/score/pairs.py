@@ -13,10 +13,14 @@ both its sub-steps (``score/pu.py``) and which must contain the fingerprint and 
 import numpy as np
 import pandas as pd
 
-from platepu.features.blocks import FINGERPRINT_BLOCKS, block_matrix
+from platepu.features.blocks import FINGERPRINT_BLOCKS, SIZE, SIZE_BLOCK, block_matrix
 
 # (prefix, the column of ``pairs`` that holds that side's key)
 SIDES = (("a", "key_a_stereo"), ("b", "key_b_stereo"))
+# Rows copied per step into the preallocated pair matrix. The per-step temporary is one side's
+# rows: 65,536 x 2,048 float64, about 1.1 GB for `morgan_near`, small next to the 44.7 GB amide
+# training matrix, which takes about 21 steps.
+ROWS_PER_CHUNK = 65_536
 
 
 def substrate_index(substrates: pd.DataFrame) -> dict[str, int]:
@@ -93,9 +97,52 @@ def pair_matrix(
     _check(pairs, substrates.set_index("key_stereo"))
     index = substrate_index(substrates)
     bits = block_matrix(substrates, block)
-    return np.hstack(
-        [bits[[index[key] for key in pairs[column]]] for _, column in SIDES]
-    )
+    width = bits.shape[1]
+    rows = [
+        np.array([index[key] for key in pairs[column]], dtype=np.intp)
+        for _, column in SIDES
+    ]
+    # One preallocated array, filled in chunks: np.hstack held both halves and the result at once,
+    # 91-93 GB for the amide training set against about 56 GB here (modeling.md, item 10).
+    matrix = np.empty((len(pairs), 2 * width), dtype=np.float64)
+    for start in range(0, len(pairs), ROWS_PER_CHUNK):
+        stop = start + ROWS_PER_CHUNK
+        for side, picked in enumerate(rows):
+            matrix[start:stop, side * width : (side + 1) * width] = bits[
+                picked[start:stop]
+            ]
+    return matrix
+
+
+def size_matrix(pairs: pd.DataFrame, substrates: pd.DataFrame) -> np.ndarray:
+    """``n_heavy_atoms`` of the role-A then the role-B substrate, one float64 row per pair.
+
+    The whole of what the size control G sees (ADR 051 item 3). It is a hand-written feature, so it
+    lives apart from ``pair_matrix``, which keeps refusing it: ADR 008 item 1 allows it in a
+    baseline the model must beat and nowhere in the model.
+    """
+    known = substrates.set_index("key_stereo")
+    _check(pairs, known)
+    substrate_index(substrates)
+    size = known[SIZE].astype(np.float64)
+    used = sorted({key for _, column in SIDES for key in pairs[column]})
+    missing = [key for key in used if not np.isfinite(size[key])]
+    if missing:
+        # A missing count is not a value: HGB would route it as its own branch and still return
+        # finite scores, so G would measure something other than size.
+        raise ValueError(
+            f"{SIZE} is missing for substrates {missing[:5]} ({len(missing)})"
+        )
+    return np.column_stack([pairs[column].map(size).to_numpy() for _, column in SIDES])
+
+
+def model_matrix(
+    pairs: pd.DataFrame, substrates: pd.DataFrame, block: str
+) -> np.ndarray:
+    """The matrix a stage S2 learner is fitted on: the size control's, or a fingerprint pair's."""
+    if block == SIZE_BLOCK:
+        return size_matrix(pairs, substrates)
+    return pair_matrix(pairs, substrates, block)
 
 
 def pair_features(pairs: pd.DataFrame, substrates: pd.DataFrame) -> pd.DataFrame:
@@ -132,7 +179,7 @@ def _check(pairs: pd.DataFrame, known: pd.DataFrame) -> None:
     absent from, or mean something else in, a table built under another. The key check above catches
     that only when the strings differ; two standardisations that agree on these molecules and differ
     elsewhere would pass it silently. Where the pairs record their own ``std_version`` (the positives
-    and the benchmark pairs do; the inventory pairs from ``library/unlabeled.py`` do not), it must be the
+    and the benchmark pairs do; the library pairs from ``library/pairs.py`` do not), it must be the
     one the features were built under. CLAUDE.md §6: one standardisation for P, U and TEST.
     """
     for _, key in SIDES:
