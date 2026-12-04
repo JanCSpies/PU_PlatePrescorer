@@ -125,8 +125,8 @@ def _adversarial(settings: object) -> AdversarialSettings:
     return AdversarialSettings(
         block=str(settings["block"]),
         seed=_whole(settings, "seed"),
-        repeats=_whole(settings, "repeats"),
-        resamples=_whole(settings, "resamples"),
+        repeats=_above_zero(settings, "repeats"),
+        resamples=_above_zero(settings, "resamples"),
     )
 
 
@@ -138,6 +138,25 @@ def _whole(config: dict[str, object], key: str) -> int:
         raise ValueError(
             f"{key} must be a whole number, not {config[key]!r}"
         ) from error
+
+
+def _above_zero(config: dict[str, object], key: str) -> int:
+    """``config[key]`` as a whole number above zero, or a message naming it.
+
+    Named apart from the helper of the same purpose in ``positives.unlabeled``, which refuses
+    anything that is not a real ``int``; this one goes through ``_whole``, which coerces as
+    ``load_feature_config`` does. The two loaders chose different policies on purpose, so they
+    stay two functions.
+
+    ``repeats: 0`` would skip the loop that computes every AUC and hand the bootstrap an empty list
+    of repeats; ``resamples: 0`` would reach ``np.percentile`` on an empty list, which raises
+    ``IndexError: index -1 is out of bounds`` rather than saying what is wrong. Neither is a run
+    anyone meant to ask for.
+    """
+    value = _whole(config, key)
+    if value < 1:
+        raise ValueError(f"{key} must be at least 1, not {value}")
+    return value
 
 
 def _check_models(models: tuple[str, ...], has_scores: bool) -> None:

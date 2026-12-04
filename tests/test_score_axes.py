@@ -348,3 +348,95 @@ def test_two_stereo_variants_of_one_library_only_acid_enter_the_fit_once(monkeyp
     acid = _capture_populations(monkeypatch, positives, library)["acid"]
     assert acid["library"] == ["Y1", "Z1"]
     assert acid["n_library"] == 2
+
+
+# --- one-class source: refused once, up front (2026-12-04; the bootstrap loop never ended) ------
+# With one class only, every bootstrap resample is rejected, and nothing bounds the attempts.
+# roc_auc_score does not guard it: scikit-learn 1.9.1 returns nan with a warning. So
+# provenance_auc checks the source itself, before out_of_fold, and names how many of each class.
+def _one_class_source(label: int, n_rows: int = 200) -> tuple[np.ndarray, ...]:
+    features, _ = _informative_features(n_rows)
+    return _with_size_column(features, np.full(n_rows, label))
+
+
+def _stub_every_later_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove out_of_fold's and size_adjusted_auc's own refusals, as tests/test_score_script.py does.
+
+    The bootstrap is replaced by a trap, so a missing guard fails here instead of looping for ever.
+    """
+
+    def reached_the_bootstrap(every_repeat, source, settings):
+        raise AssertionError("provenance_auc reached the bootstrap with one class")
+
+    monkeypatch.setattr(
+        axes, "out_of_fold", lambda features, source, seed: source * 1.0
+    )
+    monkeypatch.setattr(axes, "size_adjusted_auc", lambda scores, source, size: 0.5)
+    monkeypatch.setattr(axes, "_interval", reached_the_bootstrap)
+
+
+@pytest.mark.parametrize(
+    ("label", "counts"),
+    [(0, ("200 literature", "0 lab")), (1, ("0 literature", "200 lab"))],
+    ids=["all_literature", "all_library"],
+)
+def test_provenance_auc_of_a_one_class_source_is_refused_naming_both_counts(
+    monkeypatch, label, counts
+):
+    """Stubbed, so the message can only come from provenance_auc itself (size_adjusted_auc's own
+    refusal words its counts alike, and passes this test today for the wrong reason)."""
+    _stub_every_later_guard(monkeypatch)
+    with pytest.raises(ValueError) as error:
+        provenance_auc(*_one_class_source(label), FAST)
+    for count in counts:
+        assert count in str(error.value)
+
+
+def test_one_class_source_is_refused_before_out_of_fold_and_size_adjusted_auc(
+    monkeypatch,
+):
+    """Both later steps fail on call, so a guard moved below the repeats loop fails here by name."""
+    _stub_every_later_guard(monkeypatch)
+
+    def reached(name: str):
+        def fail(*args, **kwargs):
+            raise AssertionError(f"{name} ran before the one-class refusal")
+
+        return fail
+
+    monkeypatch.setattr(axes, "out_of_fold", reached("out_of_fold"))
+    monkeypatch.setattr(axes, "size_adjusted_auc", reached("size_adjusted_auc"))
+    with pytest.raises(ValueError, match="literature"):
+        provenance_auc(*_one_class_source(0), FAST)
+
+
+def test_one_class_source_is_refused_even_with_zero_repeats(monkeypatch):
+    """repeats 0 skips the loop that calls both guards, and used to reach the bootstrap directly."""
+    _stub_every_later_guard(monkeypatch)
+    settings = ProvenanceSettings(seed=7, repeats=0, resamples=50)
+    with pytest.raises(ValueError, match="lab"):
+        provenance_auc(*_one_class_source(1), settings)
+
+
+def test_provenance_auc_with_both_classes_returns_its_four_numbers_unchanged():
+    """Values from the code before the guard, seed 7, 2 repeats, 50 resamples, 200 rows."""
+    result = provenance_auc(*_with_size_column(*_informative_features()), FAST)
+    assert result.auc == pytest.approx(0.77365)
+    assert result.adjusted_auc == pytest.approx(0.7676565008025682)
+    assert result.with_size_auc == pytest.approx(0.7569)
+    assert result.ci_low == pytest.approx(0.7149517626013789)
+    assert result.ci_high == pytest.approx(0.8424936172206217)
+
+
+def test_provenance_auc_with_one_row_of_the_rarer_class_is_not_refused(monkeypatch):
+    """The guard is for no row of a class, not for few: one lab row passes it."""
+    monkeypatch.setattr(
+        axes, "out_of_fold", lambda features, source, seed: source * 1.0
+    )
+    monkeypatch.setattr(axes, "size_adjusted_auc", lambda scores, source, size: 0.5)
+    features, _ = _informative_features()
+    source = np.zeros(200, dtype=int)
+    source[0] = 1
+    size = np.full(200, 20.0)
+    settings = ProvenanceSettings(seed=7, repeats=1, resamples=5)
+    assert provenance_auc(features, source, size, settings).auc == 1.0

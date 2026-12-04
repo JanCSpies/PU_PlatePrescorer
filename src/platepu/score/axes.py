@@ -160,7 +160,20 @@ def provenance_auc(
     Returns:
         The mean AUC over repeats, its size-adjusted counterpart, the AUC with size appended, and a
         95 % bootstrap interval around the first of those.
+
+    Raises:
+        ValueError: ``source`` holds one population only. There is no AUC to report, and
+            ``_interval`` would reject every resample and never return.
     """
+    n_lab = int(np.asarray(source).sum())
+    n_literature = len(source) - n_lab
+    if not n_lab or not n_literature:
+        raise ValueError(
+            "the provenance AUC needs both populations, and this block has "
+            f"{n_literature} literature and {n_lab} lab substrates. Neither "
+            "roc_auc_score, which returns nan on one class, nor the bootstrap, which would "
+            "redraw for ever, says so on its own."
+        )
     plain, adjusted, plus, every_repeat = [], [], [], []
     for repeat in range(settings.repeats):
         seed = settings.seed + repeat

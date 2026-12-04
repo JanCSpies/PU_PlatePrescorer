@@ -279,3 +279,29 @@ def test_an_unknown_key_is_still_refused_when_p_width_is_present(
     tmp_path: Path,
 ) -> None:
     refused(tmp_path, BASE + "models: [B0]\ncolour: red\n", "colour")
+
+
+# --- repeats and resamples must be positive whole numbers (2026-12-04) --------------------------
+# repeats 0 skips the loop in provenance_auc that guards the bootstrap, and resamples 0 or less
+# makes the interval meaningless; both are refused at load, not discovered mid-run.
+def _with_adversarial(inner: str, value: str) -> str:
+    lines = [
+        f"  {inner}: {value}\n" if line.startswith(f"  {inner}:") else line
+        for line in ADVERSARIAL.splitlines(keepends=True)
+    ]
+    return BASE.replace(ADVERSARIAL, "".join(lines)) + "models: [B0]\n"
+
+
+@pytest.mark.parametrize("inner", ["repeats", "resamples"])
+@pytest.mark.parametrize("bad", ["0", "-3", "2.5"])
+def test_a_non_positive_or_fractional_repeats_or_resamples_is_refused_naming_it(
+    tmp_path: Path, inner: str, bad: str
+) -> None:
+    refused(tmp_path, _with_adversarial(inner, bad), inner)
+
+
+def test_the_shipped_repeats_and_resamples_still_load(tmp_path: Path) -> None:
+    adversarial = load_baselines_config(
+        write(tmp_path, _with_adversarial("repeats", "5"))
+    ).adversarial
+    assert (adversarial.repeats, adversarial.resamples) == (5, 500)

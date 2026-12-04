@@ -1027,8 +1027,9 @@ def run_at_width(
     tmp_path: Path, width: str, models: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> pd.DataFrame:
     """Run S1 at one width. Family HATU gets a second pair (LA1, LN1), outside the library: without a
-    literature-only substrate the adversarial bootstrap has one class and never ends. The size-adjusted
-    AUC is stubbed, as the 3-substrate fixture leaves no size quartile with both classes."""
+    literature-only substrate the provenance guard refuses the run (a ValueError naming both counts).
+    The size-adjusted AUC is stubbed, as the 3-substrate fixture leaves no size quartile with both
+    classes."""
     monkeypatch.setattr(axes, "size_adjusted_auc", lambda scores, source, size: 0.5)
     root = tmp_path / "derived"
     write_inputs(root)
