@@ -1,5 +1,7 @@
 # Bounded BH baseline
 
+> Retired on 2026-12-04 under ADR 045: `bh_run.py`, `bh_cache.py`, `scripts/bh_baseline.py` and `BHValidator` are deleted. I keep this file as the record of the BH-v1 pilot (ADR 037 cites it); the code is in git history.
+
 ## Authorised server mapping pilot — 16 November 2026
 
 Luka authorised an isolated RXNMapper 0.4.3 environment/model installation on Reaction

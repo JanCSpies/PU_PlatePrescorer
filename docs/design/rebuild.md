@@ -490,7 +490,7 @@ or solvents at all, 11 only HCl); null means a reagent could not be read.
 
 **BH through stage 6 (agreed 2026-11-17).** `scripts/standardise.py` picks the standardiser from the
 class YAML's `std_version` (`bh-mol-v2` → `standardise/bh.py`, ADR 045), so BH positives from the new
-adapters reach 7a through the same pipeline; the narrow `bh_run.py` flow is then retired.
+adapters reach 7a through the same pipeline; the narrow `bh_run.py` flow was retired on 2026-12-04.
 
 ### Stage 6 at full scale (agreed with Luka 2026-11-24)
 
