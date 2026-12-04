@@ -26,7 +26,8 @@ BUCHWALD_HARTWIG = Path("configs/models/baselines_buchwald_hartwig.yml")
 FILE = "baselines_test.yml"
 SCORES = "amine_subclass_scores:\n  aniline: 1\n  other: 2.5\n"
 ADVERSARIAL = "adversarial:\n  block: morgan_near\n  seed: 20261102\n  repeats: 5\n  resamples: 500\n"
-BASE = "model: baselines\nseed: 7\nunlabeled: u_stem\n" + ADVERSARIAL
+P_WIDTH = "p_width: all\n"
+BASE = "model: baselines\nseed: 7\nunlabeled: u_stem\n" + ADVERSARIAL + P_WIDTH
 
 
 def write(tmp_path: Path, text: str) -> Path:
@@ -252,3 +253,29 @@ def test_adversarial_that_is_not_a_mapping_is_refused_naming_it(
     tmp_path: Path, bad: str
 ) -> None:
     refused(tmp_path, BASE.replace(ADVERSARIAL, bad) + "models: [B0]\n", "adversarial")
+
+
+def test_p_width_is_read_into_the_record(tmp_path: Path) -> None:
+    config = load_baselines_config(
+        write(
+            tmp_path,
+            BASE.replace(P_WIDTH, "p_width: HATU_DIPEA_DMF\n") + "models: [B0]\n",
+        )
+    )
+    assert config.p_width == "HATU_DIPEA_DMF"
+
+
+def test_a_config_without_p_width_is_refused_naming_the_file(tmp_path: Path) -> None:
+    refused(tmp_path, BASE.replace(P_WIDTH, "") + "models: [B0]\n", "p_width")
+
+
+@pytest.mark.parametrize("path", [AMIDE, BUCHWALD_HARTWIG])
+def test_real_configs_stay_at_the_class_width(path: Path) -> None:
+    """Both committed files say ``all``, so the ADR 051 result is reproduced unchanged."""
+    assert load_baselines_config(path).p_width == "all"
+
+
+def test_an_unknown_key_is_still_refused_when_p_width_is_present(
+    tmp_path: Path,
+) -> None:
+    refused(tmp_path, BASE + "models: [B0]\ncolour: red\n", "colour")

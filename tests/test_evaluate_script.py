@@ -117,6 +117,7 @@ seed: 1
 models: [B1, B7]
 unlabeled: unlabeled_literature_k10
 adversarial: {block: morgan_near, seed: 1, repeats: 1, resamples: 1}
+p_width: all
 """
 
 

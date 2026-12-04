@@ -314,6 +314,7 @@ def write_config(
     extra: str = "",
     draws: int | None = 2,
     adversarial: str = ADVERSARIAL_YAML,
+    p_width: str = "all",
 ) -> Path:
     """The baselines config and the stage U config it names (``draws`` None: no U config)."""
     if draws is not None:
@@ -328,6 +329,7 @@ def write_config(
         f"unlabeled: {STEM}\n"
         + (SCORES_YAML if has_subclass else "")
         + adversarial
+        + f"p_width: {p_width}\n"
         + extra,
         encoding="utf-8",
     )
@@ -1014,3 +1016,73 @@ def test_buchwald_hartwig_adversarial_is_keyed_by_its_two_roles(
     assert adversarial["electrophile"]["auc"] == pytest.approx(1.0)
     assert adversarial["amine"]["auc"] == pytest.approx(0.5)
     assert len(cheap_axes) == 4
+
+
+# ADR 053 item 4 (2026-12-04): ``p_width`` of the S1 config is the family B1 and B2 read and the
+# value B2 stamps. Fixture P: four rows of family all, (A3, N3) of family HATU (5 reports).
+# By hand, B1 on library (A1, N1): width all 2 ln 4, width HATU 0; on (A3, N3): all 0, HATU 2 ln 6.
+
+
+def run_at_width(
+    tmp_path: Path, width: str, models: list[str], monkeypatch: pytest.MonkeyPatch
+) -> pd.DataFrame:
+    """Run S1 at one width. Family HATU gets a second pair (LA1, LN1), outside the library: without a
+    literature-only substrate the adversarial bootstrap has one class and never ends. The size-adjusted
+    AUC is stubbed, as the 3-substrate fixture leaves no size quartile with both classes."""
+    monkeypatch.setattr(axes, "size_adjusted_auc", lambda scores, source, size: 0.5)
+    root = tmp_path / "derived"
+    write_inputs(root)
+    where = paths(root, AMIDE)["positives"]
+    literature_pair = pair_table([("LA1", "LN1")]).assign(
+        family="HATU", n_reports=1, std_version=STD, licence="open"
+    )
+    pd.concat([pd.read_parquet(where), literature_pair], ignore_index=True).to_parquet(
+        where
+    )
+    write_config(models=models, p_width=width)
+    return pd.read_parquet(run(root))
+
+
+def test_width_all_gives_the_baselines_the_family_all_positives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame = run_at_width(tmp_path, "all", ["B1", "B2"], monkeypatch)
+    assert score_of(frame, "B1", "library", ("A1", "N1")) == pytest.approx(
+        2 * math.log(4), rel=1e-6
+    )
+    assert score_of(frame, "B1", "library", ("A3", "N3")) == 0.0
+    assert score_of(frame, "B2", "library", ("A3", "N3")) == 0.0
+
+
+def test_a_condition_width_gives_the_baselines_that_family_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At HATU the one positive is (A3, N3); the four family-all pairs are not read."""
+    frame = run_at_width(tmp_path, "HATU", ["B1", "B2"], monkeypatch)
+    assert score_of(frame, "B1", "library", ("A3", "N3")) == pytest.approx(
+        2 * math.log(6), rel=1e-6
+    )
+    assert score_of(frame, "B1", "library", ("A1", "N1")) == 0.0
+    assert score_of(frame, "B2", "library", ("A3", "N3")) == 1.0
+    assert score_of(frame, "B2", "library", ("A1", "N1")) == 0.0
+
+
+def test_b2_rows_carry_the_configured_width_and_the_others_null(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame = run_at_width(tmp_path, "HATU", ["B0", "B1", "B2", "B7"], monkeypatch)
+    assert set(frame[frame["model"] == "B2"]["p_width"]) == {"HATU"}
+    assert frame[frame["model"] != "B2"]["p_width"].isna().all()
+
+
+def test_a_width_with_no_positive_rows_raises_naming_it_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "derived"
+    write_inputs(root)
+    write_config(models=["B1", "B2"], p_width="NO_SUCH_FAMILY")
+    with pytest.raises(
+        ValueError, match="p_width 'NO_SUCH_FAMILY' names a family with no rows"
+    ):
+        run(root)
+    assert not (root / "private" / "scores").exists()

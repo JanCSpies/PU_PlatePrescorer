@@ -42,6 +42,7 @@ CONFIG_KEYS = {
     "model",
     "seed",
     "models",
+    "p_width",
     "unlabeled",
     "adversarial",
     "amine_subclass_scores",
@@ -66,6 +67,10 @@ class BaselinesConfig:
         seed: The stream B0 draws from, stamped on every score row.
         models: The baselines run, in this order.
         adversarial: The block and settings of the literature-vs-library adversarial AUC.
+        p_width: The ``family`` of the positives every baseline reads, and the width stamped on
+            B2's rows. It must equal the model's own ``p_width`` (ADR 053 item 4): at a condition
+            width the opponent reading the whole class would see seven times the model's evidence,
+            which is unfair to the model and leaves a loss impossible to attribute.
         unlabeled: The stage U stem whose draws the report counts the scored pairs against; how
             many draws it has is that stage U config's ``draws``, read where it is used.
         amine_subclass_scores: One value per amine subclass for B4 to B6, ``other`` named
@@ -74,6 +79,7 @@ class BaselinesConfig:
 
     seed: int
     models: tuple[str, ...]
+    p_width: str
     unlabeled: str
     adversarial: AdversarialSettings
     amine_subclass_scores: Mapping[str, float] | None
@@ -98,6 +104,7 @@ def load_baselines_config(path: Path) -> BaselinesConfig:
         return BaselinesConfig(
             seed=_whole(config, "seed"),
             models=models,
+            p_width=str(config["p_width"]),
             unlabeled=str(config["unlabeled"]),
             adversarial=_adversarial(config["adversarial"]),
             amine_subclass_scores=None
@@ -173,9 +180,12 @@ def random_scores(paired: pd.DataFrame, seed: int, score_set: str) -> np.ndarray
 def popularity_scores(paired: pd.DataFrame, positives: pd.DataFrame) -> np.ndarray:
     """B1: how often each substrate is reported in the class, ``log1p(n_acid) + log1p(n_amine)``.
 
-    Counts are stereo-agnostic (``key_flat``) and come from the class-wide positives, because
-    popularity is a property of the substrate and not of one condition family. A substrate in no
-    positive contributes ``log1p(0) = 0``; on our validation set that is most of them.
+    Counts are stereo-agnostic (``key_flat``) and come from the positives of the run's ``p_width``,
+    so B1 sees exactly the evidence the model sees (ADR 053 item 4). Popularity is a property of the
+    substrate rather than of one condition family, which argues for the class width; fairness to the
+    model decides it, because an opponent reading seven times the evidence makes a loss impossible
+    to attribute. A substrate in no positive contributes ``log1p(0) = 0``; on our validation set
+    that is most of them.
     """
     total = np.zeros(len(paired), dtype=np.float64)
     for side, key in (("a", "key_a_flat"), ("b", "key_b_flat")):

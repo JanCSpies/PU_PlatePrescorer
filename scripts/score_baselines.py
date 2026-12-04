@@ -1,6 +1,6 @@
 """Stage S1: score the scored validation pairs and the library with one class's baselines.
 
-Reads the stage F features, the positives of family ``all``, the two scored sets of
+Reads the stage F features, the positives of positives of the run's ``p_width``, the two scored sets of
 ``score/sets.py`` -- the scored pairs of the class's named validation set and the full cross product
 of its library -- and writes one table under ``private/`` with a score per pair and baseline
 (modeling.md "Stage S at full scale", items 7 and 8; ADR 051). The baselines run are the ones
@@ -65,9 +65,30 @@ COLUMNS = [
     "std_version",
     "licence",
 ]
-# B2 is the one baseline that reads the positives as pairs and a fingerprint: width `all`, block
-# `morgan` (ADR 030 item 4). Every other row carries null for both, as it reads neither.
-READS = {"B2": ("all", MORGAN)}
+# B2 is the one baseline that reads the positives as pairs and a fingerprint, block `morgan`
+# (ADR 030 item 4). Its width is the run's own `p_width`, never a literal, so the opponent reads
+# exactly what the model reads (ADR 053 item 4). Every other row carries null for both.
+READS_BLOCK = {"B2": MORGAN}
+
+
+def at_width(positives: pd.DataFrame, p_width: str) -> pd.DataFrame:
+    """The positives of the run's width.
+
+    An empty frame stops the run. A mistyped family would otherwise score every pair against no
+    evidence at all and write a report that looks ordinary (CLAUDE.md §5: errors never pass
+    silently).
+
+    Raises:
+        ValueError: ``p_width`` names a family the positives table does not hold.
+    """
+    rows = positives[positives["family"] == p_width]
+    if rows.empty:
+        present = sorted(positives["family"].unique())
+        raise ValueError(
+            f"p_width {p_width!r} names a family with no rows in the positives table; "
+            f"present: {present}"
+        )
+    return rows
 
 
 def baseline(
@@ -130,7 +151,8 @@ def score_sets(
         paired = pair_features(pairs, substrates)
         for model in config.models:
             scores = baseline(model, positives, substrates, config)(paired, name)
-            width, block = READS.get(model, (None, None))
+            block = READS_BLOCK.get(model)
+            width = config.p_width if model in READS_BLOCK else None
             tables.append(
                 pd.DataFrame(
                     {
@@ -231,7 +253,7 @@ def read_inputs(args: argparse.Namespace) -> Inputs:
             [*scored.configs, unlabeled_config],
         ),
         substrates=substrates,
-        positives=positives[positives["family"] == "all"],
+        positives=at_width(positives, config.p_width),
         draws=draws,
         hashes={
             "positives_sha256": before["positives"],

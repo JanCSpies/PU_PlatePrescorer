@@ -1,6 +1,9 @@
 # Stage S1 for Buchwald-Hartwig at full scale (docs/design/modeling.md, "Stage S at full scale",
 # item 7; ADR 051). BH has no amine subclasses, so B4 to B6 are not listed. B3 and B8 are not run.
 model: baselines
+# The positives every baseline reads, and the width stamped on B2's rows. It must equal the
+# model's `p_width` (ADR 053 item 4), or the opponent reads evidence the model never saw.
+p_width: all
 seed: 20261021
 models: [B0, B1, B2, B7]
 # The stage U table whose draws the report counts the scored pairs against (leakage is reported,
