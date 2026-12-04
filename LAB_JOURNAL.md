@@ -5,6 +5,204 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-03 — Validation read: first full-scale stage E read of AIChemEco (amide)
+
+**Context.** This entry is the log of a validation read (ADR 046 point 7).
+- Date: 2026-12-03. The runs are in `scratch/stage_s_run_20261201/` on Reaction, with their logs.
+- What read the labels: stage E, `scripts/evaluate.py`, job 486540, 07:16 to 07:29 CET (12 min 23 s). It is the
+  first full-scale stage E read of AIChemEco. The AIChemEco labels were rebuilt in 481052 `relabel_s1` (logged in
+  the 2026-12-02 entry).
+- Code state: the log says "code at 3f34f263390bf8e789f6adb331c64cd107939479" (HEAD `3f34f26`). The report field
+  `git_commit` reads `2e28d43…-dirty`. That is the git state of the rsync'd copy on the cluster, not the code that
+  ran. The code I synced was `3f34f26` (`scratch/stage_s_run_20261201/HEAD`).
+- Reason: the evaluation I pre-registered, the amide model against the size control G (ADR 051 item 4). I decided
+  the beat rule before any number was seen.
+
+**Done.** On Reaction:
+- 481052 `relabel_s1`: amide S1 (logged on 2026-12-02).
+- 480988 S2a, draws 0, 4 and 7 (about 50 min each). Draws 1, 2, 3, 5 and 6 were killed by out-of-memory at about
+  96 GB, with 120 GB requested on the shared node.
+- 486537 S2a, draws 1, 2, 3, 5 and 6 rerun on CPU_Express with 140 GB, at most 3 at a time, 1 h 21 min to 1 h 30 min
+  each, 2026-12-02 22:51 to 2026-12-03 06:01.
+- 480989 S2b, draws 0, 4 and 7 (13 to 15 min each). 486538 S2b, the other five draws (14 to 15 min each).
+- 486539 S2c (2 min 53 s).
+- 486540 E (12 min 23 s). Report: `ROOT/private/evaluation/amide_coupling/aichemeco.report.json`.
+- The waiting time came from a full CPU_Express node. The admin raised the priority of the jobs.
+
+**Result.** AIChemEco, within_condition mean ROC-AUC. 94 conditions used, 1 skipped (`R1/A1/B7/S1`), 41,327 rows,
+560 pairs, 1,518 rows left out because of a Chemlex substrate (ADR 052).
+
+| arm | ROC-AUC |
+|---|---|
+| spy (morgan_near) | 0.557 |
+| naive | 0.518 |
+| G, size control (fitted) | 0.510 |
+| B0 random | 0.504 |
+| B1 popularity | 0.617 |
+| B2 nearest literature pair | 0.573 |
+| B4 amine-subclass rule | 0.636 |
+| B5 B4 + sterics (rank sum) | 0.649 |
+| B6 B4 + sterics + electronics | 0.697 |
+| B7 size, unfitted | 0.568 |
+
+Exact values: spy 0.55656, naive 0.51835, G 0.50989, B6 0.69655.
+
+Beat rule (paired pigeonhole bootstrap, 2,000 replicates, seed 20261102, no replicate discarded):
+
+| difference | value | 95 % interval |
+|---|---|---|
+| spy − G | +0.047 | [−0.0386, 0.1280] |
+| naive − G | +0.008 | [−0.0759, 0.0842] |
+
+The lower end of spy − G is below 0, so spy does not beat G by the rule. The naive − G difference is reported.
+
+Pair-level ROC-AUC (secondary):
+
+| arm | pair-level ROC-AUC |
+|---|---|
+| spy | 0.648 |
+| naive | 0.562 |
+| G | 0.532 |
+| B0 | 0.524 |
+| B1 | 0.582 |
+| B2 | 0.654 |
+| B4 | 0.641 |
+| B5 | 0.685 |
+| B6 | 0.768 |
+| B7 | 0.624 |
+
+Overlap and size, from the S1 report (E copies them into its report):
+
+| item | value |
+|---|---|
+| validation pairs in P | 10 (stereo), 12 (flat) |
+| validation pairs in U draws 0 to 7, stereo | 38, 32, 37, 34, 36, 35, 30, 47 |
+| validation pairs in U draws 0 to 7, flat | 44, 40, 43, 38, 43, 42, 33, 49 |
+| mean heavy atoms, validation | 22.6 |
+| mean heavy atoms, library | 23.3 |
+| adversarial AUC, acid (literature-only vs library-only) | 0.775 [0.714, 0.835] |
+| adversarial AUC, amine | 0.861 [0.816, 0.906] |
+
+The report also holds the amine-subclass strata (for example aliphatic_primary: spy 0.483, G 0.435, B1 0.562). I do
+not tabulate them here.
+
+Commands, run on Reaction from `~/pu_cross_class`, the same environment as the 2026-12-02 entry:
+
+    sbatch scratch/stage_s_run_20261201/evaluate.sbatch amide_coupling aichemeco
+    python -c "import json; r=json.load(open('ROOT/private/evaluation/amide_coupling/aichemeco.report.json')); print(r['models'], r['beat'], r['reported'], r['pair_level'])"
+
+- The amide S2a, S2b and S2c jobs came from the `amide_s2a`, `amide_s2b` and `amide_combine` sbatch files in the
+  same folder. E (`scripts/evaluate.py`) wrote the report. Every AUC in the tables and the beat rule come from the
+  `python -c` line above. The overlap counts, the heavy atoms and the adversarial AUCs come from the S1 report
+  copied into it.
+
+**Interpretation.** By the pre-registered rule the amide model does not beat G on AIChemEco. The BH model did on
+JACS.25. In both classes spy is below simple baselines. In amide it is below B1, B2, B4, B5 and B6. B6, the
+hand-written chemistry, is best at 0.697. I change nothing on this read (ADR 046). Any change is a new decision,
+taken knowing these numbers. I record this as a negative result for the amide primary read.
+
+**Next.**
+1. Think through what the two reads mean together, before any change.
+2. Codex re-count of the coverage-map numbers (running).
+3. Commit on Luka's word.
+
+---
+
+## 2026-12-02 — Validation read: first full-scale stage E read of JACS.25 (BH)
+
+**Context.** This entry is the log of a validation read (ADR 046 point 7).
+- Date: 2026-12-02. The runs are in `scratch/stage_s_run_20261201/` on Reaction, with their logs.
+- What read the labels: stage E, `scripts/evaluate.py`, job 481354. It is the first full-scale stage E read of
+  JACS.25. The BH build of stage S also printed a positive share, which is a label read too (logged below).
+- Code state: HEAD `3f34f26` when E ran. Stage S and E were committed on 2026-12-01. After Codex's review I
+  queued E to run automatically after S1 and S2c.
+- Reason: the evaluation I pre-registered, the BH model against the size control G (ADR 051 item 4). I decided
+  the beat rule before any number was seen.
+
+**Done.** On Reaction:
+- 480953 `bh_prep` (3 min 28 s). JACS.25 labels rebuilt; the old table moved to
+  `private/benchmarks/jacs25.pre-20261201` and the new one is identical on every column. 3,036 pairs scored, 428
+  left out because of a test substrate. The build printed a positive share of 46.0 % of the scored rows. S1 for BH
+  ran for the first time (106 s, 2.6 GB).
+- 481052 `relabel_s1` (13 min 39 s). Both benchmarks rebuilt with `table_sha256` (old tables moved to
+  `*.pre-tablesha-20261201`). S1 rerun for BH and for amide; the first BH S1 moved to
+  `baselines.run1-20261201.*`.
+- 480954 `bh_draw`, 8 tasks (11 to 18 min each, 16 threads, at most 40 GB): S2a and S2b with spy, naive and G per
+  draw.
+- 480955 S2c (1 min 12 s).
+- 481354 E for BH (6 s). Report: `private/evaluation/buchwald_hartwig/jacs25.report.json`.
+
+**Result.** JACS.25, pooled ROC-AUC over 3,036 scored pairs:
+
+| arm | ROC-AUC |
+|---|---|
+| spy (morgan_near) | 0.572 |
+| naive | 0.563 |
+| G, size control (fitted) | 0.504 |
+| B0 random | 0.512 |
+| B1 popularity | 0.585 |
+| B2 nearest literature pair | 0.646 |
+| B7 size, unfitted | 0.549 |
+
+Beat rule (paired pigeonhole bootstrap, 2,000 replicates, seed 20261102, no replicate discarded):
+
+| difference | value | 95 % interval |
+|---|---|---|
+| spy − G | +0.067 | [0.0086, 0.1403] |
+| naive − G | +0.058 | [0.0030, 0.1208] |
+
+The lower end of spy − G is above 0, so spy beats G by the rule.
+
+Overlap and size, from the S1 report:
+
+| item | value |
+|---|---|
+| validation pairs in P | 1 (stereo and flat) |
+| validation pairs in the 8 U draws | 8, 2, 2, 1, 1, 2, 1, 3 |
+| mean heavy atoms, validation | 30.1 |
+| mean heavy atoms, library | 21.5 |
+| adversarial AUC, electrophile (literature-only vs library-only, morgan_near) | 0.928 |
+| adversarial AUC, amine | 0.889 |
+
+Commands, run on Reaction from `~/pu_cross_class` with `PYTHONPATH=src:scripts` and
+`ROOT=~/University/Phd/Dataset/Datasets/derived` (`RAW` is the raw data folder). The positive share of 46.0 % is
+printed by the first command (log of job 480953).
+
+    scripts/benchmark.py jacs25 ROOT RAW/bh-hte-ood/BH_HTE_Curated_Dataset_v20260219.csv
+    scripts/score_baselines.py buchwald_hartwig ROOT --validation jacs25
+    scripts/score_pu.py buchwald_hartwig ROOT --config configs/models/pu_spy_morgan_near.yml --draw I
+    scripts/score_pu_scores.py buchwald_hartwig ROOT --config configs/models/<CONFIG>.yml --draw I --validation jacs25
+    scripts/score_mean_rank.py buchwald_hartwig ROOT --config configs/models/<CONFIG>.yml
+    scripts/evaluate.py buchwald_hartwig ROOT --validation jacs25
+
+- `I` is the draw, 0 to 7. `<CONFIG>` is each of `pu_score_spy_morgan_near`, `pu_score_naive_morgan_near`,
+  `pu_score_size`.
+- S1 (`score_baselines.py`) writes `ROOT/private/scores/buchwald_hartwig/baselines.report.json`. The overlap counts,
+  the mean heavy atoms and the adversarial AUCs come from it (E copies them into its report).
+- E (`evaluate.py`) writes `ROOT/private/evaluation/buchwald_hartwig/jacs25.report.json`. Every AUC in the table
+  (spy, naive, G and the baselines B0, B1, B2, B7) and the beat rule come from it.
+
+Amide, not a result:
+- S2a draws 1, 2, 3, 5 and 6 (job 480988) were killed by signal 9 at about 96 GB RSS, with 120 GB requested, on the
+  shared CPU_Express node. Draws 0, 4 and 7 finished (about 50 min each, about 98 GB).
+- I resubmitted as 486537 with 140 GB and at most 3 at once. Then S2b 486538, S2c 486539, E 486540.
+- The coverage-map figure job failed. My scratch script was named `coverage.py` and shadowed a module numba
+  imports. I renamed it `coverage_map.py` and resubmitted as 486541.
+
+**Interpretation.** By the pre-registered rule the spy arm beats the fitted size control on JACS.25. It is below two
+unfitted baselines, B2 (0.646) and B1 (0.585), and the absolute AUC is low. The adversarial AUC says the library
+sits far from the literature, and the library molecules are smaller (21.5 against 30.1 heavy atoms). Per ADR 046
+item 6, what may be decided on a validation set is listed in `docs/design/rebuild.md`. I change nothing on the
+strength of this read. ADR 046 item 3: a JACS.25 failure is one condition set and stricter than JnJ25, and this
+number is not a test estimate.
+
+**Next.**
+1. Amide chain (486537 to 486540) and its E read, logged likewise.
+2. Think through what B2 above spy means before any change. Any change would be a new record, taken knowing this
+   number.
+
+---
+
 ## 2026-12-01 — Stage S and stage E built, not yet run
 
 **Context.** The design in `docs/design/modeling.md` ("Stage S at full scale, and stage E", ADR 051) was agreed.
