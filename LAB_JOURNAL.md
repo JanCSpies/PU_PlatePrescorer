@@ -5,6 +5,143 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-04 — Conditions as families, the narrow BH flow retired, a guard on `provenance_auc`
+
+**Context.** The plate will run all 96 wells under one recipe. The model trains on positives pooled over every
+condition. Closing that gap was the day's work, plus the clearing-up it forced.
+
+**Done.**
+- Measured what the conditions are in stage 6, with no join: `scratch/conditions_20261203/define_conditions.py`.
+- Measured the hit rate per condition, stage 6 joined to records: `scratch/conditions_20261203/count_conditions.py`
+  (jobs 491523 and 491524).
+- Measured the family sizes and the BH feasibility: `scratch/conditions_20261203/size_candidates.py` and
+  `scratch/bh_condition_20261204/one_draw.py`. The second runs the production sampler and the production gate.
+- Five commits (list with `git log --oneline -5`):
+  - `40aab9f` retired the narrow BH flow, which ADR 045 and `rebuild.md` had already declared retired. Deleted
+    `bh_run.py`, `bh_cache.py`, `scripts/bh_baseline.py` and `tests/test_bh_cli.py`. Cut `BHValidator` with
+    `_metal_supported` from `standardise/bh.py`. I diffed the `BHStandardiser` class block against HEAD: byte-identical.
+  - `a683dbe` added `testpaths = ["tests"]`. Without it a bare `uv run pytest`, the gate CLAUDE.md names before every
+    commit, also collected the git-ignored `scratch/`. Experiment files there share basenames with files in `tests/`,
+    so the documented gate could never pass locally.
+  - `7c2d968` journalled the two validation reads, JACS.25 and AIChemEco.
+  - `4e75931` is ADR 053, a run may train at one condition family.
+  - `1f1bd1b` made `p_width` a required key of the S1 config, so the baselines read the positives at the model's width.
+    A width naming a family with no rows now raises.
+- Uncommitted when I write this: the provenance guard in `score/axes.py` and the S1 loader. See below.
+
+**Result.**
+
+Conditions in stage 6 (`scratch/conditions_20261203/define_conditions.py`):
+
+| | amide | BH |
+|---|---|---|
+| stage-6 rows | 537,731 | 307,677 |
+| distinct `condition_key` | 56,139 | 37,343 |
+| distinct pairs | 401,382 | 210,265 |
+| pairs covered by the top 500 keys | 84.8 % | 88.9 % |
+| pairs with an empty reagent side | 24.7 % | 25.9 % |
+
+Hit rate per condition (`scratch/conditions_20261203/count_conditions.py`, jobs 491523 and 491524):
+
+| | amide | BH |
+|---|---|---|
+| keys with at least 50 pairs | 380 | 70 |
+| weighted mean hit rate | 0.9038 | 0.8606 |
+| labelled pairs | 168,847 | 25,031 |
+
+| family | pairs | hit rate |
+|---|---|---|
+| amide HATU + DIPEA + DMF | 23,661 | 0.8706 |
+| amide EDC + HOBt | 21,925 | 0.9201 |
+| BH Xantphos + Cs2CO3 | 3,205 | 0.8374 |
+| BH P(t-Bu)3 + NaOtBu | 1,633 | 0.9939 |
+
+Family sizes (`scratch/conditions_20261203/size_candidates.py`):
+
+| family | stage-6 pairs | positives at family width | positives at class width |
+|---|---|---|---|
+| amide HATU_DIPEA_DMF | 51,533 | 19,678 | 133,006 |
+| BH Xantphos + Cs2CO3 | 9,289 | 2,601 | 18,385 |
+
+BH draw at that family, production sampler and production gate (`scratch/bh_condition_20261204/one_draw.py`):
+
+| quantity | value |
+|---|---|
+| distinct role A | 1,583 |
+| distinct role B | 1,326 |
+| size bins, formed over 2,909 substrates | 10 |
+| draws | 24,774 |
+| rejected as already reported | 1,236 |
+| unlabeled pairs | 22,585 |
+| ADR 017 gate, rank-AUC electrophile | 0.5105 |
+| ADR 017 gate, rank-AUC amine | 0.5135 |
+| gate tolerance | 0.02 |
+| positive substrates absent from U | 0 |
+
+The gate passed.
+
+Effect of `1f1bd1b`: tests 2214 to 2223 (`uv run pytest`). At amide condition width the old literal would have given B1
+and B2 all 133,006 pairs while the model saw 19,678. Adding the key changes each S1 config's sha256. `evaluate.py`
+checks that against the hash stamped on every `baselines.parquet` row, so an S1 table written before this commit is
+refused until S1 is re-run. The scores do not move, only the stamp.
+
+The retirement (`40aab9f`). The four deleted-file figures are from `git show --stat 40aab9f`. `--stat` gives changed
+lines, not before and after, so for the two files that survive I counted with `wc -l` on each side:
+
+    git show 40aab9f~1:src/platepu/standardise/bh.py | wc -l   # 273
+    git show 40aab9f:src/platepu/standardise/bh.py   | wc -l   # 133
+    git show 40aab9f~1:tests/test_bh.py | wc -l                # 553
+    git show 40aab9f:tests/test_bh.py   | wc -l                # 335
+
+| file | before | after |
+|---|---|---|
+| `bh_run.py` | 163 | deleted |
+| `bh_cache.py` | 86 | deleted |
+| `scripts/bh_baseline.py` | 207 | deleted |
+| `tests/test_bh_cli.py` | 222 | deleted |
+| `standardise/bh.py` | 273 | 133 |
+| `tests/test_bh.py` | 553 | 335 |
+
+`tests/test_bh.py` went from 48 to 28 test functions. This removed the one place chemistry opened a file, and one of the
+two implementations of the palladium rule. The production rule in `positives/build.py` is untouched and tested at
+`tests/test_positives.py:506-564`.
+
+The provenance guard. A test agent reported a seven-minute hang in `_interval` (`score/axes.py`). A reviewer argued it
+was unreachable because `roc_auc_score` would raise first. I had a Claude agent and a Codex agent investigate
+independently (`scratch/axes_loop_20261204/`). Both reproduced the hang. Both found the reviewer wrong on the
+mechanism. On scikit-learn 1.9.1, `roc_auc_score` with a single-class `y_true` returns `nan` with an
+`UndefinedMetricWarning` and does not raise. I confirmed that myself. Dead end for the reviewer's argument.
+
+| route to the loop | found by |
+|---|---|
+| stub of `out_of_fold` and `size_adjusted_auc` in the test suite | test agent |
+| config with `repeats: 0`, which skips the loop that calls both, no stub needed | Codex |
+| empty `source` | Claude |
+
+In a normal run the loop was unreachable only by accident: `out_of_fold` and `size_adjusted_auc` happen to raise
+first. The fix counts both populations at the top of `provenance_auc` and raises naming each count. The S1 loader now
+refuses `repeats` or `resamples` below 1, because `np.percentile` on an empty list raises
+`IndexError: index -1 is out of bounds`, which says nothing about the cause (checked). Tests 2223 to 2236
+(`uv run pytest`). A reviewer showed the surviving loop is bounded: for any two-class source the acceptance
+probability is at least 0.5, so the expected number of draws per resample is at most 2.
+
+**Interpretation.** Exact keys are too fragmented to be the unit. A condition has to be a family over reagents, which
+is what `in_family` already does. The literature hit rate measures substrate difficulty more than condition quality.
+HATU scores below EDC/HOBt because it is the reagent reached for when the substrate is hard. That makes it the right
+choice here: a condition used only on easy substrates leaves nothing to discriminate. P(t-Bu)3/NaOtBu at 0.9939 is a
+ceiling. I rejected it for that, and also for the poor functional-group tolerance of a strong alkoxide base.
+
+The guard closes the defect rather than mitigating it. The silent `nan` is now unreachable through `provenance_auc`.
+The evidence for all of this lives in `scratch/`, which is git-ignored. That is why it is written here.
+
+**Next.**
+- Amide: set `p_width: HATU_DIPEA_DMF` in the stage-U and stage-S configs and run. No stage 7a re-run is needed, because
+  the family rows are already in `positives.parquet`.
+- BH: add a `condition_families` entry and re-run 7a. Move the existing `positives.parquet` aside and keep it, because
+  `score/bound.py` binds on its bytes and a content hash will not detect the change.
+- Re-run S1 before the next stage E run, for the config hash.
+- Commit the provenance guard when I ask for it.
+
 ## 2026-12-03 — Validation read: first full-scale stage E read of AIChemEco (amide)
 
 **Context.** This entry is the log of a validation read (ADR 046 point 7).
