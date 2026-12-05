@@ -366,14 +366,16 @@ def test_read_table_names_the_missing_column_the_input_and_the_path(
     from platepu.io import read_table
 
     path = tmp_path / "substrates.parquet"
-    pd.DataFrame({"key_stereo": ["a"], "morgan": [1]}).to_parquet(path)
+    pd.DataFrame({"key_stereo": ["a"], "n_heavy_atoms": [1]}).to_parquet(path)
     with pytest.raises(ValueError, match="the feature table") as error:
-        read_table(path, ["key_stereo", "morgan", "morgan_near"], "the feature table")
+        read_table(
+            path, ["key_stereo", "n_heavy_atoms", "morgan_near"], "the feature table"
+        )
     message = str(error.value)
     assert "morgan_near" in message
     assert str(path) in message
     assert "key_stereo" not in message
-    assert "morgan'" not in message
+    assert "n_heavy_atoms'" not in message
 
 
 def test_read_table_names_every_missing_column(tmp_path: Path) -> None:
@@ -382,9 +384,11 @@ def test_read_table_names_every_missing_column(tmp_path: Path) -> None:
     path = tmp_path / "substrates.parquet"
     pd.DataFrame({"key_stereo": ["a"]}).to_parquet(path)
     with pytest.raises(ValueError, match="the feature table") as error:
-        read_table(path, ["key_stereo", "morgan", "morgan_near"], "the feature table")
+        read_table(
+            path, ["key_stereo", "n_heavy_atoms", "morgan_near"], "the feature table"
+        )
     assert "morgan_near" in str(error.value)
-    assert "'morgan'" in str(error.value)
+    assert "'n_heavy_atoms'" in str(error.value)
 
 
 # write_parts (rebuild.md, Stage 2 "At full scale" item 2, agreed 2026-11-18): many tables, one
@@ -464,22 +468,11 @@ def test_benchmark_labels_is_exported_from_the_io_package() -> None:
     assert callable(io_module.benchmark_labels)
 
 
-def test_jacs25_labels_of_bh_validation_sit_under_private_benchmarks(
+def test_chemlex_labels_of_amide_test_sit_under_private_benchmarks(
     tmp_path: Path,
 ) -> None:
-    path = io_module.benchmark_labels(
-        tmp_path, "jacs25", "buchwald_hartwig", "validation"
-    )
-    assert path == tmp_path / "private" / "benchmarks" / "jacs25" / "labels.parquet"
-
-
-def test_aichemeco_labels_of_amide_validation_sit_under_private_benchmarks(
-    tmp_path: Path,
-) -> None:
-    path = io_module.benchmark_labels(
-        tmp_path, "aichemeco", "amide_coupling", "validation"
-    )
-    assert path == tmp_path / "private" / "benchmarks" / "aichemeco" / "labels.parquet"
+    path = io_module.benchmark_labels(tmp_path, "chemlex", "amide_coupling", "test")
+    assert path == tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet"
 
 
 def test_benchmark_of_another_class_is_refused(tmp_path: Path) -> None:
@@ -488,10 +481,25 @@ def test_benchmark_of_another_class_is_refused(tmp_path: Path) -> None:
         io_module.benchmark_labels(tmp_path, "chemlex", "buchwald_hartwig", "test")
 
 
-def test_validation_set_asked_for_as_test_is_refused(tmp_path: Path) -> None:
-    """JACS.25 says split: validation, so it cannot be handed over as the test side."""
-    with pytest.raises(ValueError, match="jacs25"):
-        io_module.benchmark_labels(tmp_path, "jacs25", "buchwald_hartwig", "test")
+def test_validation_set_asked_for_as_test_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A made-up set that says split: validation cannot be handed over as the test side.
+    (JACS.25 was the real case until 2026-12-05; no validation config is left in the repository.)"""
+    folder = tmp_path / "configs" / "benchmarks"
+    folder.mkdir(parents=True)
+    (folder / "made_up.yml").write_text(
+        "name: made_up\nclass: amide_coupling\nsplit: validation\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="made_up"):
+        io_module.benchmark_labels(tmp_path, "made_up", "amide_coupling", "test")
+
+
+def test_removed_benchmark_has_no_config_to_read(tmp_path: Path) -> None:
+    """JACS.25 left on 2026-12-05 with its YAML: asking for it fails, it is not guessed."""
+    with pytest.raises(FileNotFoundError):
+        io_module.benchmark_labels(tmp_path, "jacs25", "buchwald_hartwig", "validation")
 
 
 def test_test_set_asked_for_as_validation_is_refused(tmp_path: Path) -> None:
@@ -534,13 +542,143 @@ def test_benchmark_name_that_is_a_path_is_refused(tmp_path: Path, name: str) -> 
         io_module.benchmark_labels(tmp_path, name, "amide_coupling", "validation")
 
 
-def test_read_validation_refuses_scored_in_the_columns_it_is_given(
-    tmp_path: Path,
-) -> None:
-    """read_validation adds ``scored`` itself; a caller who lists it has misread the contract."""
-    from platepu.io import read_validation
+# --- class_test_benchmarks: does this class have a test set? (ADR 054 item 4) ---
+# Moved here from scripts/positives.py on 2026-12-05 after a data-guardian BLOCK, and made to refuse
+# an answer it cannot derive after an independent review the same day.
 
-    path = tmp_path / "labels.parquet"
-    pd.DataFrame({"key": ["a"], "scored": [True]}).to_parquet(path)
-    with pytest.raises(ValueError, match="scored"):
-        read_validation(path, ["key", "scored"], "the labels")
+
+def test_class_test_benchmarks_is_exported_from_the_io_package() -> None:
+    assert "class_test_benchmarks" in io_module.__all__
+    assert callable(io_module.class_test_benchmarks)
+
+
+def test_amide_has_chemlex_as_its_one_test_benchmark() -> None:
+    """Read from the repository's own configs/benchmarks/ (ADR 055 left Chemlex alone)."""
+    assert io_module.class_test_benchmarks("amide_coupling") == ["chemlex"]
+
+
+def test_buchwald_hartwig_has_no_test_benchmark() -> None:
+    """JnJ25 left on 2026-12-05: BH rests on the prospective plate (ADR 055)."""
+    assert io_module.class_test_benchmarks("buchwald_hartwig") == []
+
+
+def _write_benchmark(tmp_path: Path, body: str, name: str = "made_up.yml") -> Path:
+    """A benchmark config in ./configs/benchmarks/, with the class it names declared beside it.
+
+    The class has to exist: `class_test_benchmarks` refuses a benchmark whose class has no config,
+    because a misspelled class matches nothing and so reads as "this class has no test set".
+    """
+    folder = tmp_path / "configs" / "benchmarks"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(body, encoding="utf-8")
+    classes = tmp_path / "configs" / "classes"
+    classes.mkdir(parents=True, exist_ok=True)
+    (classes / "nitro_reduction.yml").write_text(
+        "name: nitro_reduction\n", encoding="utf-8"
+    )
+    return folder
+
+
+def test_a_test_benchmark_of_a_made_up_class_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_benchmark(tmp_path, "name: made_up\nclass: nitro_reduction\nsplit: test\n")
+    monkeypatch.chdir(tmp_path)
+    assert io_module.class_test_benchmarks("nitro_reduction") == ["made_up"]
+
+
+def test_a_validation_benchmark_is_not_a_test_benchmark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_benchmark(
+        tmp_path, "name: made_up\nclass: nitro_reduction\nsplit: validation\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    assert io_module.class_test_benchmarks("nitro_reduction") == []
+
+
+def test_a_missing_benchmark_folder_stops_instead_of_answering_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A renamed or absent configs/benchmarks/ must not read as "this class has no test set".
+
+    Two stages act on the empty answer: the library stops refusing test substrates from the plate
+    frame, and stage 7a stops counting the leakage. Both silently, both towards the held-out set.
+    """
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="no benchmark config"):
+        io_module.class_test_benchmarks("amide_coupling")
+
+
+def test_an_empty_benchmark_folder_stops_as_well(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "configs" / "benchmarks").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="no benchmark config"):
+        io_module.class_test_benchmarks("amide_coupling")
+
+
+def test_a_benchmark_config_without_a_split_key_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dropped `split:` would have read as "not a test set" while the file is clearly one."""
+    _write_benchmark(tmp_path, "name: made_up\nclass: nitro_reduction\n")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(KeyError, match="split"):
+        io_module.class_test_benchmarks("nitro_reduction")
+
+
+def test_a_benchmark_config_without_a_class_key_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_benchmark(tmp_path, "name: made_up\nsplit: test\n")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(KeyError, match="class"):
+        io_module.class_test_benchmarks("nitro_reduction")
+
+
+@pytest.mark.parametrize("split", ["Test", "TEST", "tests", "holdout", ""])
+def test_a_split_the_configs_do_not_use_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: str
+) -> None:
+    """`split: Test` used to read as "not the test set", so the class looked as if it had none.
+
+    Then `scripts/library.py` builds the amide plate frame with no `test_substrate` rejection and
+    `scripts/positives.py` counts no leakage, both silently and both towards the held-out set. An
+    independent review found it on 2026-12-05, the day the function was written; only `test` and
+    `validation` are accepted.
+    """
+    _write_benchmark(
+        tmp_path, f"name: made_up\nclass: nitro_reduction\nsplit: {split}\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="not one of"):
+        io_module.class_test_benchmarks("nitro_reduction")
+
+
+def test_a_benchmark_naming_a_class_with_no_config_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A misspelled class matches nothing, so every class would read as "no test set"."""
+    folder = tmp_path / "configs" / "benchmarks"
+    folder.mkdir(parents=True)
+    (folder / "made_up.yml").write_text(
+        "name: made_up\nclass: amide_couplin\nsplit: test\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="no class config"):
+        io_module.class_test_benchmarks("amide_coupling")
+
+
+def test_a_benchmark_config_written_as_yaml_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every config in this project ends in .yml; a .yaml file is read by nothing."""
+    _write_benchmark(tmp_path, "name: made_up\nclass: nitro_reduction\nsplit: test\n")
+    (tmp_path / "configs" / "benchmarks" / "other.yaml").write_text(
+        "name: other\nclass: nitro_reduction\nsplit: test\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match=r"\.yaml"):
+        io_module.class_test_benchmarks("nitro_reduction")

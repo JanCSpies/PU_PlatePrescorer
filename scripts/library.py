@@ -1,15 +1,16 @@
 """Lab substrate library for one reaction class, from the group's inventory export (private).
 
 Writes ``<root>/private/library/<class>.parquet`` (one row per usable compound), ``.rejected.parquet``
-(containers with a reason) and ``.report.json``. The class's test substrates are refused and its
-validation substrates flagged (docs/design/rebuild.md, "Library, the plate frame"). Both sets are
-named, not given as paths: each name's ``configs/benchmarks/<name>.yml`` must say this class and the
-expected ``split``, so a test set cannot be passed as the validation set, and its label table is
-read for its key columns and ``std_version`` only.
+(containers with a reason) and ``.report.json``. The class's test substrates are refused
+(docs/design/rebuild.md, "Library, the plate frame"); a validation set was flagged beside them until
+2026-12-05, when the validation sets left the pipeline. The test set is named, not given as a path:
+``configs/benchmarks/<name>.yml`` must say this class and ``split: test``, and its label table is
+read for its key columns and ``std_version`` only -- never for a label. Whether the class has a test
+set at all is read from those configs (``io.class_test_benchmarks``), so ``--test`` is
+required where one exists and refused where none does.
 
 Usage:
-    uv run python scripts/library.py buchwald_hartwig INVENTORY.xlsx ROOT --test bh_hte --validation jacs25
-    uv run python scripts/library.py amide_coupling INVENTORY.xlsx ROOT --test chemlex --validation aichemeco
+    uv run python scripts/library.py amide_coupling INVENTORY.xlsx ROOT --test chemlex
 """
 
 import argparse
@@ -24,7 +25,13 @@ import pyarrow.parquet as pq
 
 from platepu.benchmarks.keys import KEY_COLUMNS, role_keys, role_keys_from
 from platepu.classify.engine import ClassRule, load_class
-from platepu.io import benchmark_labels, sha256, write_report, write_table
+from platepu.io import (
+    benchmark_labels,
+    class_test_benchmarks,
+    sha256,
+    write_report,
+    write_table,
+)
 from platepu.library.inventory import library_table, read_inventory
 from platepu.standardise.molecule import StdConfig, load_std_config
 
@@ -66,12 +73,12 @@ def report(
             for r, n in compounds.groupby("role")["n_containers"].sum().items()
         },
         "rejected": dict(Counter(rejected["reason"])),
-        "in_validation_per_role": dict(
-            Counter(compounds.loc[compounds["in_validation"], "role"])
-        ),
         "in_positives_per_role": positives_per_role(
             args.root, args.name, compounds, rule
         ),
+        # Named explicitly, so "this class has no test set" is a statement in the report and not
+        # the absence of one (data-guardian, 2026-12-05).
+        "test_benchmarks": class_test_benchmarks(args.name),
         "labels": {
             split: {"path": str(path), "sha256": sha256(path)}
             for split, path in labels.items()
@@ -93,25 +100,47 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--standardise", type=Path, default=Path("configs/standardise.yml")
     )
-    parser.add_argument("--test", required=True, help="the class's test benchmark")
-    parser.add_argument("--validation", required=True, help="its validation benchmark")
+    parser.add_argument(
+        "--test",
+        help="the class's test benchmark; required for a class that has one and refused for a "
+        "class that has none, which since 2026-12-05 is Buchwald-Hartwig (ADR 055)",
+    )
     args = parser.parse_args(argv)
+
+    # From the benchmark configs, never from the operator's word. `--test` was merely optional for
+    # one day, and an amide run that omitted it put the Chemlex test substrates into the plate frame
+    # with no `test_substrate` rejection and no error (data-guardian BLOCK, 2026-12-05).
+    expected = class_test_benchmarks(args.name)
+    if expected and not args.test:
+        parser.error(
+            f"class {args.name} has the test benchmark(s) {expected}; name one with --test so its "
+            "substrates are refused from the plate frame (ADR 047 item 2)"
+        )
+    if args.test and not expected:
+        parser.error(
+            f"class {args.name} has no test benchmark in configs/benchmarks/, so there are no test "
+            f"substrates to refuse; drop --test {args.test}"
+        )
 
     start = time.perf_counter()
     class_path = Path(f"configs/classes/{args.name}.yml")
     rule, std = load_class(class_path), load_std_config(args.standardise)
-    labels = {
-        split: benchmark_labels(args.root, getattr(args, split), rule.name, split)
-        for split in ("test", "validation")
-    }
+    # No test set means no substrate to refuse, and the report's empty `labels` says so rather
+    # than showing a count of 0 that a reader could mistake for "checked and none found".
+    labels = (
+        {"test": benchmark_labels(args.root, args.test, rule.name, "test")}
+        if args.test
+        else {}
+    )
     version = expected_version(rule, std)
     inventory = read_inventory(args.inventory)
     compounds, rejected = library_table(
         inventory,
         rule,
         std,
-        role_keys(labels["test"], rule, version),
-        role_keys(labels["validation"], rule, version),
+        role_keys(labels["test"], rule, version)
+        if labels
+        else dict.fromkeys((rule.role_a, rule.role_b), frozenset()),
     )
     counts = report(args, (inventory, compounds, rejected), rule, labels)
     out = args.root / "private" / "library" / args.name

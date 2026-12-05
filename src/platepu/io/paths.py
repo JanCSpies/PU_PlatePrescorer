@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from platepu.io.configkeys import check_known_keys
 from platepu.io.tables import PRIVATE_SOURCES
 
 
@@ -39,6 +40,74 @@ def source_dir(root: Path, source: str) -> Path:
     return root / "private" / source if source in PRIVATE_SOURCES else root / source
 
 
+BENCHMARK_CONFIGS = Path("configs/benchmarks")
+# The splits a benchmark config may declare. A third word is refused rather than read as "not the
+# test set": `split: Test` would otherwise make a class look as if it had no test set, and two
+# stages act on that answer (``class_test_benchmarks``).
+SPLITS = frozenset({"test", "validation"})
+
+
+def class_test_benchmarks(class_name: str) -> list[str]:
+    """Names of the test benchmarks of one class, read from ``configs/benchmarks/``.
+
+    The one place that answers "does this class have a test set", so the answer cannot differ
+    between the stage that refuses those substrates from the plate frame (``scripts/library.py``)
+    and the stage that counts the overlap with them (``scripts/positives.py``). It is read from the
+    configs and never from the operator's word: making ``--test`` merely optional let an amide run
+    without it put Chemlex test substrates into the frame with no rejection and no error, which
+    data-guardian blocked on 2026-12-05 (ADR 047 item 2, CLAUDE.md §6).
+
+    It refuses every answer it cannot derive, because an empty list means "this class has no test
+    set" and two stages act on that: a renamed folder, a mistyped ``split: Test`` or a config
+    without a ``split`` key would otherwise read as a checked answer. An independent review found
+    that hole on 2026-12-05, the same day the function was written.
+
+    Since 2026-12-05 the amide class has one test benchmark (Chemlex) and Buchwald-Hartwig has none:
+    JnJ25 left the pipeline because its substrates do not move in the same chemical space as the
+    literature positives (ADR 055).
+
+    Raises:
+        ValueError: ``configs/benchmarks/`` is missing or holds no YAML, so there is nothing to
+            derive the answer from; or a config declares a ``split`` outside ``SPLITS``.
+        KeyError: a benchmark config has no ``class`` or no ``split`` key, either of which would
+            make the answer silently wrong for every class.
+    """
+    stray = sorted(BENCHMARK_CONFIGS.glob("*.yaml"))
+    if stray:
+        # `.yml` everywhere else in configs/, so a `.yaml` file would be read by nothing and its
+        # benchmark would look as if it did not exist (data-guardian advisory, 2026-12-05).
+        raise ValueError(
+            f"{stray} end in .yaml; every config in this project ends in .yml, so these are read "
+            "by nothing and their benchmarks would look as if they were not declared"
+        )
+    paths = sorted(BENCHMARK_CONFIGS.glob("*.yml"))
+    if not paths:
+        raise ValueError(
+            f"no benchmark config under {BENCHMARK_CONFIGS.resolve()}: the answer to "
+            f"'does {class_name} have a test set' cannot be derived, and an empty one would read "
+            "as 'checked, none found'"
+        )
+    found = []
+    for path in paths:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        check_known_keys(path, config, "benchmark")
+        if config["split"] not in SPLITS:
+            raise ValueError(
+                f"{path}: split is {config['split']!r}, not one of {sorted(SPLITS)}; a word the "
+                "configs do not use would read as 'not the test set' and leave a class looking as "
+                "if it had none"
+            )
+        declared = Path(f"configs/classes/{config['class']}.yml")
+        if not declared.exists():
+            # A misspelled class never matches any class, so every class reads as "no test set".
+            raise ValueError(
+                f"{path}: class is {config['class']!r}, but there is no class config at {declared}"
+            )
+        if config["class"] == class_name and config["split"] == "test":
+            found.append(str(config["name"]))
+    return found
+
+
 def benchmark_labels(root: Path, benchmark: str, class_name: str, split: str) -> Path:
     """The label table of ``benchmark``, once its YAML says ``class_name`` and ``split``.
 
@@ -53,9 +122,9 @@ def benchmark_labels(root: Path, benchmark: str, class_name: str, split: str) ->
     """
     if not re.fullmatch(r"[a-z0-9_]+", benchmark):
         raise ValueError(f"not a benchmark name: {benchmark!r}")
-    config = yaml.safe_load(
-        Path(f"configs/benchmarks/{benchmark}.yml").read_text(encoding="utf-8")
-    )
+    config_path = Path(f"configs/benchmarks/{benchmark}.yml")
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    check_known_keys(config_path, config, "benchmark")
     if config["class"] != class_name or config.get("split") != split:
         raise ValueError(
             f"{benchmark} is a {config.get('split')!r} set of {config['class']}, "

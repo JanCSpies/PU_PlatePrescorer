@@ -4,6 +4,7 @@ The lowest layer of the package (CLAUDE.md §5): it imports no pipeline stage. C
 ``platepu.io``; the modules below are how the code is cut, not a second public address.
 """
 
+from platepu.io.configkeys import KNOWN_KEYS, check_known_keys
 from platepu.io.digest import table_digest
 from platepu.io.manifest import FileEntry, file_manifest
 from platepu.io.parts import (
@@ -16,7 +17,13 @@ from platepu.io.parts import (
     report_path,
     same_hashes,
 )
-from platepu.io.paths import Paths, benchmark_labels, load_paths, source_dir
+from platepu.io.paths import (
+    Paths,
+    benchmark_labels,
+    class_test_benchmarks,
+    load_paths,
+    source_dir,
+)
 from platepu.io.report import PACKAGES, git_commit, sha256, write_report
 from platepu.io.tables import (
     LICENCE_PRECEDENCE,
@@ -24,13 +31,13 @@ from platepu.io.tables import (
     PRIVATE_SOURCES,
     REJECTED_SCHEMA,
     read_table,
-    read_validation,
     strictest_licence,
     write_parts,
     write_table,
 )
 
 __all__ = [
+    "KNOWN_KEYS",
     "LICENCE_PRECEDENCE",
     "OPEN_LICENCE",
     "PACKAGES",
@@ -40,6 +47,8 @@ __all__ = [
     "FileEntry",
     "Paths",
     "benchmark_labels",
+    "check_known_keys",
+    "class_test_benchmarks",
     "common_configs",
     "discard_unfinished",
     "file_identity",
@@ -48,7 +57,6 @@ __all__ = [
     "load_paths",
     "one_writer",
     "read_table",
-    "read_validation",
     "rejected_path",
     "report_path",
     "same_hashes",
