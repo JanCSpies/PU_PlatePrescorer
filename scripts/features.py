@@ -1,19 +1,21 @@
 """Stage F: one row of features per substrate (docs/design/modeling.md, "Stage F — features").
 
-Reads the positives (``<root>/positives/<class>/positives.parquet``, every family), the library
-(``<root>/private/library/<class>.parquet``) and the scored rows of the class's named validation set
-(``<root>/private/benchmarks/<name>/labels.parquet``, structure columns only: the ``label`` column
-never enters the process). Writes ``<root>/private/features/<class>/substrates.parquet`` (under
-private/: it holds internal library rows) and ``.report.json`` with descriptor ranges per input, the
+Reads the positives (``<root>/positives/<class>/positives.parquet``, every family) and the library
+(``<root>/private/library/<class>.parquet``). The scored rows of a validation set were a third input
+until 2026-12-05; they were dropped with the model comparisons, after measuring that no key the
+validation set shares with P or the library carries a second SMILES, so no kept substrate's
+representative -- and no kept fingerprint -- changes. Writes ``<root>/private/features/<class>/substrates.parquet`` (under
+private/: it holds internal library rows) and ``.report.json`` with the size range per input, the
 domain-shift record ("Stage F at full scale", ADR 050).
 
 Usage:
-    uv run python scripts/features.py amide_coupling ROOT --validation aichemeco
-    uv run python scripts/features.py buchwald_hartwig ROOT --validation jacs25
+    uv run python scripts/features.py amide_coupling ROOT
+    uv run python scripts/features.py buchwald_hartwig ROOT
 """
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -22,16 +24,13 @@ import pyarrow as pa
 
 from platepu.classify.engine import load_class
 from platepu.features.substrate import (
-    DESCRIPTORS,
+    SIZE,
     SOURCES,
     FeatureConfig,
     load_feature_config,
     substrate_table,
 )
 from platepu.io import (
-    benchmark_labels,
-    read_validation,
-    sha256,
     write_report,
     write_table,
 )
@@ -52,18 +51,18 @@ def to_arrow(table: pd.DataFrame, widths: dict[str, int]) -> pa.Table:
 
 
 def by_input(table: pd.DataFrame) -> dict[str, object]:
-    """Per input and role: keys, subclass counts and min / median / max of each descriptor."""
+    """Per input and role: how many keys, and min / median / max of the substrate's size.
+
+    The nine hand-written descriptors and the amine subclass counts stood here too until
+    2026-12-05; they left stage F with the baselines that read them.
+    """
     report: dict[str, object] = {}
     for source in SOURCES:
         for role, rows in table[table[f"in_{source}"]].groupby("role"):
-            stats = rows[list(DESCRIPTORS)].agg(["min", "median", "max"])
+            stats = rows[SIZE].agg(["min", "median", "max"])
             report[f"{source}_{role}"] = {
                 "keys": len(rows),
-                "subclasses": rows["subclass"].value_counts().to_dict(),
-                "descriptors": {
-                    name: [float(value) for value in stats[name]]
-                    for name in DESCRIPTORS
-                },
+                SIZE: [float(value) for value in stats],
             }
     return report
 
@@ -74,11 +73,7 @@ def overlaps(table: pd.DataFrame) -> dict[str, dict[str, int]]:
     for role, rows in table.groupby("role"):
         report[str(role)] = {
             f"{first}_{second}": int((rows[f"in_{first}"] & rows[f"in_{second}"]).sum())
-            for first, second in (
-                ("positives", "library"),
-                ("positives", "validation"),
-                ("library", "validation"),
-            )
+            for first, second in (("positives", "library"),)
         }
     return report
 
@@ -93,33 +88,23 @@ def morgan_summary(table: pd.DataFrame, column: str) -> dict[str, float | int]:
     }
 
 
-# The structure columns of a validation label table; ``label`` is not among them on purpose.
-VALIDATION_COLUMNS = [
-    "substrate_a",
-    "substrate_b",
-    "key_a_stereo",
-    "key_b_stereo",
-    "key_a_flat",
-    "key_b_flat",
-    "std_version",
-    "licence",
-]
-
-
 def features_report(
     args: argparse.Namespace,
-    labels_path: Path,
     config: FeatureConfig,
     rows_in: dict[str, int],
     table: pd.DataFrame,
 ) -> dict[str, object]:
-    """The stage report: inputs, the class's distance, overlaps and the domain-shift record."""
+    """The stage report: inputs, the feature settings, overlaps and the domain-shift record.
+
+    ``features`` is the whole ``FeatureConfig``, not only the distance. None of its three fields is
+    recoverable from the table -- the radius and the distance leave no trace in the schema at all --
+    so this block is the only record of what the fingerprints mean, and ``score/bound.py::
+    check_feature_table`` refuses a table whose block differs from the run's own config.
+    """
     return {
         "stage": "features",
         "class": args.name,
-        "validation": args.validation,
-        "labels": {"path": str(labels_path), "sha256": sha256(labels_path)},
-        "near_distance": config.near_distance,
+        "features": asdict(config),
         "rows_in": rows_in,
         "rows_out": table["role"].value_counts().to_dict(),
         "std_version": sorted(set(table["std_version"])),
@@ -128,8 +113,6 @@ def features_report(
         ),
         "overlaps": overlaps(table),
         "by_input": by_input(table),
-        "morgan": morgan_summary(table, "morgan"),
-        "morgan_centre": morgan_summary(table, "morgan_centre"),
         "morgan_near": morgan_summary(table, "morgan_near"),
     }
 
@@ -139,50 +122,31 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name")
     parser.add_argument("root", type=Path)
-    parser.add_argument(
-        "--validation", required=True, help="the class's validation benchmark"
-    )
     args = parser.parse_args(argv)
 
     class_path = Path(f"configs/classes/{args.name}.yml")
     config_path = Path("configs/features.yml")
     rule = load_class(class_path)
     config = load_feature_config(config_path, args.name)
-    labels_path = benchmark_labels(args.root, args.validation, rule.name, "validation")
-    labels = read_validation(
-        labels_path, VALIDATION_COLUMNS, f"{args.validation} labels"
-    )
-    validation = labels[labels["scored"]]
     positives = pd.read_parquet(
         args.root / "positives" / args.name / "positives.parquet"
     )
     library = pd.read_parquet(
         args.root / "private" / "library" / f"{args.name}.parquet"
     )
-    table = substrate_table(positives, library, validation, rule, config)
+    table = substrate_table(positives, library, rule, config)
     out = args.root / "private" / "features" / args.name / "substrates.parquet"
-    # Every fingerprint block, or the one left out is written as a variable-length list and its
-    # configured width is never enforced (this happened to `morgan_near` until 2026-11-03).
-    widths = {
-        "morgan": config.morgan_bits,
-        "morgan_centre": config.centre_bits,
-        "morgan_near": config.near_bits,
-    }
+    # Named explicitly: a fingerprint column left out here is written as a variable-length list and
+    # its configured width is never enforced (this happened to `morgan_near` until 2026-11-03).
+    widths = {"morgan_near": config.near_bits}
     write_table(to_arrow(table, widths), out, root=args.root)
 
     rows_in = {
         "positives": len(positives),
         "library": len(library),
-        "validation": len(labels),
-        "validation_scored": len(validation),
     }
-    report = features_report(args, labels_path, config, rows_in, table)
-    benchmark_path = Path(f"configs/benchmarks/{args.validation}.yml")
-    write_report(
-        out.with_suffix(".report.json"),
-        report,
-        [class_path, config_path, benchmark_path],
-    )
+    report = features_report(args, config, rows_in, table)
+    write_report(out.with_suffix(".report.json"), report, [class_path, config_path])
     print(f"{args.name}: {len(table):,} substrates -> {out}")
 
 

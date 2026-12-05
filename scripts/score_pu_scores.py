@@ -1,18 +1,18 @@
-"""Stage S2b: score the validation pairs and the library with one PU model, on one U draw.
+"""Stage S2b: score the library's pairs with the PU model, on one U draw.
 
-Reads the stage F features, the positives at the config's width, the negative class the config's
-``negatives`` key points at -- the S2a table of this draw for the spy arm, the U draw itself for the
-naive arm and the size control G -- and two scored sets: the scored pairs of the class's named
-validation set and the full cross product of the library (ADR 051). It writes stage S1's eleven
-columns plus ``draw`` and the three input hashes, so the mean-rank step can check every draw.
+Reads the stage F features, the positives at the config's width, the reliable negatives the config's
+``negatives`` key points at (the S2a table of this draw), and the one scored set: the full cross
+product of the library (ADR 051 item 8). It writes stage S1's eleven columns plus ``draw`` and the
+three input hashes, so the mean-rank step can check every draw.
 
-No metric is computed here and no label is read: the validation set is named, resolved through
-``io.benchmark_labels`` (which refuses a test set) and read with an explicit column list that holds
-no label. The spy arm refuses negatives cut from another P, F or U draw (``score/bound.py``).
+**No benchmark is read at all since 2026-12-05.** The validation set was the second scored set until
+the model comparisons were removed; nothing read those scores afterwards, so the stage no longer
+opens a label table and ``--validation`` is gone. The fit refuses negatives cut from another P, F or
+U draw (``score/bound.py``).
 
 Usage:
     uv run python scripts/score_pu_scores.py amide_coupling ROOT \
-        --config configs/models/pu_score_spy_morgan_near.yml --draw 0 --validation aichemeco
+        --config configs/models/pu_score_spy_morgan_near.yml --draw 0
 """
 
 import argparse
@@ -25,14 +25,19 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from platepu.features.blocks import SIZE, SIZE_BLOCK
+from platepu.features.substrate import SIZE, load_feature_config
 from platepu.io import (
     read_table,
-    sha256,
     write_report,
     write_table,
 )
-from platepu.score.bound import HASH_COLUMNS, Draw, check_bound
+from platepu.positives.width import at_width, check_p_width, declared_families
+from platepu.score.bound import (
+    HASH_COLUMNS,
+    Draw,
+    check_bound,
+    check_feature_table,
+)
 from platepu.score.pu_config import (
     PuScoreConfig,
     config_sha256,
@@ -42,7 +47,6 @@ from platepu.score.pu_config import (
 )
 from platepu.score.pu_scores import (
     check_negatives_pointer,
-    negative_source,
     one_std_version,
     pair_scores,
     scored_licences,
@@ -50,9 +54,11 @@ from platepu.score.pu_scores import (
 )
 from platepu.score.sets import read_scored_sets
 
-# Repo-relative, resolved from the working directory and never from this file's location, exactly as
-# stage S1 reads `configs/models/baselines_<class>.yml`: a run is reproducible from the repository it is run
-# in, and a test can put a fixture config tree in front of it.
+FEATURES_CONFIG = Path("configs/features.yml")
+
+# Repo-relative, resolved from the working directory and never from this file's location, as every
+# stage script reads `configs/`: a run is reproducible from the repository it is run in, and a test
+# can put a fixture config tree in front of it.
 CONFIGS = Path("configs/models")
 PAIR_KEYS = ["key_a_stereo", "key_b_stereo", "key_a_flat", "key_b_flat"]
 PAIR_COLUMNS = [*PAIR_KEYS, "licence"]
@@ -67,7 +73,6 @@ NEGATIVE_COLUMNS = [
     "draw",
     *HASH_COLUMNS,
 ]
-UNLABELED_COLUMNS = [*PAIR_KEYS, "n_draws", "std_version", "licence"]
 # Stage S1's eleven columns in stage S1's order (docs/design/modeling.md, "Stage S — scores").
 COLUMNS = [
     "score_set",
@@ -87,19 +92,13 @@ OUT_COLUMNS = [*COLUMNS, "draw", *HASH_COLUMNS, "spy_config_sha256"]
 
 def negative_class(
     draw: Draw, config: PuScoreConfig, stamp: dict[str, int | str]
-) -> tuple[pd.DataFrame, str | None]:
-    """The negative class and the S2a hash behind it, which is the arm (ADR 028 item 2).
+) -> tuple[pd.DataFrame, str]:
+    """The reliable negatives and the S2a hash behind them (ADR 028 item 2).
 
-    The spy arm's table is **checked and not trusted**: the S2a config it names must agree on every
-    shared key and be the one the table was cut under, and the table must have been cut from this
-    draw of the very P, F and U files read now (``check_bound``).
+    The table is **checked and not trusted**: the S2a config it names must agree on every shared
+    key and be the one the table was cut under, and the table must have been cut from this draw of
+    the very P, F and U files read now (``check_bound``).
     """
-    if negative_source(config) == "unlabeled":
-        return read_table(
-            draw.unlabeled(config.unlabeled),
-            UNLABELED_COLUMNS,
-            f"draw {draw.draw} of the unlabeled table the config names ({config.unlabeled!r})",
-        ), None
     path = draw.negatives(f"{config.negatives}")
     negatives = read_table(
         path,
@@ -124,9 +123,9 @@ def score_table(inputs: "Inputs", scores: dict[str, np.ndarray]) -> pd.DataFrame
     """Stage S1's eleven columns in its order, then ``draw`` and the input hashes, per scored set.
 
     ``seed`` is the draw's, ``seed + draw``, and ``config_sha256`` the base config's, the same for
-    all eight draws (ADR 051 item 2). The layout is S1's so that stage E reads one table for
-    baselines and PU models alike; there is no rank column, because a rank is derived and its
-    meaning depends on a tie convention.
+    all eight draws (ADR 051 item 2). The layout is the one the deleted stage S1 shared, kept
+    because S2c reads it; there is no rank column, because a rank is derived and its meaning
+    depends on a tie convention.
     """
     config, stamp = inputs.config, inputs.stamp
     licences = scored_licences(inputs.scored, inputs.positives, inputs.negatives)
@@ -147,8 +146,10 @@ def score_table(inputs: "Inputs", scores: dict[str, np.ndarray]) -> pd.DataFrame
                     "licence": licences[name],
                     "draw": np.int8(stamp["draw"]),
                     **{column: stamp[column] for column in HASH_COLUMNS},
-                    # The S2a config the negatives were cut under (null for naive and G), so
-                    # S2c can refuse draws whose negatives came from two S2a configs.
+                    # The S2a config the negatives were cut under, so S2c can refuse draws whose
+                    # negatives came from two S2a configs. Never null: one arm is left, and it cuts
+                    # its negatives with the spy step (the naive arm and the size control G were
+                    # the nullable callers, both deleted on 2026-12-05).
                     "spy_config_sha256": inputs.spy_hash,
                 }
             )
@@ -162,30 +163,33 @@ def score_table(inputs: "Inputs", scores: dict[str, np.ndarray]) -> pd.DataFrame
 class Inputs:
     """Every table this stage reads, and the facts derived while reading them.
 
-    ``negatives_key`` names the *table* read -- ``negatives`` for the spy arm, ``unlabeled`` for the
-    naive arm and G -- and not the rows used: the spy arm reads the whole S2a table and keeps only
-    its flagged rows. ``stamp`` is the draw and the hashes of the P, F and U-draw files read;
-    ``labels`` the validation labels file and ``configs`` every config file the run read.
+    The whole S2a table is read and only its flagged rows are used. ``stamp`` is the draw and the
+    hashes of the P, F and U-draw files read; ``configs`` every config file the run read.
     """
 
     config: PuScoreConfig
     substrates: pd.DataFrame
     positives: pd.DataFrame
     negatives: pd.DataFrame
-    negatives_key: str
     scored: dict[str, pd.DataFrame]
-    spy_hash: str | None
+    spy_hash: str
     std_version: str
     stamp: dict[str, int | str]
-    labels: Path
     configs: list[Path]
 
 
 def read_inputs(args: argparse.Namespace) -> Inputs:
     """All of this stage's reading, each table with an explicit column list."""
     config = load_pu_score_config(args.config)
-    scored = read_scored_sets(args.root, args.name, args.validation)
+    check_p_width(
+        config.p_width, declared_families(Path(f"configs/classes/{args.name}.yml"))
+    )
+    scored = read_scored_sets(args.root, args.name)
     draw = Draw(args.root, args.name, args.draw)
+    # Before the stamp: the hashes bind the run to the bytes it read, which is not the same as the
+    # bytes being the right ones (score/bound.py, `check_feature_table`).
+    features_config = load_feature_config(FEATURES_CONFIG, args.name)
+    check_feature_table(draw.features, features_config)
     # Stamped before the reads and verified after, so the hashes are those of the bytes read.
     stamp = draw.stamp(config.unlabeled)
     substrates = read_table(
@@ -194,13 +198,12 @@ def read_inputs(args: argparse.Namespace) -> Inputs:
         f"the feature table, read for block {config.feature_block!r}",
     )
     positives = read_table(draw.positives, POSITIVE_COLUMNS, "the positives table")
-    positives = positives[positives["family"] == config.p_width]
+    positives = at_width(positives, config.p_width)
     negatives, spy_hash = negative_class(draw, config, stamp)
     draw.verify(stamp, config.unlabeled)
-    negatives_key = "unlabeled" if config.negatives is None else "negatives"
     checked = {
         "positives": positives,
-        negatives_key: negatives,
+        "negatives": negatives,
         "substrates": substrates,
     }
     return Inputs(
@@ -208,20 +211,16 @@ def read_inputs(args: argparse.Namespace) -> Inputs:
         substrates=substrates,
         positives=positives,
         negatives=negatives,
-        negatives_key=negatives_key,
         scored=scored.sets,
         spy_hash=spy_hash,
         std_version=one_std_version(checked | scored.checked),
         stamp=stamp,
-        labels=scored.labels,
         configs=[args.config, *scored.configs],
     )
 
 
 def feature_columns(config: PuScoreConfig) -> list[str]:
-    """The F columns the fit reads: the block's, and ``n_heavy_atoms`` for the report and for G."""
-    if config.feature_block == SIZE_BLOCK:
-        return [SIZE]
+    """The F columns the fit reads: the block's, and ``n_heavy_atoms`` for the report."""
     return [config.feature_block, SIZE]
 
 
@@ -235,16 +234,10 @@ def run_report(
         "config": str(args.config),
         "negatives": inputs.config.negatives,
         "spy_config_sha256": inputs.spy_hash,
-        "validation": args.validation,
-        # Relative to the root, so two roots holding the same bytes give the same report.
-        "labels": {
-            "path": str(inputs.labels.relative_to(args.root)),
-            "sha256": sha256(inputs.labels),
-        },
         **inputs.stamp,
         "rows_in": {
             "positives": len(inputs.positives),
-            inputs.negatives_key: len(inputs.negatives),
+            "negatives": len(inputs.negatives),
             "substrates": len(inputs.substrates),
             **{name: len(pairs) for name, pairs in inputs.scored.items()},
         },
@@ -254,19 +247,16 @@ def run_report(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Fit one arm on one U draw, score both sets and write the table and its report."""
+    """Fit the model on one U draw, score the library and write the table and its report."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name")
     parser.add_argument("root", type=Path)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--draw", type=int, required=True)
-    parser.add_argument(
-        "--validation", required=True, help="the validation set, by name"
-    )
     args = parser.parse_args(argv)
 
     inputs = read_inputs(args)
-    train = training_rows(inputs.positives, inputs.negatives, inputs.config)
+    train = training_rows(inputs.positives, inputs.negatives)
     scores, report = pair_scores(
         train, inputs.scored, inputs.substrates, inputs.config, draw=args.draw
     )
@@ -274,11 +264,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     out = Draw(args.root, args.name, args.draw).scores(args.config.stem)
     report |= run_report(args, inputs, table)
     write_table(pa.Table.from_pandas(table, preserve_index=False), out, root=args.root)
-    write_report(out.with_suffix(".report.json"), report, inputs.configs)
+    write_report(
+        out.with_suffix(".report.json"), report, [*inputs.configs, FEATURES_CONFIG]
+    )
     print(
         f"{args.name} {args.config.stem} draw {args.draw}: {len(table):,} scores "
         f"({report['n_positives']:,} P against {report['n_negatives']:,} "
-        f"{report['negative_source']}) -> {out}"
+        f"reliable negatives) -> {out}"
     )
 
 

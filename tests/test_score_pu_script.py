@@ -40,6 +40,16 @@ CLASS = "amide_coupling"
 STD = "std1"
 OTHER_FAMILY = "HATU_DIPEA_DMF"
 N_BITS = 8
+NEAR_BITS = 2048  # configs/features.yml morgan_near.n_bits
+NEAR_DISTANCE = 5  # configs/features.yml, amide_coupling
+NEAR_RADIUS = 2  # configs/features.yml morgan_near.radius
+# What stage F records as ``features``: the whole FeatureConfig, which check_feature_table compares
+# field by field, so a changed radius is refused as surely as a changed distance.
+FEATURES_BLOCK = {
+    "near_radius": NEAR_RADIUS,
+    "near_bits": NEAR_BITS,
+    "near_distance": NEAR_DISTANCE,
+}
 P_LIKE_ACID = [1, 1, 0, 0, 0, 0, 0, 0]
 P_LIKE_AMINE = [0, 0, 1, 1, 0, 0, 0, 0]
 ODD_ACID = [0, 0, 0, 0, 1, 1, 0, 0]
@@ -84,30 +94,38 @@ def pair_table(pairs: list[tuple[str, str]]) -> pd.DataFrame:
 
 
 def substrate_table() -> pa.Table:
-    """Eight P-like and four odd substrates, fingerprints as fixed_size_list<uint8>[8] as stage F."""
+    """Eight P-like and four odd substrates as today's stage F writes them: the eleven columns of
+    ``TABLE_COLUMNS`` and ``morgan_near`` as fixed_size_list<uint8>[2048].
+
+    The eight bits that decide the fixture sit at the start of the 2048; the rest are zero, which no
+    split can use, so the scores are those of an 8-bit fingerprint. Only the P-like substrates are
+    in P; none is in the library.
+    """
     rows = (
         [("acid", f"PA{i}", P_LIKE_ACID, 20) for i in range(4)]
         + [("amine", f"PN{i}", P_LIKE_AMINE, 10) for i in range(4)]
         + [("acid", f"OA{i}", ODD_ACID, 10) for i in range(2)]
         + [("amine", f"ON{i}", ODD_AMINE, 5) for i in range(2)]
     )
-    bits = np.array([row[2] for row in rows], dtype=np.uint8)
+    bits = np.zeros((len(rows), NEAR_BITS), dtype=np.uint8)
+    bits[:, :N_BITS] = [row[2] for row in rows]
     frame = pd.DataFrame(
         {
             "key_stereo": [row[1] for row in rows],
+            "key_flat": [row[1].lower() for row in rows],
             "role": [row[0] for row in rows],
-            "n_heavy_atoms": np.array([row[3] for row in rows], dtype="int16"),
+            "smiles": "CC",
+            "n_smiles": 1,
             "std_version": STD,
+            "licence": "open",
+            "in_positives": [row[1].startswith("P") for row in rows],
+            "in_library": False,
+            "n_heavy_atoms": np.array([row[3] for row in rows], dtype="int16"),
         }
     )
-    centre = pa.FixedSizeListArray.from_arrays(pa.array(bits.ravel()), N_BITS)
-    plain = pa.FixedSizeListArray.from_arrays(pa.array(bits.ravel() * 2), N_BITS)
-    near = pa.FixedSizeListArray.from_arrays(pa.array(bits.ravel() * 3), N_BITS)
-    return (
-        pa.Table.from_pandas(frame, preserve_index=False)
-        .append_column("morgan_centre", centre)
-        .append_column("morgan", plain)
-        .append_column("morgan_near", near)
+    near = pa.FixedSizeListArray.from_arrays(pa.array(bits.ravel()), NEAR_BITS)
+    return pa.Table.from_pandas(frame, preserve_index=False).append_column(
+        "morgan_near", near
     )
 
 
@@ -158,10 +176,13 @@ def write_inputs(
             pa.array([substrates_std] * table.num_rows),
         )
         pq.write_table(table, features_dir / "substrates.parquet")
+        (features_dir / "substrates.report.json").write_text(
+            json.dumps({"features": FEATURES_BLOCK}), encoding="utf-8"
+        )
 
 
 def write_config(
-    directory: Path, name: str = "pu_test.yml", block: str = "morgan_centre"
+    directory: Path, name: str = "pu_test.yml", block: str = "morgan_near"
 ) -> Path:
     """A real stage S2 YAML in ``directory``."""
     path = directory / name
@@ -404,25 +425,20 @@ def test_the_table_and_report_carry_the_draw_and_the_hashes_of_the_files_read(
 
 
 def test_the_config_stem_names_the_output(tmp_path: Path) -> None:
-    """Two configs that differ only in feature_block write two tables, named by their stems, and the
-    second run leaves the first table byte for byte as it was."""
+    """Two configs that differ only in their file name write two tables, named by their stems, and
+    the second run leaves the first table byte for byte as it was."""
     root = tmp_path / "derived"
     write_inputs(root)
-    centre = write_config(tmp_path, "pu_centre.yml", "morgan_centre")
-    plain = write_config(tmp_path, "pu_plain.yml", "morgan")
-    out = run(root, centre)
+    out = run(root, write_config(tmp_path, "pu_first.yml"))
     first_path = out / "draw-0.negatives.parquet"
     first_bytes = first_path.read_bytes()
-    plain_out = run(root, plain)
+    second_out = run(root, write_config(tmp_path, "pu_second.yml"))
+    assert {out.name, second_out.name} == {"pu_first", "pu_second"}
     assert first_path.read_bytes() == first_bytes
-    second = pd.read_parquet(plain_out / "draw-0.negatives.parquet")
-    assert set(second["feature_block"]) == {"morgan"}
-    assert set(pd.read_parquet(first_path)["feature_block"]) == {"morgan_centre"}
-    near_out = run(root, write_config(tmp_path, "pu_near.yml", "morgan_near"))
-    near = pd.read_parquet(near_out / "draw-0.negatives.parquet")
-    assert set(near["feature_block"]) == {"morgan_near"}
+    second = pd.read_parquet(second_out / "draw-0.negatives.parquet")
+    assert set(second["feature_block"]) == {"morgan_near"}
     assert (out / "draw-0.negatives.report.json").exists()
-    assert (plain_out / "draw-0.negatives.report.json").exists()
+    assert (second_out / "draw-0.negatives.report.json").exists()
 
 
 def test_a_missing_draw_file_raises_with_the_path(tmp_path: Path) -> None:
@@ -453,6 +469,103 @@ def test_a_missing_feature_table_raises_with_the_path(tmp_path: Path) -> None:
     missing = root / "private" / "features" / CLASS / "substrates.parquet"
     with pytest.raises((FileNotFoundError, ValueError), match=re.escape(str(missing))):
         run(root, write_config(tmp_path))
+
+
+def features_table_path(root: Path) -> Path:
+    return root / "private" / "features" / CLASS / "substrates.parquet"
+
+
+def test_a_feature_table_from_before_the_pruning_is_refused_naming_stage_f(
+    tmp_path: Path,
+) -> None:
+    """The old stage F also wrote morgan, morgan_centre and subclass; a subset check would pass it
+    and the run would bind features_sha256 to those bytes. Every column it still has is right."""
+    root = tmp_path / "derived"
+    write_inputs(root)
+    path = features_table_path(root)
+    table = pq.read_table(path)
+    for old in ("morgan", "morgan_centre", "subclass"):
+        table = table.append_column(old, pa.array([0] * table.num_rows))
+    pq.write_table(table, path)
+    with pytest.raises(ValueError, match="re-run stage F") as raised:
+        run(root, write_config(tmp_path))
+    assert "morgan_centre" in str(raised.value)
+    assert not (root / "pu").exists()
+
+
+def test_a_1024_wide_fingerprint_is_refused_naming_stage_f(tmp_path: Path) -> None:
+    """The configured width is 2048; a table built at 1024 has every column and the wrong bits."""
+    root = tmp_path / "derived"
+    write_inputs(root)
+    path = features_table_path(root)
+    table = pq.read_table(path)
+    narrow = pa.FixedSizeListArray.from_arrays(
+        pa.array(np.zeros(table.num_rows * 1024, dtype=np.uint8)), 1024
+    )
+    column = table.schema.get_field_index("morgan_near")
+    pq.write_table(table.set_column(column, "morgan_near", narrow), path)
+    with pytest.raises(ValueError, match="re-run stage F"):
+        run(root, write_config(tmp_path))
+    assert not (root / "pu").exists()
+
+
+def test_a_feature_table_without_its_report_is_refused_naming_stage_f(
+    tmp_path: Path,
+) -> None:
+    """The report is the only record of the distance; without it the table cannot be trusted."""
+    root = tmp_path / "derived"
+    write_inputs(root)
+    features_table_path(root).with_suffix(".report.json").unlink()
+    with pytest.raises(ValueError, match="re-run stage F"):
+        run(root, write_config(tmp_path))
+    assert not (root / "pu").exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("near_distance", NEAR_DISTANCE - 1),
+        ("near_radius", NEAR_RADIUS + 1),
+        ("near_bits", NEAR_BITS * 2),
+    ],
+)
+def test_a_feature_table_built_with_other_settings_is_refused_naming_stage_f(
+    tmp_path: Path, field: str, value: int
+) -> None:
+    """Amide is configured at radius 2, 2,048 bits, distance 5.
+
+    Each of the three leaves the schema and the fixed-size list untouched while changing every
+    fingerprint in the table, so the report's ``features`` block is the only place the drift shows.
+    The radius case is the one an earlier version of the guard let through: it checked the distance
+    alone (found by an independent review, 2026-12-05).
+    """
+    root = tmp_path / "derived"
+    write_inputs(root)
+    report = features_table_path(root).with_suffix(".report.json")
+    report.write_text(
+        json.dumps({"features": FEATURES_BLOCK | {field: value}}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="re-run stage F"):
+        run(root, write_config(tmp_path))
+    assert not (root / "pu").exists()
+
+
+def test_a_stage_f_report_of_the_old_shape_is_refused_naming_stage_f(
+    tmp_path: Path,
+) -> None:
+    """A report that records only ``near_distance`` is a stage F older than this guard.
+
+    Every report on the cluster is of that shape, so this is what the re-run from stage 7a will
+    meet if stage F is not re-run first; it has to stop, not pass.
+    """
+    root = tmp_path / "derived"
+    write_inputs(root)
+    features_table_path(root).with_suffix(".report.json").write_text(
+        json.dumps({"near_distance": NEAR_DISTANCE}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="re-run stage F"):
+        run(root, write_config(tmp_path))
+    assert not (root / "pu").exists()
 
 
 @pytest.mark.parametrize("where", ["positives", "unlabeled", "substrates"])
@@ -512,4 +625,35 @@ def test_a_features_file_rewritten_while_the_run_reads_it_raises_and_writes_noth
     with pytest.raises(ValueError, match="features_sha256") as raised:
         run(root, config)
     assert "changed while the run read it" in str(raised.value)
+    assert not (root / "pu").exists()
+
+
+def test_a_stage_f_report_that_is_not_readable_json_names_stage_f(
+    tmp_path: Path,
+) -> None:
+    """A half-written or hand-edited report must name stage F, not leak a JSONDecodeError.
+
+    The report is the only record of the fingerprint distance, so a report that cannot be read is
+    the same fault as one that records the wrong distance: the run cannot tell whether the table
+    matches the config, and the message has to say which stage to run again.
+    """
+    root = tmp_path / "derived"
+    write_inputs(root)
+    features_table_path(root).with_suffix(".report.json").write_text(
+        "{not json", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="re-run stage F"):
+        run(root, write_config(tmp_path))
+    assert not (root / "pu").exists()
+
+
+def test_a_stage_f_report_that_is_a_list_names_stage_f(tmp_path: Path) -> None:
+    """Valid JSON that is not an object has no ``features`` block to read; same message."""
+    root = tmp_path / "derived"
+    write_inputs(root)
+    features_table_path(root).with_suffix(".report.json").write_text(
+        "[5]", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="re-run stage F"):
+        run(root, write_config(tmp_path))
     assert not (root / "pu").exists()
