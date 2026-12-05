@@ -10,7 +10,7 @@ one Buchwald-Hartwig hash, two sources.
 - h-ab    A + B   orderly:1 (80 %), uspto:1 (30 %)        -> positive, 2 records
 - h-ef    E + F   orderly:2 (5 %)                          -> known negative
 - h-cd    C + D   orderly:3 (75 %), 4 dynamic bonds        -> structural reject, reported unlabeled
-- h-bh    bromobenzene + methylamine, Pd, orderly:4 with the Neves DOI in capitals -> BH doi removal
+- h-bh    bromobenzene + methylamine, Pd, orderly:4 (80 %), its source_document a DOI -> positive
 """
 
 import json
@@ -21,6 +21,7 @@ import pandas as pd
 import pytest
 from positives import main as positives
 
+from platepu.positives.build import load_positives_config
 from platepu.standardise.molecule import load_std_config, standardize
 
 ROOT = Path(__file__).parents[1]
@@ -55,7 +56,17 @@ def _stage6_row(
     }
 
 
-STAGE6_PARTS = [
+HATU_FAMILY = "HATU_DIPEA_DMF"
+AMIDE_YAML = ROOT / "configs" / "classes" / "amide_coupling.yml"
+
+
+def _in_hatu_family(row: dict[str, Any]) -> dict[str, Any]:
+    """The stage-6 row with the condition key of the amide class's one family."""
+    members = load_positives_config(AMIDE_YAML, STD).families[HATU_FAMILY]
+    return {**row, "condition_key": sorted(members)}
+
+
+STAGE6_NO_FAMILY = [
     [
         _stage6_row("h-ab", "amide_coupling", A, B),
         _stage6_row("h-ef", "amide_coupling", E, F),
@@ -64,6 +75,13 @@ STAGE6_PARTS = [
         _stage6_row("h-cd", "amide_coupling", C, D, dyn=4),
         _stage6_row("h-bh", "buchwald_hartwig", "Brc1ccccc1", "CN", elements=["Pd"]),
     ],
+]
+# The same rows with the one positive under the amide class's one declared condition family. Since
+# 2026-12-04 stage 7a refuses a declared family that matched no pair, so the fixture every ordinary
+# run uses has to exercise HATU_DIPEA_DMF; the lists above keep a run that does not.
+STAGE6_PARTS = [
+    [_in_hatu_family(STAGE6_NO_FAMILY[0][0]), STAGE6_NO_FAMILY[0][1]],
+    STAGE6_NO_FAMILY[1],
 ]
 # source -> (record_id, rsmi_hash, yield_pct, year, source_document)
 RECORDS = {
@@ -129,10 +147,18 @@ def _benchmark(root: Path, a: str, b: str) -> Path:
     return path
 
 
-def _run(root: Path, name: str, benchmark: Path, *sources: str) -> Path:
+def _run(
+    root: Path,
+    name: str,
+    benchmark: Path | None,
+    *sources: str,
+    retired: tuple[str, ...] = (),
+) -> Path:
+    """Run the script; ``benchmark`` is None for a class with no test set (BH since 2026-12-05)."""
     positives(
         [name, str(root), "--sources", *(sources or ("orderly", "uspto"))]
-        + ["--benchmark-labels", str(benchmark)]
+        + (["--retired", *retired] if retired else [])
+        + (["--benchmark-labels", str(benchmark)] if benchmark else [])
     )
     return root / "positives" / name
 
@@ -172,7 +198,8 @@ def test_amide_run_counts_match_rows_times_records(amide_out: Path) -> None:
 def test_amide_run_pairs_and_provenance(amide_out: Path) -> None:
     pairs = pd.read_parquet(amide_out / "positives.parquet")
     only = pairs.iloc[0]
-    assert len(pairs) == 1
+    # The one pair is written twice: at the class width, and at the family its condition key is in.
+    assert list(pairs["family"]) == ["all", HATU_FAMILY]
     assert (only["n_reports"], only["n_below_min"], only["n_sources"]) == (2, 0, 2)
     assert sorted(only["record_ids"]) == ["orderly:1", "uspto:1"]
     assert (only["first_year"], only["max_yield"], only["licence"]) == (
@@ -202,20 +229,18 @@ def test_amide_run_reports_every_stage6_pair_with_its_label(amide_out: Path) -> 
 def test_amide_report_sizes_leakage_and_removals(amide_out: Path) -> None:
     """The benchmark pair is A + F: the acid A and the amine F each occur, the pair does not."""
     report = _report(amide_out)
-    assert report["pairs_per_family"] == {"all": 1}
+    assert report["pairs_per_family"] == {"all": 1, HATU_FAMILY: 1}
     assert set(report["sizes_by_yield_cutoff"]) == {
         "min_yield_0",
         "min_yield_10",
         "min_yield_20",
     }
     assert report["sizes_by_yield_cutoff"] == {
-        "min_yield_0": {
-            "all": 2
-        },  # A + B and the 5 % pair E + F; C + D fails dynamic_bonds
-        "min_yield_10": {"all": 1},
-        "min_yield_20": {"all": 1},
+        # A + B and the 5 % pair E + F; C + D fails dynamic_bonds. A + B is the HATU pair.
+        "min_yield_0": {"all": 2, HATU_FAMILY: 1},
+        "min_yield_10": {"all": 1, HATU_FAMILY: 1},
+        "min_yield_20": {"all": 1, HATU_FAMILY: 1},
     }
-    assert report["doi_removed"] == {}
     assert report["substrates_removed_by_groups"] == {"a": 0, "b": 0}
     assert report["leak_substrates_a"] == 1
     assert report["leak_substrates_b"] == 0  # F's only pair, E + F, is not in P
@@ -228,18 +253,21 @@ def test_amide_positives_carry_no_leak_columns(amide_out: Path) -> None:
     assert not {c for c in table.columns if c.startswith("leak_")}
 
 
-def test_bh_run_removes_the_neves_doi_and_reports_it(tmp_path: Path) -> None:
-    """The only BH record carries the Neves paper's DOI in capitals: no P, one doi_removed."""
+def test_bh_run_keeps_a_record_whose_source_document_is_a_doi(tmp_path: Path) -> None:
+    """The DOI guard of ADR 041 point 5 was removed on 2026-12-05: a DOI is no longer a reason.
+
+    It never matched a training source after the journals went, and with the BH test set gone it
+    protected nothing. The record is a plain positive now, and this pins that on purpose.
+    """
     _build(tmp_path)
-    out = _run(tmp_path, "buchwald_hartwig", _benchmark(tmp_path, A, B))
+    out = _run(tmp_path, "buchwald_hartwig", None)
     report = _report(out)
     assert (report["rows_in"], report["stage6_rows"]) == (1, 1)
-    assert report["rejected"] == {"excluded_doi": 1}
-    assert report["rejected_pairs"] == {"excluded_doi": 1}
-    assert report["p_records"] == 0
-    assert report["doi_removed"] == {"10.1038/s43588-026-01017-6": 1}
-    assert pd.read_parquet(out / "positives.parquet").empty
-    assert list(pd.read_parquet(out / "reported.parquet")["label"]) == ["unlabeled"]
+    assert report["rejected"] == {}
+    assert report["p_records"] == 1
+    assert "doi_removed" not in report
+    assert list(pd.read_parquet(out / "positives.parquet")["family"]) == ["all"]
+    assert list(pd.read_parquet(out / "reported.parquet")["label"]) == ["positive"]
 
 
 def test_bh_dihalide_counts_in_substrates_removed_by_groups(tmp_path: Path) -> None:
@@ -256,7 +284,7 @@ def test_bh_dihalide_counts_in_substrates_removed_by_groups(tmp_path: Path) -> N
         "uspto": [("uspto:9", "h-di", 80.0, 2014, "US20140000099A1")],
     }
     _build(tmp_path, parts, records)
-    report = _report(_run(tmp_path, "buchwald_hartwig", _benchmark(tmp_path, A, B)))
+    report = _report(_run(tmp_path, "buchwald_hartwig", None))
     assert report["rejected"] == {"multiple_groups": 2}  # two records, one pair
     assert report["rejected_pairs"] == {"multiple_groups": 1}
     assert report["substrates_removed_by_groups"] == {"a": 1, "b": 0}
@@ -270,13 +298,48 @@ def test_stage6_hash_without_a_record_fails_loudly(tmp_path: Path) -> None:
     assert not (tmp_path / "positives").exists()
 
 
-def test_run_without_benchmark_labels_writes_nothing(tmp_path: Path) -> None:
+def test_amide_run_without_benchmark_labels_writes_nothing(tmp_path: Path) -> None:
     """Without --benchmark-labels the report said leak 0 and 0 when no overlap was ever checked.
-    The run must stop, before any file is written."""
+
+    The amide class has a test benchmark (Chemlex, ``configs/benchmarks/chemlex.yml``), so the run
+    must stop before any file is written. Which classes have one is read from those configs and not
+    from the operator's word, so forgetting the labels cannot look like "no overlap".
+    """
     _build(tmp_path)
     with pytest.raises((ValueError, SystemExit)):
         positives(["amide_coupling", str(tmp_path), "--sources", "orderly", "uspto"])
     assert not (tmp_path / "positives").exists()
+
+
+def test_bh_run_with_benchmark_labels_writes_nothing(tmp_path: Path) -> None:
+    """Buchwald-Hartwig has no test benchmark, so labels for it count an overlap with nothing.
+
+    The guard works both ways round on purpose: a label table passed to a class that has no test
+    set is either the wrong class or a test set that left the pipeline, and both must be said out
+    loud rather than counted.
+    """
+    _build(tmp_path)
+    with pytest.raises((ValueError, SystemExit)):
+        _run(tmp_path, "buchwald_hartwig", _benchmark(tmp_path, A, B))
+    assert not (tmp_path / "positives").exists()
+
+
+def test_bh_report_names_no_benchmark_and_counts_no_overlap(tmp_path: Path) -> None:
+    """A class with no test set reports an empty ``benchmark_labels`` and no leakage count at all.
+
+    A 0 would read as "checked, none found". The absence of the keys, next to the empty list of
+    label tables, is what says the overlap was never checked -- the same choice the library stage
+    makes with its empty ``labels``.
+    """
+    _build(tmp_path)
+    report = _report(_run(tmp_path, "buchwald_hartwig", None))
+    assert report["benchmark_labels"] == []
+    assert not {
+        "leak_substrates_a",
+        "leak_substrates_b",
+        "leak_pairs_one_side",
+        "leak_pairs_both_sides",
+    } & set(report)
 
 
 def test_report_counts_distinct_records_and_pairs_not_rows(tmp_path: Path) -> None:
@@ -364,3 +427,237 @@ def test_a_source_with_no_rows_does_not_crash(tmp_path: Path) -> None:
         "uspto_empty",
     )
     assert _report(out)["rows_in"] == 4
+
+
+# --- a configured family with no pairs (2026-12-04) --------------------------------------------
+#
+# Survey 4.1: ``pairs_per_family`` was ``Counter(pairs["family"])``, so a family that matched nothing
+# was absent from the report and a later run at that width selected no positives. All rows are
+# hand-written.
+
+
+def test_declared_family_with_no_pairs_is_reported_as_zero(tmp_path: Path) -> None:
+    """STAGE6_NO_FAMILY has one amide pair at condition CCO, so HATU_DIPEA_DMF matches nothing.
+
+    Decided 2026-12-04 (survey 4.1 and 4.9): zero is a true statement about this corpus, not a
+    broken run, so stage 7a reports the number instead of refusing. Before, the family was absent
+    from ``pairs_per_family`` and "declared but none here" could not be told from "never declared".
+    Training on an empty selection is the hazard, and ``positives/width.at_width`` refuses that.
+    """
+    _build(tmp_path, STAGE6_NO_FAMILY)
+    out = _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, F))
+    assert _report(out)["pairs_per_family"] == {"all": 1, HATU_FAMILY: 0}
+
+
+def test_positives_accepts_a_configured_family_with_pairs(tmp_path: Path) -> None:
+    parts = [[_in_hatu_family(_stage6_row("h-ab", "amide_coupling", A, B))]]
+    records = {"uspto": [("uspto:1", "h-ab", 80.0, 2005, "US20050000001A1")]}
+    _build(tmp_path, parts, records)
+    out = _run(tmp_path, "amide_coupling", _benchmark(tmp_path, C, D), "uspto")
+    assert _report(out)["pairs_per_family"] == {"all": 1, HATU_FAMILY: 1}
+
+
+def test_report_names_the_class_test_benchmarks_even_when_there_are_none(
+    tmp_path: Path,
+) -> None:
+    """ "No test set" has to be a statement in the report, not the absence of one.
+
+    The leakage keys are absent for a class with no test set, because a 0 would read as "checked,
+    none found". That absence is only legible to a reader who knows the layout, so the class's test
+    benchmarks are named too: an empty list for BH (data-guardian, 2026-12-05).
+    """
+    _build(tmp_path)
+    report = _report(_run(tmp_path, "buchwald_hartwig", None))
+    assert report["test_benchmarks"] == []
+    assert report["benchmark_labels"] == []
+
+
+# --- a retired source lane (ADR 058) ------------------------------------------------------------
+# Stage 3 on the cluster mapped six sources, `journals` among them; ADR 054 deleted that adapter.
+# Demanding the full roster made the honest run impossible and let only the forbidden one start
+# (independent review, 2026-12-05). Measured the same day on the real root: 725,526 of the 10.78 M
+# reactions came from journals alone, 13,150 of them carry the amide class in stage 6 (2.45 %) and
+# 5,182 the BH class (1.68 %). Those are the rows these cases stand for.
+
+RETIRED_ROSTER = ["uspto", "journals"]
+# One reaction only the retired lane brought, in the amide class's declared family and at a yield
+# that would make it a positive: if its records were read, the run's pair count would rise.
+STAGE6_WITH_RETIRED = [
+    [*STAGE6_PARTS[0], _in_hatu_family(_stage6_row("h-jj", "amide_coupling", C, D))],
+    STAGE6_PARTS[1],
+]
+RECORDS_WITH_RETIRED = {
+    **RECORDS,
+    "journals": [("journals:1", "h-jj", 90.0, 2014, "10.1021/jacs.0c00001")],
+}
+
+
+def _retired_root(root: Path) -> None:
+    _build(
+        root,
+        parts=STAGE6_WITH_RETIRED,
+        records=RECORDS_WITH_RETIRED,
+        roster=RETIRED_ROSTER,
+    )
+
+
+def test_a_retired_lane_may_be_left_out_of_sources_when_it_is_named(
+    tmp_path: Path,
+) -> None:
+    """The run ADR 054 asks for: the five live sources, journals named as retired."""
+    _retired_root(tmp_path)
+    out = _run(
+        tmp_path,
+        "amide_coupling",
+        _benchmark(tmp_path, A, F),
+        "orderly",
+        "uspto",
+        retired=("journals",),
+    )
+    assert (out / "positives.parquet").exists()
+
+
+def test_a_reaction_only_the_retired_lane_brought_is_dropped_and_counted(
+    tmp_path: Path,
+) -> None:
+    """Its pair must not reach P, and the report must say how many rows went."""
+    _retired_root(tmp_path)
+    out = _run(
+        tmp_path,
+        "amide_coupling",
+        _benchmark(tmp_path, A, F),
+        "orderly",
+        "uspto",
+        retired=("journals",),
+    )
+    report = _report(out)
+    assert report["retired_sources"] == ["journals"]
+    assert report["stage6_rows_only_from_retired"] == 1
+    # The three amide rows of the live sources; `stage6_rows` counts what was kept, and the
+    # retired lane's own row is counted beside it rather than inside it.
+    assert report["stage6_rows"] == 3
+    pairs = pd.read_parquet(out / "positives.parquet")
+    assert all("journals" not in names for names in pairs["sources"])
+    assert not (
+        pairs["key_a_stereo"] == standardize(C, "substrate", STD).key_stereo
+    ).any()
+
+
+def test_a_retired_lane_leaves_no_record_in_the_counts(tmp_path: Path) -> None:
+    """Its record is not read at all: `records_in` counts only the read sources' records."""
+    _retired_root(tmp_path)
+    out = _run(
+        tmp_path,
+        "amide_coupling",
+        _benchmark(tmp_path, A, F),
+        "orderly",
+        "uspto",
+        retired=("journals",),
+    )
+    assert _report(out)["records_in"] == 4  # three orderly amide rows + one uspto
+
+
+def test_a_hash_in_no_source_at_all_still_fails_loudly(tmp_path: Path) -> None:
+    """The guard the retired list must not weaken: a forgotten source still stops the run."""
+    _build(
+        tmp_path,
+        parts=STAGE6_WITH_RETIRED,
+        records=RECORDS,  # no journals folder, so h-jj is nowhere
+        roster=RETIRED_ROSTER,
+    )
+    (tmp_path / "journals").mkdir()
+    pd.DataFrame({"record_id": [], "rsmi_hash": [], "licence": []}).to_parquet(
+        tmp_path / "journals" / "2_rsmi.parquet"
+    )
+    with pytest.raises(ValueError, match="no record in sources"):
+        _run(
+            tmp_path,
+            "amide_coupling",
+            _benchmark(tmp_path, A, F),
+            "orderly",
+            "uspto",
+            retired=("journals",),
+        )
+    assert not (tmp_path / "positives").exists()
+
+
+def test_a_source_given_as_both_read_and_retired_stops(tmp_path: Path) -> None:
+    _retired_root(tmp_path)
+    with pytest.raises(ValueError, match="both read and retired"):
+        _run(
+            tmp_path,
+            "amide_coupling",
+            _benchmark(tmp_path, A, F),
+            "orderly",
+            "uspto",
+            retired=("uspto",),
+        )
+    assert not (tmp_path / "positives").exists()
+
+
+def test_retiring_a_source_stage_3_never_mapped_stops(tmp_path: Path) -> None:
+    """A typo must not quietly excuse a real source from the roster check."""
+    _retired_root(tmp_path)
+    with pytest.raises(ValueError, match="never mapped"):
+        _run(
+            tmp_path,
+            "amide_coupling",
+            _benchmark(tmp_path, A, F),
+            "orderly",
+            "uspto",
+            retired=("journal",),
+        )
+    assert not (tmp_path / "positives").exists()
+
+
+def test_leaving_a_roster_source_out_without_retiring_it_names_the_remedy(
+    tmp_path: Path,
+) -> None:
+    _retired_root(tmp_path)
+    with pytest.raises(ValueError, match="--retired"):
+        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, F), "orderly", "uspto")
+    assert not (tmp_path / "positives").exists()
+
+
+def test_a_run_with_no_retired_lane_reports_an_empty_list_and_zero(
+    amide_out: Path,
+) -> None:
+    """A statement, not the absence of one: nothing was retired and nothing was dropped."""
+    report = _report(amide_out)
+    assert report["retired_sources"] == []
+    assert report["stage6_rows_only_from_retired"] == 0
+
+
+def test_two_rows_of_one_retired_reaction_are_counted_as_two_rows(
+    tmp_path: Path,
+) -> None:
+    """One `rsmi_hash` can carry several substrate pairs of one class.
+
+    Measured in rebuild.md, "Stage 7a at full scale": 2,901 amide and 2,231 BH keys do. Counting
+    dropped *hashes* instead of rows left `stage6_rows + stage6_rows_only_from_retired` short of the
+    class's stage-6 row count, so the report could not be reconciled with ADR 058's measured 13,150
+    and 5,182, which are row counts. Found by an independent review on 2026-12-05.
+    """
+    two_pairs = [
+        _in_hatu_family(_stage6_row("h-jj", "amide_coupling", C, D)),
+        _in_hatu_family(_stage6_row("h-jj", "amide_coupling", E, F)),
+    ]
+    _build(
+        tmp_path,
+        parts=[[*STAGE6_PARTS[0], *two_pairs], STAGE6_PARTS[1]],
+        records=RECORDS_WITH_RETIRED,
+        roster=RETIRED_ROSTER,
+    )
+    out = _run(
+        tmp_path,
+        "amide_coupling",
+        _benchmark(tmp_path, A, F),
+        "orderly",
+        "uspto",
+        retired=("journals",),
+    )
+    report = _report(out)
+    assert report["stage6_rows_only_from_retired"] == 2
+    # Kept plus dropped is the class's whole stage-6 row count, which is what makes the report
+    # reconcilable (CLAUDE.md §6).
+    assert report["stage6_rows"] + report["stage6_rows_only_from_retired"] == 5
