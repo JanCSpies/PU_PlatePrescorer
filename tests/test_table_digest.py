@@ -115,7 +115,7 @@ def test_digest_survives_a_parquet_round_trip(tmp_path: Path) -> None:
     table = pa.table(
         {
             "key": ["b", "a", "c"],
-            "morgan": pa.array([[1, 2], [3, 4], [5, 6]], pa.list_(pa.uint8(), 2)),
+            "morgan_near": pa.array([[1, 2], [3, 4], [5, 6]], pa.list_(pa.uint8(), 2)),
             "smiles": ["CC", "CC", None],
             "score": [0.5, float("nan"), None],
         }
@@ -141,13 +141,13 @@ def test_a_column_of_no_chunks_is_an_empty_column() -> None:
     no_chunks = pa.table(
         {
             "key": pa.chunked_array([], type=pa.string()),
-            "morgan": pa.chunked_array([], type=pa.list_(pa.uint8(), 2)),
+            "morgan_near": pa.chunked_array([], type=pa.list_(pa.uint8(), 2)),
         }
     )
     one_empty_chunk = pa.table(
         {
             "key": pa.array([], pa.string()),
-            "morgan": pa.array([], pa.list_(pa.uint8())),
+            "morgan_near": pa.array([], pa.list_(pa.uint8())),
         }
     )
     assert table_digest(no_chunks, ["key"]) == table_digest(one_empty_chunk, ["key"])

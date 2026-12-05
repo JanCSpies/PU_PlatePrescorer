@@ -69,14 +69,6 @@ def map_reactions(items: Sequence[tuple[str, str]], mapper: Mapper) -> pa.Table:
     return pa.Table.from_pylist(rows, schema=CACHE_SCHEMA)
 
 
-def read_cache(folders: Iterable[Path]) -> pa.Table:
-    """All cached mappings from the ``part-*.parquet`` files in the given folders."""
-    parts = [part for folder in folders for part in cache_parts(folder)]
-    if not parts:
-        return CACHE_SCHEMA.empty_table()
-    return pa.concat_tables(pq.read_table(part, schema=CACHE_SCHEMA) for part in parts)
-
-
 def to_map(
     stage2_batches: Iterable[pa.Table | pa.RecordBatch], cache: pa.Table
 ) -> Iterator[tuple[str, str]]:

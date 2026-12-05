@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from platepu.io import check_known_keys
+from platepu.positives.width import CLASS_WIDTH
 from platepu.standardise.molecule import StdConfig, standardize
 
 
@@ -20,7 +22,6 @@ class PositivesConfig:
         required_elements: Elements the raw reagent side must contain (ADR 037: sources rarely type
             Pd as catalyst, so its presence is the evidence).
         excluded_elements: Elements the raw reagent side must not contain (ADR 037: Cu, Ni).
-        excluded_dois: Lower-case DOIs whose records never enter training (ADR 041 point 5).
     """
 
     families: Mapping[str, frozenset[str]]
@@ -28,17 +29,19 @@ class PositivesConfig:
     single_reactive_group: bool
     required_elements: frozenset[str] = frozenset()
     excluded_elements: frozenset[str] = frozenset()
-    excluded_dois: frozenset[str] = frozenset()
 
 
 def load_positives_config(class_path: Path, std: StdConfig) -> PositivesConfig:
     """Read ``condition_families`` and ``positives`` from a class YAML; family SMILES are standardised."""
     config = yaml.safe_load(class_path.read_text(encoding="utf-8"))
+    declared = config["condition_families"]
+    _check_family_names(declared)
     families = {
         name: frozenset(_agent(smiles, std) for smiles in members)
-        for name, members in config["condition_families"].items()
+        for name, members in declared.items()
     }
     settings = config["positives"]
+    check_known_keys(class_path, settings, "class.positives", "positives")
     minimum = settings["min_yield_pct"]
     return PositivesConfig(
         families=families,
@@ -46,10 +49,31 @@ def load_positives_config(class_path: Path, std: StdConfig) -> PositivesConfig:
         single_reactive_group=bool(settings["single_reactive_group"]),
         required_elements=frozenset(settings.get("required_elements", [])),
         excluded_elements=frozenset(settings.get("excluded_elements", [])),
-        excluded_dois=frozenset(
-            doi.lower() for doi in settings.get("excluded_dois", [])
-        ),
     )
+
+
+def _check_family_names(declared: Mapping[str, object]) -> None:
+    """Refuse the two family declarations that would silently widen the positives (survey 4.1).
+
+    A family written with no members matches every reaction of the class, because ``in_family``
+    asks ``frozenset() <= key`` and the empty set is a subset of everything; it would look like a
+    second copy of the class width. A family named ``all`` collides with the class width stage 7a
+    always writes, so every class row would appear twice.
+
+    Raises:
+        ValueError: naming the offending family.
+    """
+    for name, members in declared.items():
+        if not members:
+            raise ValueError(
+                f"condition family {name!r} declares no members, so it would hold every reaction "
+                f"of the class; list its reagents or remove it"
+            )
+        if name == CLASS_WIDTH:
+            raise ValueError(
+                f"condition family {name!r} is the name stage 7a writes for the class width, so "
+                f"its rows would be counted twice; rename it"
+            )
 
 
 def _agent(smiles: str, std: StdConfig) -> str:

@@ -9,13 +9,11 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 
 from platepu.reactions.mapping import (
     join_mapped,
     map_reactions,
-    read_cache,
     rxnmapper,
     to_map,
 )
@@ -59,24 +57,6 @@ def test_to_map_skips_cached_and_repeated_reactions() -> None:
     )
     cache = map_reactions([("h1", AMIDE)], fake_mapper)
     assert list(to_map([stage2], cache)) == [("h2", BROKEN)]
-
-
-def test_cache_is_read_from_all_part_files(tmp_path: Path) -> None:
-    """The cache is append-only part files; reading it collects every part."""
-    folder = tmp_path / "cache"
-    folder.mkdir()
-    pq.write_table(
-        map_reactions([("h1", AMIDE)], fake_mapper), folder / "part-0.parquet"
-    )
-    pq.write_table(
-        map_reactions([("h2", BROKEN)], fake_mapper), folder / "part-1.parquet"
-    )
-    assert sorted(read_cache([folder])["rsmi_hash"].to_pylist()) == ["h1", "h2"]
-
-
-def test_empty_cache_folder_gives_an_empty_cache(tmp_path: Path) -> None:
-    """Before the first mapping run there is nothing cached, and that is not an error."""
-    assert read_cache([tmp_path / "missing"]).num_rows == 0
 
 
 def test_join_keeps_mapped_and_rejects_failed() -> None:

@@ -42,7 +42,7 @@ import pandas as pd
 import pytest
 
 import platepu.score.pu as pu_module
-from platepu.features.blocks import FINGERPRINT_BLOCKS, MODEL_DESCRIPTORS
+from platepu.features.blocks import FINGERPRINT_BLOCKS
 from platepu.score.pu import (
     reliable_negatives,
     spy_labels,
@@ -65,7 +65,7 @@ ODD_AMINE = [0, 0, 0, 0, 0, 0, 1, 1]
 
 CONFIG = PuConfig(
     model="pair_hgb",
-    feature_block="morgan_centre",
+    feature_block="morgan_near",
     p_width="all",
     unlabeled="unlabeled_literature_k10",
     spy_fraction=0.25,
@@ -81,18 +81,13 @@ CONFIG = PuConfig(
 def substrate_rows(
     role: str, prefix: str, count: int, bits: list[int], heavy: int
 ) -> list[dict[str, object]]:
-    """``count`` substrates sharing one fingerprint; descriptors are 99 so a leak is visible."""
-    row: dict[str, object] = {name: 99 for name in MODEL_DESCRIPTORS}
+    """``count`` substrates sharing one morgan_near fingerprint and one size."""
     return [
         {
-            **row,
             "key_stereo": f"{prefix}{i}",
             "role": role,
             "n_heavy_atoms": heavy,
-            "morgan_centre": np.array(bits, dtype=np.uint8),
-            # A different block with different numbers, so a wrong block shows in the values.
-            "morgan": np.array(bits, dtype=np.uint8) * 2,
-            "morgan_near": np.array(bits, dtype=np.uint8) * 3,
+            "morgan_near": np.array(bits, dtype=np.uint8),
             "std_version": STD_VERSION,
         }
         for i in range(count)
@@ -250,8 +245,7 @@ def test_threshold_refuses_no_spies() -> None:
 # --- the planted case: the step finds what it was built to find --------------------------------
 
 
-@pytest.mark.parametrize("block", ["morgan_centre", "morgan", "morgan_near"])
-def test_planted_odd_pairs_are_exactly_the_reliable_negatives(block: str) -> None:
+def test_planted_odd_pairs_are_exactly_the_reliable_negatives() -> None:
     """Every P-like pair (positive, spy or unreported U row) has one identical feature vector, so
     in-sample they all get one score s1; the ten odd pairs share no bit with P and get s0 < s1.
     The threshold is s1 (all spies tie at s1), 'below' is strict, so the reliable negatives are the
@@ -260,7 +254,7 @@ def test_planted_odd_pairs_are_exactly_the_reliable_negatives(block: str) -> Non
     Proves the mechanics on a case built to be separable. It does not show the reliable negatives
     are trustworthy on real data (module docstring, ADR 026).
     """
-    table, _ = run(spy_scoring="in_sample", feature_block=block)
+    table, _ = run(spy_scoring="in_sample")
     reliable = table[table["reliable_negative"]]
     assert keys_of(reliable) == PLANTED_KEYS
 
@@ -294,30 +288,32 @@ def test_table_is_consistent_with_its_own_threshold() -> None:
 # --- features: the fingerprint and nothing else ------------------------------------------------
 
 
-@pytest.mark.parametrize("block", ["descriptors", "descriptors + size"])
-def test_reliable_negatives_refuses_a_descriptor_block_by_name(block: str) -> None:
-    """A descriptor block is not a fingerprint, so the PU model may not see it."""
+@pytest.mark.parametrize(
+    "block", ["morgan", "morgan_centre", "descriptors", "size alone"]
+)
+def test_reliable_negatives_refuses_a_block_stage_f_no_longer_writes_by_name(
+    block: str,
+) -> None:
+    """Only morgan_near is a fingerprint block now, so the PU model may see nothing else."""
     with pytest.raises(ValueError, match=re.escape(block)):
         run(feature_block=block)
 
 
-def test_exactly_three_feature_blocks_are_legal() -> None:
-    """Three fingerprint blocks, no more: the whole molecule, the reacting atom alone (distance 0)
-    and the atoms within the class's distance of it (ADR 030). Named here so that adding a fourth
-    is a decision that changes this line, not an absence of failure."""
-    assert set(FINGERPRINT_BLOCKS) == {"morgan", "morgan_centre", "morgan_near"}
-    assert len(FINGERPRINT_BLOCKS) == 3
+def test_exactly_one_feature_block_is_legal() -> None:
+    """The whole-molecule and the reacting-atom-only fingerprints left stage F on 2026-12-05; what
+    is left is the atoms within the class's distance of the reacting atom (ADR 030). Named here so
+    that adding a second is a decision that changes this line, not an absence of failure."""
+    assert FINGERPRINT_BLOCKS == ("morgan_near",)
 
 
-@pytest.mark.parametrize("block", ["morgan", "morgan_centre", "morgan_near"])
-def test_pu_config_accepts_each_of_the_three_fingerprint_blocks(block: str) -> None:
-    table, _ = run(feature_block=block)
-    assert set(table["feature_block"]) == {block}
+def test_pu_config_accepts_the_morgan_near_block() -> None:
+    table, _ = run()
+    assert set(table["feature_block"]) == {"morgan_near"}
 
 
 def test_a_fingerprint_block_missing_from_the_feature_table_names_the_column() -> None:
-    """morgan_near is a legal name; a table built before it existed lacks the column. That is a
-    different mistake from a misspelt name, and the message says which one it is."""
+    """morgan_near is a legal name; a table without the column is a different mistake from a
+    misspelt name, and the message says which one it is."""
     old_table = SUBSTRATES.drop(columns=["morgan_near"])
     with pytest.raises(ValueError, match=r"lacks column\(s\) \['morgan_near'\]"):
         reliable_negatives(
@@ -636,7 +632,7 @@ def test_learner_params_without_max_iter_is_refused() -> None:
 
 CONFIG_YAML = """\
 model: pair_hgb
-feature_block: morgan_centre
+feature_block: morgan_near
 p_width: all
 unlabeled: unlabeled_literature_k10
 spy_fraction: 0.25
@@ -723,11 +719,8 @@ def test_load_pu_config_names_the_file_for_a_wrongly_typed_key(
 
 
 def test_load_pu_config_reads_morgan_near_from_a_file(tmp_path: Path) -> None:
-    text = CONFIG_YAML.replace(
-        "feature_block: morgan_centre", "feature_block: morgan_near"
-    )
-    config = load_pu_config(write_config(tmp_path, text))
-    assert config == replace(CONFIG, feature_block="morgan_near")
+    config = load_pu_config(write_config(tmp_path, CONFIG_YAML))
+    assert config == CONFIG
     table, _ = reliable_negatives(POSITIVES, UNLABELED, SUBSTRATES, config)
     assert set(table["feature_block"]) == {"morgan_near"}
 
@@ -742,7 +735,7 @@ def test_the_repository_s2a_config_for_morgan_near_loads() -> None:
 
 def test_load_pu_config_refuses_a_descriptor_block_in_the_file(tmp_path: Path) -> None:
     text = CONFIG_YAML.replace(
-        "feature_block: morgan_centre", "feature_block: descriptors"
+        "feature_block: morgan_near", "feature_block: descriptors"
     )
     with pytest.raises(ValueError, match="descriptors"):
         reliable_negatives(

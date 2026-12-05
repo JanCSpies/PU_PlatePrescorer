@@ -16,28 +16,13 @@ import yaml
 from rdkit import Chem, rdBase
 
 from platepu.ingest.record import reaction_fields
+from platepu.io import check_known_keys
 from platepu.reactions.smiles import strip_atom_maps
 
 # (reactant index, atom map number, reactant index, atom map number) of one formed bond
 FormedBond = tuple[int, int, int, int]
 # (class name, substrate A, substrate B), substrates as unmapped SMILES
 Match = tuple[str, str, str]
-
-
-@dataclass(frozen=True)
-class Subclass:
-    """One named subclass of a role (e.g. aniline among amines).
-
-    Attributes:
-        name: Subclass name from the YAML.
-        pattern: Its SMARTS; it counts only when the atom at ``reacting`` is the role's reacting
-            atom, so a group elsewhere in the molecule cannot name the subclass.
-        reacting: Index of the ``:1`` atom in ``pattern``.
-    """
-
-    name: str
-    pattern: Chem.Mol
-    reacting: int
 
 
 @dataclass(frozen=True)
@@ -51,8 +36,6 @@ class ClassRule:
         pattern_a: SMARTS of role A; ``reacting_a`` is the index of its ``:1`` atom.
         pattern_b: SMARTS of role B; ``reacting_b`` is the index of its ``:1`` atom.
         allowed_dynamic_bonds: CGR dynamic-bond counts a positive may have.
-        subclasses_a: Subclasses of role A in YAML order (first match wins); empty if none.
-        subclasses_b: Subclasses of role B.
         exact_product_check: Whether stage 5 records the exact-product graph check.
         formed_bond_smarts: A pattern the product must show at the formed bond, with role A's atom
             marked ``:1`` and role B's ``:2`` (amide: ``[#6][#6X3:1](=O)[#7:2]``); None for none.
@@ -70,8 +53,6 @@ class ClassRule:
     reacting_a: int
     reacting_b: int
     allowed_dynamic_bonds: tuple[int, ...]
-    subclasses_a: tuple[Subclass, ...] = ()
-    subclasses_b: tuple[Subclass, ...] = ()
     exact_product_check: bool = False
     formed_bond_smarts: Chem.Mol | None = None
     std_version: str = ""
@@ -85,6 +66,9 @@ def load_class(path: Path) -> ClassRule:
     together would leave ``graph_status`` meaning two things, so the load stops.
     """
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    check_known_keys(path, config, "class")
+    for role, block in config["roles"].items():
+        check_known_keys(path, block, "class.role", f"roles.{role}")
     if config.get("exact_product_check") and "formed_bond_smarts" in config:
         raise ValueError(f"{path}: both exact_product_check and formed_bond_smarts")
     role_a, role_b = config["formed_bond"]
@@ -99,22 +83,11 @@ def load_class(path: Path) -> ClassRule:
         reacting_a=_reacting_index(pattern_a),
         reacting_b=_reacting_index(pattern_b),
         allowed_dynamic_bonds=tuple(config["allowed_dynamic_bonds"]),
-        subclasses_a=_subclasses(config["roles"][role_a]),
-        subclasses_b=_subclasses(config["roles"][role_b]),
         exact_product_check=config.get("exact_product_check", False),
         formed_bond_smarts=_formed_bond_pattern(config),
         std_version=str(config.get("std_version", "")),
         counter_ions=tuple(config.get("counter_ions", ())),
     )
-
-
-def _subclasses(role: Mapping[str, Any]) -> tuple[Subclass, ...]:
-    """A role's optional ``subclasses`` list, each SMARTS checked like a role SMARTS."""
-    subclasses = []
-    for entry in role.get("subclasses", []):
-        pattern = parse_smarts(entry["smarts"])
-        subclasses.append(Subclass(entry["name"], pattern, _reacting_index(pattern)))
-    return tuple(subclasses)
 
 
 def _formed_bond_pattern(config: Mapping[str, Any]) -> Chem.Mol | None:
@@ -162,7 +135,7 @@ def match_reaction(rsmi: str, rules: Sequence[ClassRule]) -> list[Match]:
 def parse_smarts(smarts: str) -> Chem.Mol:
     """Parse a SMARTS from a config file, stopping on a typo instead of matching nothing.
 
-    The one place a config SMARTS is read, for roles, subclasses and the feature patterns alike.
+    The one place a config SMARTS is read, for role and product patterns alike.
     """
     pattern = Chem.MolFromSmarts(smarts)
     if pattern is None:

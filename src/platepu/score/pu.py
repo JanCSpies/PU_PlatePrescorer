@@ -19,8 +19,8 @@ the known failures, a lift of 0.27 -- three to four times worse than drawing at 
 - The naive control of ADR 016 item 2 -- the same classifier with no spies and no threshold -- is
   therefore a serious candidate and not a courtesy, and stage S2b runs it beside this.
 
-**No label and no metric.** Stage S2 scores pairs; every comparison, stratum and interval is stage E
-(ADR 008 item 6, a pre-registration). Nothing here reads a benchmark label, and no function is even
+**No label and no metric.** Stage S2 scores pairs and nothing more. Nothing here reads a benchmark
+label, and no function is even
 handed one. Reading and writing files is the script's job (CLAUDE.md §5), so ``score`` imports only
 ``features.blocks`` and its own modules.
 """
@@ -243,9 +243,8 @@ def _negatives_table(
     The positives that stayed positive are not here. They were never candidates to be called
     negative, and stage S2b reads them from the positives table.
 
-    One ``licence`` for the whole table, the strictest of P's and U's, as
-    ``scripts/score_baselines.py`` already does for stage S1 ("a scored set's licence is the
-    strictest its own pairs carry"). It carried each row's own licence until 2026-10-30, which was
+    One ``licence`` for the whole table, the strictest of P's and U's: a scored set's licence is
+    the strictest its own pairs carry. It carried each row's own licence until 2026-10-30, which was
     wrong in the only way that matters here: every score comes from a model fitted on **all** of P
     and U together, so an open U row's score is derived from every licensed row in P as well, and
     a per-row stamp would let ``io.write_table`` put it outside ``private/``. Today it changes

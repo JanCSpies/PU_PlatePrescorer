@@ -13,14 +13,25 @@ substrate overlap is reported and never removed".
 import pandas as pd
 
 
-def count_leakage(pairs: pd.DataFrame, benchmark: pd.DataFrame) -> dict[str, int]:
+def count_leakage(
+    pairs: pd.DataFrame, benchmark: pd.DataFrame | None
+) -> dict[str, int]:
     """Distinct substrates per role, and distinct pairs with one or both sides, in ``benchmark``.
 
     Counted on the ``all`` family only, which holds every kept pair exactly once, by flat key.
 
+    ``None`` means the class has no test benchmark to overlap with, which since 2026-12-05 is
+    Buchwald-Hartwig: its JnJ25 test set left the pipeline because its substrates do not move in the
+    same chemical space as the literature positives. No count is returned at all, and the report's
+    empty ``benchmark_labels`` is what says so -- the same choice as the library stage, and for the
+    same reason as the refusal below: a zero would read as "checked, none found".
+
     Raises:
-        ValueError: ``benchmark`` is empty: zero would read as "checked, none found".
+        ValueError: ``benchmark`` is given but empty, which is a file with no rows rather than a
+            class with no test set; zero would read as "checked, none found".
     """
+    if benchmark is None:
+        return {}
     if benchmark.empty:
         raise ValueError(
             "no benchmark pairs to count the overlap against: zero would be indistinguishable "

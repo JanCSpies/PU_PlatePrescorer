@@ -1,13 +1,14 @@
-"""A class's reactive groups on one molecule: how many, where, and which subclass.
+"""A class's reactive groups on one molecule: how many and where.
 
-Positives and the lab library ask how many groups of each role a substrate carries; features and the
-per-class evaluation ask where the reacting atom is and which subclass it belongs to. This module is
-the one place that answers them.
+Positives and the lab library ask how many groups of each role a substrate carries; stage F asks
+where the reacting atom is. This module is the one place that answers them. It also named a
+substrate's hand-written subclass until 2026-12-05, when the subclasses left the project with the
+baselines that were the only thing reading them (ADR 008 item 1).
 """
 
 from rdkit import Chem
 
-from platepu.classify.engine import ClassRule, Subclass
+from platepu.classify.engine import ClassRule
 
 
 def group_counts(smiles: str, rule: ClassRule) -> tuple[int, int]:
@@ -54,7 +55,7 @@ def reacting_group(
     Raises:
         ValueError: the role is not in the class, or the molecule has zero or several groups.
     """
-    pattern, reacting, _ = _role(role, rule)
+    pattern, reacting = _role(role, rule)
     matches = mol.GetSubstructMatches(pattern)
     centres = {match[reacting] for match in matches}
     if len(centres) != 1:
@@ -64,33 +65,12 @@ def reacting_group(
     return frozenset(atom for match in matches for atom in match), centres.pop()
 
 
-def subclass_of(smiles: str, role: str, rule: ClassRule) -> str | None:
-    """The first subclass of ``role`` whose ``:1`` atom is the reacting atom; ``"other"`` if none.
-
-    None when the role has no subclasses. Anchoring at R matters: an amine with an anilide N-H
-    elsewhere is still aliphatic primary (821 of 9,973 positive amines change without it).
-
-    Raises:
-        ValueError: as ``reacting_group``, or when ``smiles`` cannot be read.
-    """
-    _, _, subclasses = _role(role, rule)
-    mol = _mol(smiles)
-    _, centre = reacting_group(mol, role, rule)
-    if not subclasses:
-        return None
-    for subclass in subclasses:
-        matches = mol.GetSubstructMatches(subclass.pattern)
-        if any(match[subclass.reacting] == centre for match in matches):
-            return subclass.name
-    return "other"
-
-
-def _role(role: str, rule: ClassRule) -> tuple[Chem.Mol, int, tuple[Subclass, ...]]:
-    """(pattern, index of its ``:1`` atom, subclasses) of one role; a typo stops the run."""
+def _role(role: str, rule: ClassRule) -> tuple[Chem.Mol, int]:
+    """(pattern, index of its ``:1`` atom) of one role; a typo stops the run."""
     if role == rule.role_a:
-        return rule.pattern_a, rule.reacting_a, rule.subclasses_a
+        return rule.pattern_a, rule.reacting_a
     if role == rule.role_b:
-        return rule.pattern_b, rule.reacting_b, rule.subclasses_b
+        return rule.pattern_b, rule.reacting_b
     raise ValueError(f"class {rule.name} has no role {role!r}")
 
 

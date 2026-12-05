@@ -23,6 +23,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
+import yaml
 
 from platepu.classify.engine import load_class
 from platepu.io import strictest_licence
@@ -32,6 +33,7 @@ from platepu.positives.build import (
     load_positives_config,
     reject_reasons,
 )
+from platepu.positives.unlabeled_config import load_unlabeled_config
 from platepu.standardise.molecule import load_std_config, standardize
 
 ROOT = Path(__file__).parents[1]
@@ -588,28 +590,6 @@ def test_bh_class_requires_pd_and_excludes_cu_ni() -> None:
 
 
 NEVES_DOI = "10.1038/s43588-026-01017-6"
-BH_EXCLUDED_DOIS = {
-    NEVES_DOI,
-    "10.1021/jacs.5c00933",
-    "10.1126/science.aar5169",
-    "10.1126/science.adg2114",
-    "10.1038/s41557-023-01393-w",
-    "10.1126/science.1259203",
-    "10.1039/d2sc06041h",
-    "10.1039/c5sc04751j",
-}
-
-
-def test_bh_class_lists_the_eight_bh_hte_ood_papers() -> None:
-    """ADR 041 point 5: the eight source papers, stored lower-case."""
-    config = load_positives_config(BH_CLASS, STD)
-    assert config.excluded_dois == frozenset(BH_EXCLUDED_DOIS)
-
-
-def test_amide_class_excludes_no_doi() -> None:
-    assert CONFIG.excluded_dois == frozenset()
-
-
 # --- Stage 7a at full scale (2026-11-27): filters per match row x record -------------------------
 
 BH_RULE = load_class(BH_CLASS)
@@ -723,58 +703,6 @@ def test_multiple_groups_come_before_the_yield() -> None:
     assert _bh_reason(BROMOIODOBENZENE, yield_pct=5.0) == "multiple_groups"
 
 
-def test_neves_doi_in_upper_case_is_excluded() -> None:
-    """source_document up to the first '|', compared ignoring case."""
-    assert (
-        _bh_reason(source_document="10.1038/S43588-026-01017-6|stem") == "excluded_doi"
-    )
-
-
-def test_every_listed_doi_is_excluded_without_a_stem() -> None:
-    for doi in BH_EXCLUDED_DOIS:
-        assert _bh_reason(source_document=doi) == "excluded_doi"
-
-
-def test_other_doi_is_not_excluded() -> None:
-    assert _bh_reason(source_document="10.1021/jacs.9b00001|x") == ""
-
-
-def test_patent_id_is_not_excluded() -> None:
-    assert _bh_reason(source_document="US20010000039A1") == ""
-
-
-def test_excluded_doi_comes_first() -> None:
-    """A record of a test paper is out entirely: its low yield or its dynamic bonds are not reasons."""
-    assert _bh_reason(source_document=NEVES_DOI, yield_pct=5.0) == "excluded_doi"
-    row = _row("orderly:bh", BROMOBENZENE, METHYLAMINE, None, 4, cls="buchwald_hartwig",
-               reagent_elements=["Pd"], yield_pct=80.0, source_document=NEVES_DOI)  # fmt: skip
-    rejected = _bp(pd.DataFrame([row]), BH_RULE, BH_CONFIG, NO_OVERLAP)[1]
-    assert list(rejected["reason"]) == ["excluded_doi"]
-
-
-def _bh_records(*records: tuple[float, str | None]) -> pd.DataFrame:
-    """One bromobenzene + methylamine BH record per (yield, source_document), Pd present."""
-    return pd.DataFrame(
-        [
-            _row(f"orderly:bh{i}", BROMOBENZENE, METHYLAMINE, None, 2, cls="buchwald_hartwig",
-                 reagent_elements=["Pd"], yield_pct=y, source_document=doc)
-            for i, (y, doc) in enumerate(records)
-        ]
-    )  # fmt: skip
-
-
-def test_excluded_doi_record_does_not_count_in_n_below_min() -> None:
-    rows = _bh_records((5.0, NEVES_DOI), (15.0, None), (60.0, None))
-    pair = _bp(rows, BH_RULE, BH_CONFIG, NO_OVERLAP)[0].iloc[0]
-    assert (pair["n_reports"], pair["n_below_min"]) == (1, 1)
-
-
-def test_pair_whose_only_record_is_a_listed_doi_at_5_percent_is_unlabeled() -> None:
-    """Not negative: the 5 % belongs to a test paper, so it is no evidence about the pair."""
-    reported = _br(_bh_records((5.0, NEVES_DOI)), BH_RULE, BH_CONFIG)
-    assert list(reported["label"]) == ["unlabeled"]
-
-
 def test_rejected_is_one_row_per_record_hash_and_reason() -> None:
     """One record on two stage-6 rows of one hash (two pairs), both failing the same way: one row."""
     rows = pd.DataFrame(
@@ -877,3 +805,43 @@ def test_benchmark_membership_drops_nothing() -> None:
     """Leakage is counted, never enforced: the benchmark pair A + B stays in P."""
     pairs = _bp(REACTIONS, RULE, CONFIG, BENCHMARK)[0]
     assert (pairs["family"] == "all").sum() == 3
+
+
+# --- condition families that would select too much or nothing (survey 4.1, 2026-12-04) ---------
+
+
+def class_yaml_with_families(tmp_path: Path, families: dict[str, list[str]]) -> Path:
+    """The amide class YAML with its ``condition_families`` replaced."""
+    config = yaml.safe_load(CLASS.read_text(encoding="utf-8"))
+    config["condition_families"] = families
+    path = tmp_path / "amide_coupling.yml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return path
+
+
+def test_empty_members_family_is_refused(tmp_path: Path) -> None:
+    """``in_family`` calls ``frozenset() <= anything`` true, so a family written ``[]`` would hold
+    every reaction of the class and look like a second copy of ``all``."""
+    path = class_yaml_with_families(tmp_path, {"Nothing_named": []})
+    with pytest.raises(ValueError, match="Nothing_named"):
+        load_positives_config(path, STD)
+
+
+def test_family_named_all_is_refused(tmp_path: Path) -> None:
+    """Stage 7a writes the class once as family ``all``; a declared ``all`` would double those rows."""
+    path = class_yaml_with_families(tmp_path, {"all": ["CCO"]})
+    with pytest.raises(ValueError, match="all"):
+        load_positives_config(path, STD)
+
+
+def test_unlabeled_config_with_p_width_null_is_refused_not_turned_into_none(
+    tmp_path: Path,
+) -> None:
+    """Stage U wrote ``str(None)`` = ``"None"`` as the width, which selects no positives at all."""
+    text = (ROOT / "configs" / "models" / "unlabeled_literature_k10.yml").read_text(
+        encoding="utf-8"
+    )
+    path = tmp_path / "unlabeled_null_width.yml"
+    path.write_text(text.replace("p_width: all", "p_width:"), encoding="utf-8")
+    with pytest.raises(ValueError, match="p_width"):
+        load_unlabeled_config(path)

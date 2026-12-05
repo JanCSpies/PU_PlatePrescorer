@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from platepu.features.blocks import FINGERPRINT_BLOCKS, SIZE_BLOCK
+from platepu.features.blocks import FINGERPRINT_BLOCKS
 
 # The one implemented learner (ADR 013 item 3, ADR 016 item 3); `learner` records it, it is not a
 # branch, and any other value raises.
@@ -29,10 +29,10 @@ class PuConfig:
 
     Attributes:
         model: The name the score rows carry, e.g. ``pair_hgb``.
-        feature_block: ``morgan_centre`` (primary, ADR 014 item 2) or ``morgan``. Nothing else:
-            ADR 008 item 1 keeps hand-written chemistry in the baselines, so the descriptors, the
-            amine subclasses and ``n_heavy_atoms`` are out of the model. Each block gets its own
-            full run, spies included, because the reliable negatives depend on the block.
+        feature_block: ``morgan_near``, the one block left since 2026-12-05 (ADR 030, ADR 050).
+            Nothing else: ADR 008 item 1 keeps hand-written chemistry out of the model, so
+            ``n_heavy_atoms`` is a reported axis and never an input. It is still read from the
+            config and hashed into every row, because the reliable negatives depend on the block.
         p_width: The ``family`` of positives to read; ``all`` is the class width (ADR 008 item 8).
         unlabeled: The stage U config stem whose table is used, recorded so a negatives table names
             the U it was cut from.
@@ -179,36 +179,31 @@ def config_sha256(config: "PuConfig | PuScoreConfig") -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-# The two arms of stage S2b (ADR 028 decision 4). They carry different `model` values because the
-# stage S layout promises that (model, feature block, scored pair) identifies a row, so stage E
-# needs no lookup of which arm a row came from.
-ARMS = ("pair_hgb_spy", "pair_hgb_naive", "pair_hgb_size")
-# The size control G (ADR 051 item 3): the naive arm on the two heavy-atom counts, and the one model
-# allowed a block that is not a fingerprint, because it is the opponent and not the model.
-SIZE_ARM = "pair_hgb_size"
+# The one model stage S2b fits. The naive arm (ADR 016 item 2) and the size control G (ADR 051
+# item 3) were removed on 2026-12-05 with the model comparisons, so `model` no longer selects an
+# arm; it is kept as a stamped value because the stage S layout promises that
+# (model, feature block, scored pair) identifies a row.
+ARM = "pair_hgb_spy"
 
 
 @dataclass(frozen=True)
 class PuScoreConfig:
     """The choices stage S2b reads from ``configs/models/<stem>.yml`` (ADR 028).
 
-    Its own record and not ``PuConfig``, because the naive arm needs none of ``spy_fraction``,
-    ``spy_recall``, ``spy_scoring`` or ``n_folds``: those are properties of an S2a run, and a file
-    carrying four keys that describe a run it is not would make a reader believe spies were drawn.
-    No key here is inert in either arm.
+    Its own record and not ``PuConfig``, because S2b needs none of ``spy_fraction``, ``spy_recall``,
+    ``spy_scoring`` or ``n_folds``: those are properties of an S2a run, and a file carrying four
+    keys that describe a run it is not would make a reader believe spies were drawn here. No key
+    here is inert.
 
     Attributes:
-        model: ``pair_hgb_spy``, ``pair_hgb_naive`` or ``pair_hgb_size`` (the size control G, ADR
-            051 item 3), which is also the arm.
-        feature_block: A fingerprint block, or ``size`` for ``pair_hgb_size`` and for it alone.
+        model: Must be ``ARM``; stamped on every score row.
+        feature_block: A fingerprint block and nothing else (ADR 008 item 1).
         p_width: The ``family`` of positives to train on; ``all`` is the class width.
-        unlabeled: The stage U stem. In the naive arm it is the table read as the negative class; in
-            the spy arm it is the assertion that the negatives were cut from that U, checked against
-            the S2a config by ``pu_scores.check_negatives_pointer``.
-        negatives: **The arm.** A stem names the S2a config whose ``<stem>.negatives.parquet``
-            supplies the negative class; ``None`` means no such table -- train against all of U.
-            Null for "this run read none" is what stage S1 already does with ``feature_block`` on a
-            baseline that reads no fingerprint. An empty string is refused: it is not "no table".
+        unlabeled: The stage U stem, the assertion that the negatives were cut from that U, checked
+            against the S2a config by ``pu_scores.check_negatives_pointer``.
+        negatives: The stem of the S2a config whose ``<stem>.negatives.parquet`` supplies the
+            negative class. Required: since 2026-12-05 the reliable negatives are the only negative
+            class, so a run without them is not a run of this stage.
         learner: Must be ``LEARNER``.
         learner_params: Every learner argument, under the same two refusals as ``PuConfig``.
         seed: One stream for the fit, stamped on every score row.
@@ -218,23 +213,16 @@ class PuScoreConfig:
     feature_block: str
     p_width: str
     unlabeled: str
-    negatives: str | None
+    negatives: str
     learner: str
     learner_params: Mapping[str, Any]
     seed: int
 
     def __post_init__(self) -> None:
         """Refuse a config that cannot mean what it says, where it is built."""
-        if self.model not in ARMS:
-            raise ValueError(f"model must be one of {list(ARMS)}, not {self.model!r}")
-        if self.model == SIZE_ARM:
-            _check_size_arm(self)
-        elif (self.model == "pair_hgb_spy") != (self.negatives is not None):
-            raise ValueError(
-                f"model {self.model!r} disagrees with negatives {self.negatives!r}: the spy arm "
-                f"names its S2a negatives and the naive arm reads none, and the model is the arm"
-            )
-        elif self.feature_block not in FINGERPRINT_BLOCKS:
+        if self.model != ARM:
+            raise ValueError(f"model must be {ARM!r}, not {self.model!r}")
+        if self.feature_block not in FINGERPRINT_BLOCKS:
             raise ValueError(
                 f"feature_block {self.feature_block!r} is not a fingerprint, and a PU model may "
                 f"see nothing else (ADR 008 item 1); use one of {list(FINGERPRINT_BLOCKS)}"
@@ -243,24 +231,12 @@ class PuScoreConfig:
             raise ValueError(
                 f"learner {self.learner!r} is not implemented; only {LEARNER!r} is (ADR 016 item 3)"
             )
-        if self.negatives is not None and not self.negatives.strip():
+        if not self.negatives.strip():
             raise ValueError(
-                "negatives must be a config stem or null, never blank: null is the naive arm, and "
-                "an empty string says nothing"
+                "negatives must be the stem of the S2a config whose table supplies the negative "
+                "class; a blank says nothing"
             )
         check_learner_params(self.learner_params)
-
-
-def _check_size_arm(config: PuScoreConfig) -> None:
-    """The size control sees the size block and nothing else, and has no spy step (ADR 051 item 3)."""
-    if config.feature_block != SIZE_BLOCK:
-        raise ValueError(
-            f"{SIZE_ARM} reads feature_block {SIZE_BLOCK!r} only, not {config.feature_block!r}"
-        )
-    if config.negatives is not None:
-        raise ValueError(
-            f"{SIZE_ARM} is the naive arm on size; negatives must be null, not {config.negatives!r}"
-        )
 
 
 def draw_config[Config: (PuConfig, PuScoreConfig)](config: Config, draw: int) -> Config:
@@ -277,8 +253,7 @@ def draw_config[Config: (PuConfig, PuScoreConfig)](config: Config, draw: int) ->
 def load_pu_score_config(path: Path) -> PuScoreConfig:
     """Read a stage S2b YAML; a missing, unknown or wrongly typed key raises, naming the file.
 
-    ``negatives`` is the one key that may be null, and null is the naive arm. Every other key is
-    required in both arms, so a typo cannot fall back to a default -- and a key from an S2a file,
+    Every key is required, so a typo cannot fall back to a default -- and a key from an S2a file,
     ``spy_fraction`` above all, is refused as unknown rather than ignored.
     """
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -286,13 +261,12 @@ def load_pu_score_config(path: Path) -> PuScoreConfig:
         unknown = sorted(set(config) - set(PuScoreConfig.__dataclass_fields__))
         if unknown:
             raise ValueError(f"unknown key(s) {unknown}")
-        negatives = config["negatives"]
         return PuScoreConfig(
             model=_text(config, "model"),
             feature_block=_text(config, "feature_block"),
             p_width=_text(config, "p_width"),
             unlabeled=_text(config, "unlabeled"),
-            negatives=None if negatives is None else _text(config, "negatives"),
+            negatives=_text(config, "negatives"),
             learner=_text(config, "learner"),
             learner_params=dict(config["learner_params"]),
             seed=_whole(config, "seed"),

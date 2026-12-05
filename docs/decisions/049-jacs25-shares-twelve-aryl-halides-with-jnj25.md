@@ -4,7 +4,7 @@
 - **Supersedes:** ADR 046 in part: the sentence of its Context that JACS.25 and JnJ25 "share **no
   aryl halide (0 of 357), no amine (0 of 348) and no pair**", and the conclusion drawn from it, that
   "a validation read of JACS.25 therefore cannot touch a substrate of the test". The rest of ADR 046
-  stands. · **Superseded by:** 052 in part (the rule now covers every validation set)
+  stands. · **Superseded by:** 052 in part (the rule now covers every validation set); 055 (JACS.25 left the pipeline on 2026-12-05, so the rule has nothing to apply to)
 
 ADR 046 is Accepted and is not rewritten (CLAUDE.md §8).
 

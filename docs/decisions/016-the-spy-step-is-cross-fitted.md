@@ -2,7 +2,7 @@
 
 - **Status:** Accepted, 2026-10-23, **before stage S2 was written**
 - **Supersedes:** 013 in part (item 3, "as PAYN used it", on the scoring of spies) ·
-  **Superseded by:** —
+  **Superseded by:** 054 in part (item 2, the naive arm: it was removed on 2026-12-05 with the model comparisons; the cross-fitted spy step itself stands)
 
 ADR 013 is Accepted and is not rewritten (CLAUDE.md §8). This record settles three details of its
 item 3 that it did not specify, one of which turns out to be a deviation from PAYN.

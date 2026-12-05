@@ -16,6 +16,8 @@ table licensed ``open``, and dropping by it would let the test set choose the tr
 ``negative`` or ``unlabeled``. Stage U subtracts all of it, and the spy step reads the negatives.
 """
 
+from collections import Counter
+
 import numpy as np
 import pandas as pd
 
@@ -24,6 +26,7 @@ from platepu.classify.groups import single_site_role
 from platepu.io import strictest_licence
 from platepu.positives.config import PositivesConfig, load_positives_config
 from platepu.positives.leakage import count_leakage
+from platepu.positives.width import CLASS_WIDTH
 from platepu.standardise.molecule import in_family
 
 __all__ = [
@@ -33,7 +36,6 @@ __all__ = [
     "group_fails",
     "load_positives_config",
     "pair_sizes",
-    "record_doi",
     "reject_reasons",
     "substrates_removed_by_groups",
 ]
@@ -63,7 +65,6 @@ def reject_reasons(
     yields, minimum = rows["yield_pct"], config.min_yield_pct
     reasons = {
         # First: a record from a test paper is out entirely, never a known negative (point 4).
-        "excluded_doi": record_doi(rows).isin(config.excluded_dois).fillna(False),
         "dynamic_bonds": ~rows["n_dynamic_bonds"].isin(rule.allowed_dynamic_bonds),
         "n_products": rows["n_products"] != 1,
         # A missing status fails too: "not checked" is not "confirmed".
@@ -100,7 +101,7 @@ def build_positives(
     rows: pd.DataFrame,
     reason: np.ndarray,
     config: PositivesConfig,
-    benchmark: pd.DataFrame,
+    benchmark: pd.DataFrame | None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, int]]:
     """Assign families, deduplicate pairs and count the benchmark overlap.
 
@@ -108,7 +109,8 @@ def build_positives(
         rows: Stage-6 rows of one class × records (rebuild.md, Stage 7a point 1).
         reason: ``reject_reasons`` of ``rows``.
         config: The class's positives settings.
-        benchmark: Benchmark pairs as ``key_a_flat``, ``key_b_flat``.
+        benchmark: Benchmark pairs as ``key_a_flat``, ``key_b_flat``; ``None`` for a class with no
+            test set, which counts no overlap (``count_leakage``).
 
     Returns:
         The positives (one row per class, family and pair), the rejected records (one row per
@@ -129,6 +131,28 @@ def build_positives(
         .reset_index(drop=True)
     )
     return pairs, rejected, count_leakage(pairs, benchmark)
+
+
+def pairs_per_family(pairs: pd.DataFrame, config: PositivesConfig) -> dict[str, int]:
+    """Pairs per family, with an explicit ``0`` for every family the class declares.
+
+    A plain ``Counter`` over the rows left an empty family absent from the report, which reads as
+    "never declared" and not as "declared, and this corpus holds none of it" (survey 4.1 and 4.9:
+    counted as 0 must not be indistinguishable from never measured). Zero is not an error and is not
+    refused here: a corpus in which one real EDC/HOBt coupling is not a HATU coupling is honest
+    input, and the hazard of survey 4.1 is *training* on an empty selection, which ``width.at_width``
+    refuses at each of the seven places a width is selected. The two family declarations that no
+    data could make right are refused when the class YAML is loaded (``positives/config.py``).
+
+    Args:
+        pairs: The positives of one class, with the ``family`` column.
+        config: The class's positives settings, whose ``families`` are what was declared.
+
+    Returns:
+        Family name → number of pairs, holding the class width ``all`` and every declared family.
+    """
+    counts = dict.fromkeys([CLASS_WIDTH, *config.families], 0)
+    return counts | dict(Counter(pairs["family"]))
 
 
 def pair_sizes(
@@ -217,15 +241,6 @@ def substrates_removed_by_groups(
             single_site_role(s, rule) != rule.role_b for s in set(failed["substrate_b"])
         ),
     }
-
-
-def record_doi(rows: pd.DataFrame) -> pd.Series:
-    """The lower-case part of each row's ``source_document`` up to the first ``|``.
-
-    SI-gma journals write ``DOI|SI_stem`` there; patent and ORD identifiers never equal a DOI, so one
-    comparison serves every source. CHORISO keeps none (all null), so the column is cast to string.
-    """
-    return rows["source_document"].astype("string").str.split("|").str[0].str.lower()
 
 
 def _usable(yield_pct: pd.Series) -> pd.Series:

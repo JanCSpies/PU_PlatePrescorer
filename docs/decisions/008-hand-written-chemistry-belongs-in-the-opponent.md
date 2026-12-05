@@ -1,7 +1,7 @@
 # 008 — Hand-written chemistry belongs in the opponent, not in the features
 
 - **Status:** Accepted, 2026-10-22 (item 6 rewritten from counts and accepted the same day)
-- **Supersedes:** 007 in part (item 3, acid subclasses; item 5, the success rule) · **Superseded by:** —
+- **Supersedes:** 007 in part (item 3, acid subclasses; item 5, the success rule) · **Superseded by:** 054 in part (item 6: its Chemlex test statistic names baselines B1 and B4, and both were deleted on 2026-12-05; 054 records this as an open question and resolves nothing), then **059** in part, which resolves it: item 6's primary within-amine test stands and moves to the single Chemlex read, its secondary test against B1 and B4 is withdrawn, and the amine-class stratum of item 6 and item 7 point 2 becomes the heavy-atom decile
 
 ADR 007 is Accepted and is not rewritten (CLAUDE.md §8). This record supersedes the two parts of it
 that today's measurements overturned, and settles the questions stage S2 cannot start without.

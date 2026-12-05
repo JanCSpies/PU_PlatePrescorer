@@ -7,7 +7,6 @@ so keys match. The mapping is used only as a check (``n_mapped_in_class``); it n
 
 from collections.abc import Collection, Sequence
 
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 
@@ -15,7 +14,6 @@ from platepu.benchmarks.labels import LabelRule, label_reactions
 from platepu.classify.engine import ClassRule, fits_roles
 from platepu.ingest.record import table_to_records
 from platepu.standardise.molecule import (
-    UNREADABLE,
     StdConfig,
     condition_key,
     condition_text,
@@ -28,7 +26,7 @@ REACTION = ["key_a_stereo", "key_b_stereo", "condition"]
 
 def measurements(records: pa.Table, rule: ClassRule, config: StdConfig) -> pd.DataFrame:
     """One row per measured record: standardised roles, condition, conversion and class fit."""
-    # The class's own policy, as stage 6 uses it: bh-mol-v2 for BH, so test keys match P's keys.
+    # The class's own policy, as stage 6 uses it, so the benchmark's keys match P's keys.
     policy = substrate_policy(rule, config)
     rows = []
     for record in table_to_records(records):
@@ -100,96 +98,3 @@ def reaction_labels(
     first["split_conflict"] = conflict.any(axis=1)
     labels = label_reactions(rows, REACTION, rule)
     return labels.merge(first.reset_index(), on=REACTION, validate="one_to_one")
-
-
-def authors_reaction_labels(
-    measured: pd.DataFrame, labels: pd.DataFrame
-) -> pd.DataFrame:
-    """One row per reaction with the authors' label (JnJ25, ADR 041; nothing combined, nothing dropped).
-
-    Every measured row is kept with its ``in_class``: all of the benchmark is test, so a row the
-    role SMARTS do not fit is counted, not removed.
-
-    Args:
-        measured: Output of ``measurements``.
-        labels: ``record_id`` and boolean ``label`` as the benchmark's authors published them.
-
-    Raises:
-        ValueError: The measured records and the labelled records differ, or a reaction is
-            measured twice (no replicate rule was fixed, so none is guessed).
-    """
-    measured_ids, labelled_ids = set(measured["record_id"]), set(labels["record_id"])
-    if measured_ids != labelled_ids:
-        raise ValueError(
-            f"{len(measured_ids - labelled_ids)} measured records have no label and "
-            f"{len(labelled_ids - measured_ids)} labels have no measured record"
-        )
-    rows = measured.merge(labels, on="record_id", validate="one_to_one")
-    repeated = rows[rows.duplicated(REACTION, keep=False)]
-    if not repeated.empty:
-        unreadable = int((repeated["condition"] == UNREADABLE).sum())
-        raise ValueError(
-            f"{len(repeated)} rows repeat a reaction ({unreadable} of them with an unreadable "
-            "condition); no replicate rule is fixed for them"
-        )
-    columns = [*REACTION, "substrate_a", "key_a_flat", "substrate_b", "key_b_flat"]
-    kept = rows[[*columns, "in_class", "label", "std_version"]]
-    return kept.assign(n_measurements=1, status="single").reset_index(drop=True)
-
-
-def any_well_labels(
-    measured: pd.DataFrame, conditions: pd.DataFrame, min_pct: float
-) -> pd.DataFrame:
-    """One row per reaction, positive when at least one of its wells reaches ``min_pct``.
-
-    AIChemEco, the amide validation set (docs/design/rebuild.md, "AIChemEco"). The condition is the
-    benchmark's own ID combination, so it replaces the condition ``measurements`` read from the
-    agents; nothing is dropped, and a row the role SMARTS do not fit stays with ``in_class`` False.
-
-    Args:
-        measured: Output of ``measurements``; ``conversion`` holds the well's yield in percent.
-        conditions: ``record_id`` and ``condition`` of every measured well.
-        min_pct: The positive cut-off in percent.
-
-    Raises:
-        ValueError: The measured wells and the wells with a condition differ, or one reaction
-            has wells both inside and outside the class.
-    """
-    measured_ids, condition_ids = (
-        set(measured["record_id"]),
-        set(conditions["record_id"]),
-    )
-    if measured_ids != condition_ids:
-        raise ValueError(
-            f"{len(measured_ids - condition_ids)} measured wells have no condition and "
-            f"{len(condition_ids - measured_ids)} conditions have no measured well"
-        )
-    rows = measured.drop(columns="condition").merge(
-        conditions, on="record_id", validate="one_to_one"
-    )
-    # Wells of one reaction share standardised keys, but the class fit is read on the raw SMILES;
-    # a salt and a free base of one amine could disagree, and "first" would then pick one.
-    mixed = rows.groupby(REACTION, sort=False)["in_class"].nunique().gt(1)
-    if mixed.any():
-        raise ValueError(
-            f"{int(mixed.sum())} reactions mix wells inside and outside the class"
-        )
-    reactions = (
-        rows.groupby(REACTION, sort=False)
-        .agg(
-            substrate_a=("substrate_a", "first"),
-            key_a_flat=("key_a_flat", "first"),
-            substrate_b=("substrate_b", "first"),
-            key_b_flat=("key_b_flat", "first"),
-            in_class=("in_class", "first"),  # one value per reaction, checked above
-            std_version=("std_version", "first"),
-            n_measurements=("conversion", "size"),
-            yield_mean=("conversion", "mean"),
-            yield_max=("conversion", "max"),
-        )
-        .reset_index()
-    )
-    return reactions.assign(
-        label=(reactions["yield_max"] >= min_pct).astype("boolean"),
-        status=np.where(reactions["n_measurements"] == 1, "single", "replicates"),
-    )

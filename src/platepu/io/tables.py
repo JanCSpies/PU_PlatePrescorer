@@ -6,7 +6,6 @@ every source is free to use, so writing refuses nothing. Rows keep their ``licen
 provenance, and merged rows take the strictest one (``strictest_licence``).
 """
 
-import io
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -116,34 +115,3 @@ def read_table(path: Path, columns: list[str], what: str) -> pd.DataFrame:
     if absent:
         raise ValueError(f"{what} lacks column(s) {absent}: {path}")
     return pd.read_parquet(path, columns=columns)
-
-
-def read_validation(
-    path: Path, columns: list[str], what: str, snapshot: bytes | None = None
-) -> pd.DataFrame:
-    """A validation label table read with ``columns`` plus ``scored``, whose ``scored`` is bool.
-
-    One function because stage F and stage S2b read the same table (ADR 050 item 2, ADR 051): the
-    ``scored`` column is decided once, by ``scripts/benchmark.py``, and every reader keeps the rows
-    where it is true. All rows are returned, so a reader can count what it left out.
-
-    ``snapshot``, when given, is the file's bytes read once by the caller: the table is parsed from
-    them instead of from the path, so two reads of one run see one generation by construction.
-
-    Raises:
-        ValueError: from ``read_table``; or ``scored`` is not bool. A nullable or numeric mask would
-            drop an unknown row as if it were unscored.
-    """
-    if "scored" in columns:
-        raise ValueError(
-            "read_validation adds `scored` itself; leave it out of `columns`"
-        )
-    if snapshot is None:
-        labels = read_table(path, [*columns, "scored"], what)
-    else:
-        labels = pq.read_table(
-            io.BytesIO(snapshot), columns=[*columns, "scored"]
-        ).to_pandas()
-    if labels["scored"].dtype != bool:
-        raise ValueError(f"{path}: scored is {labels['scored'].dtype}, not bool")
-    return labels

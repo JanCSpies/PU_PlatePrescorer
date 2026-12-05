@@ -43,6 +43,7 @@ from platepu.score.pu_config import (
     load_pu_config,
     load_pu_score_config,
 )
+from platepu.score.sets import SCORED_SET_NAMES, read_scored_sets
 
 REPOSITORY = Path(__file__).parents[1]
 CLASS = "amide_coupling"
@@ -68,11 +69,11 @@ SCORES = {0: [1, 2, 3, 4], 1: [10, 20, 30, 40], 2: [4, 3, 2, 1]}
 U_DRAWS = [[("A1", "B2")], [("A2", "B1"), ("A2", "B2")], [("Z9", "Y9")]]
 HAND_MEAN_RANKS = [2.0, 7 / 3, 8 / 3, 3.0]
 SCORE_YAML = f"""\
-model: pair_hgb_naive
-feature_block: morgan
+model: pair_hgb_spy
+feature_block: morgan_near
 p_width: all
 unlabeled: {U_STEM}
-negatives: null
+negatives: {SPY_STEM}
 learner: HistGradientBoostingClassifier
 learner_params:
   max_iter: 20
@@ -81,7 +82,7 @@ seed: {BASE_SEED}
 """
 SPY_YAML = """\
 model: pair_hgb
-feature_block: morgan
+feature_block: morgan_near
 p_width: all
 unlabeled: u_stem
 spy_fraction: 0.25
@@ -114,12 +115,18 @@ def in_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     classes.mkdir()
     shutil.copy(REPOSITORY / "configs" / "classes" / f"{CLASS}.yml", classes)
     (models / f"{STEM}.yml").write_text(SCORE_YAML, encoding="utf-8")
+    (models / f"{SPY_STEM}.yml").write_text(SPY_YAML, encoding="utf-8")
     (models / f"{U_STEM}.yml").write_text(UNLABELED_YAML, encoding="utf-8")
     monkeypatch.chdir(tmp_path / "repo")
 
 
 def config_path() -> Path:
     return Path("configs/models") / f"{STEM}.yml"
+
+
+def spy_config_path() -> Path:
+    """The S2a config the score config's ``negatives`` names; the draws are stamped with its hash."""
+    return Path("configs/models") / f"{SPY_STEM}.yml"
 
 
 def draw_dir(root: Path) -> Path:
@@ -145,7 +152,7 @@ def library_file(root: Path) -> Path:
 def draw_table(draw: int, root: Path, **changes: Any) -> pd.DataFrame:
     """One S2b table bound to the P, F and U draw files written under root (their real hashes).
 
-    ``spy_config_sha256`` is null, the naive arm's; the spy arm passes it as a change.
+    ``spy_config_sha256`` is the hash of the S2a config on disk; a test passes another as a change.
     """
     scores = changes.pop("scores", SCORES[draw])
     table = pd.DataFrame(
@@ -154,8 +161,8 @@ def draw_table(draw: int, root: Path, **changes: Any) -> pd.DataFrame:
             "key_a_stereo": [a for a, _ in KEYS],
             "key_b_stereo": [b for _, b in KEYS],
             "score": np.asarray(scores, dtype=np.float32),
-            "model": "pair_hgb_naive",
-            "feature_block": "morgan",
+            "model": "pair_hgb_spy",
+            "feature_block": "morgan_near",
             "p_width": "all",
             "seed": BASE_SEED + draw,
             "config_sha256": config_sha256(load_pu_score_config(config_path())),
@@ -165,7 +172,7 @@ def draw_table(draw: int, root: Path, **changes: Any) -> pd.DataFrame:
             "positives_sha256": sha256(positives_file(root)),
             "features_sha256": sha256(features_file(root)),
             "unlabeled_sha256": sha256(unlabeled_file(root, draw)),
-            "spy_config_sha256": None,
+            "spy_config_sha256": config_sha256(load_pu_config(spy_config_path())),
         }
     )
     for column, value in changes.items():
@@ -229,26 +236,6 @@ def touch(path: Path) -> None:
     """Rewrite a parquet file with the same rows and other bytes (a schema-metadata note)."""
     table = pq.read_table(path)
     pq.write_table(table.replace_schema_metadata({"touched": "yes"}), path)
-
-
-def write_spy_arm(root: Path) -> Path:
-    """Make the fixture a spy-arm run: score config names SPY_STEM, S2a yaml on disk, draws stamped.
-
-    Returns the S2a config path. Every draw carries the hash of that file's config.
-    """
-    spy_path = Path("configs/models") / f"{SPY_STEM}.yml"
-    spy_path.write_text(SPY_YAML, encoding="utf-8")
-    config_path().write_text(
-        SCORE_YAML.replace("pair_hgb_naive", "pair_hgb_spy").replace(
-            "negatives: null", f"negatives: {SPY_STEM}"
-        ),
-        encoding="utf-8",
-    )
-    stamp = config_sha256(load_pu_config(spy_path))
-    for draw in range(N_DRAWS):
-        table = draw_table(draw, root, model="pair_hgb_spy", spy_config_sha256=stamp)
-        write_draw(root, draw, table)
-    return spy_path
 
 
 def write_positives(root: Path) -> None:
@@ -503,15 +490,11 @@ def test_the_overlap_is_not_computed_when_p_changed(
 
 
 def test_a_spy_arm_run_with_one_s2a_config_hash_passes(root: Path) -> None:
-    spy_path = write_spy_arm(root)
+    spy_path = spy_config_path()
     table = run(root)
     assert len(pd.read_parquet(table)) == 4
     expected = config_sha256(load_pu_config(spy_path))
     assert read_report(table)["spy_config_sha256"] == expected
-
-
-def test_a_naive_arm_report_carries_a_null_s2a_hash(root: Path) -> None:
-    assert read_report(run(root))["spy_config_sha256"] is None
 
 
 def test_p_replaced_while_the_leakage_counts_read_it_raises_and_writes_nothing(
@@ -537,12 +520,7 @@ def test_p_replaced_while_the_leakage_counts_read_it_raises_and_writes_nothing(
 def test_two_draws_stamped_with_different_spy_config_hashes_raise_naming_it(
     root: Path,
 ) -> None:
-    write_spy_arm(root)
-    write_draw(
-        root,
-        1,
-        draw_table(1, root, model="pair_hgb_spy", spy_config_sha256="e" * 64),
-    )
+    write_draw(root, 1, draw_table(1, root, spy_config_sha256="e" * 64))
     with pytest.raises(ValueError, match="spy_config_sha256"):
         run(root)
 
@@ -550,7 +528,7 @@ def test_two_draws_stamped_with_different_spy_config_hashes_raise_naming_it(
 def test_an_s2a_yaml_changed_after_s2b_raises_naming_spy_config_sha256(
     root: Path,
 ) -> None:
-    spy_path = write_spy_arm(root)
+    spy_path = spy_config_path()
     spy_path.write_text(SPY_YAML.replace("spy_fraction: 0.25", "spy_fraction: 0.30"))
     with pytest.raises(ValueError, match="spy_config_sha256"):
         run(root)
@@ -558,18 +536,8 @@ def test_an_s2a_yaml_changed_after_s2b_raises_naming_spy_config_sha256(
 
 
 def test_a_spy_arm_run_whose_draws_carry_no_s2a_hash_raises(root: Path) -> None:
-    write_spy_arm(root)
     for draw in range(N_DRAWS):
-        write_draw(
-            root, draw, draw_table(draw, root, model="pair_hgb_spy")
-        )  # spy_config_sha256 null
-    with pytest.raises(ValueError, match="spy_config_sha256"):
-        run(root)
-
-
-def test_a_naive_arm_run_whose_draws_carry_an_s2a_hash_raises(root: Path) -> None:
-    for draw in range(N_DRAWS):
-        write_draw(root, draw, draw_table(draw, root, spy_config_sha256="s" * 64))
+        write_draw(root, draw, draw_table(draw, root, spy_config_sha256=None))
     with pytest.raises(ValueError, match="spy_config_sha256"):
         run(root)
 
@@ -609,3 +577,39 @@ def test_the_report_binds_the_table_it_wrote_by_table_sha256(root: Path) -> None
     """Stage E refuses a table whose bytes are not the ones the report was written for."""
     table = run(root)
     assert read_report(table)["table_sha256"] == sha256(table)
+
+
+# --- only today's scored set (ADR 054's second stale-input hole, closed 2026-12-05) -------------
+
+
+def test_a_draw_that_also_scored_a_second_set_raises_naming_the_sets(
+    root: Path,
+) -> None:
+    """A draw of an older generation scored `validation` beside `library` (until 2026-12-05).
+
+    The library check that follows reads only the `library` rows, so it passed on such a draw while
+    the mean rank averaged a benchmark score into the plate's. An independent review found this on
+    2026-12-05; before it, the mitigation was to rename the orphaned draw folders by hand.
+    """
+    for draw in range(N_DRAWS):
+        table = draw_table(draw, root)
+        write_draw(
+            root,
+            draw,
+            pd.concat([table, table.assign(score_set="validation")], ignore_index=True),
+        )
+    with pytest.raises(ValueError, match="library"):
+        run(root)
+    assert not (root / "private" / "scores" / CLASS / f"{STEM}.parquet").exists()
+
+
+def test_a_draw_that_scored_another_set_instead_raises(root: Path) -> None:
+    for draw in range(N_DRAWS):
+        write_draw(root, draw, draw_table(draw, root).assign(score_set="validation"))
+    with pytest.raises(ValueError, match="validation"):
+        run(root)
+
+
+def test_the_scored_set_names_are_the_ones_read_scored_sets_builds(root: Path) -> None:
+    """The constant and the reader must not drift apart; this is what makes the guard above true."""
+    assert set(read_scored_sets(root, CLASS).sets) == set(SCORED_SET_NAMES)

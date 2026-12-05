@@ -1,14 +1,13 @@
-"""Tests for stage S2b, the final fit and the two arms (docs/design/modeling.md "S2b -- the final fit
-and the two arms"; ADR 028, ADR 029): fit P against the negative class once and score the validation
-and inventory pairs.
+"""Tests for stage S2b, the final fit (docs/design/modeling.md "S2b -- the final fit"; ADR 028,
+ADR 029): fit P against the reliable negatives once and score the validation and inventory pairs.
 
 Written BEFORE the module exists (2026-11-02): until ``PuScoreConfig`` is added to
 src/platepu/score/pu_config.py and src/platepu/score/pu_scores.py is written, this file fails at
 collection with ImportError, and that is intended.
 
-The spy arm trains P against the reliable negatives of an S2a table; the naive arm trains P against
-every row of U. They differ in one thing, where the negative class comes from, and ``negatives`` in
-the config picks the arm (a stem = spy, null = naive).
+S2b trains P against the reliable negatives of an S2a table, named by the config's ``negatives``
+stem. The naive arm (all of U as negatives) and the size control G went on 2026-12-05, so their tests
+went with them; the cases that only used them as a convenient fixture now run on the spy path.
 
 Every fixture is made up and worked out by hand; no file is read except the YAML the config tests
 write into ``tmp_path``. The builders ``pair_table`` and ``substrate_rows`` are rewritten here in a
@@ -72,20 +71,18 @@ ODD_AMINE = [0, 0, 0, 0, 0, 0, 1, 1]
 
 SPY_CONFIG = PuScoreConfig(
     model="pair_hgb_spy",
-    feature_block="morgan_centre",
+    feature_block="morgan_near",
     p_width="all",
     unlabeled="unlabeled_literature_k10",
-    negatives="pu_spy_morgan_centre",
+    negatives="pu_spy_morgan_near",
     learner="HistGradientBoostingClassifier",
     learner_params=LEARNER_PARAMS,
     seed=7,
 )
-NAIVE_CONFIG = replace(SPY_CONFIG, model="pair_hgb_naive", negatives=None)
-
 # The S2a config the spy arm points at. It must agree with SPY_CONFIG on the five shared keys.
 S2A_CONFIG = PuConfig(
     model="pair_hgb",
-    feature_block="morgan_centre",
+    feature_block="morgan_near",
     p_width="all",
     unlabeled="unlabeled_literature_k10",
     spy_fraction=0.2,
@@ -119,9 +116,7 @@ def substrate_rows(
             "key_stereo": key,
             "role": role,
             "n_heavy_atoms": atoms,
-            "morgan_centre": np.array(bits, dtype=np.uint8),
-            "morgan": np.array(bits, dtype=np.uint8) * 2,
-            "morgan_near": np.array(bits, dtype=np.uint8) * 3,
+            "morgan_near": np.array(bits, dtype=np.uint8),
             "std_version": STD_VERSION,
         }
         for key, atoms in zip(keys, heavy, strict=True)
@@ -187,7 +182,7 @@ SET_REPORT_KEYS = {
 
 
 def run(
-    config: PuScoreConfig = NAIVE_CONFIG,
+    config: PuScoreConfig = SPY_CONFIG,
 ) -> tuple[dict[str, np.ndarray], dict]:
     return pair_scores(TRAIN, SCORED, SUBSTRATES, config)
 
@@ -196,10 +191,10 @@ def run(
 
 SCORE_YAML = """\
 model: pair_hgb_spy
-feature_block: morgan_centre
+feature_block: morgan_near
 p_width: all
 unlabeled: unlabeled_literature_k10
-negatives: pu_spy_morgan_centre
+negatives: pu_spy_morgan_near
 learner: HistGradientBoostingClassifier
 learner_params:
   max_iter: 30
@@ -219,13 +214,15 @@ def test_spy_arm_config_loads_with_its_s2a_stem(tmp_path: Path) -> None:
     assert load_pu_score_config(write_config(tmp_path, SCORE_YAML)) == SPY_CONFIG
 
 
-def test_naive_arm_config_loads_with_negatives_null(tmp_path: Path) -> None:
-    text = SCORE_YAML.replace("pair_hgb_spy", "pair_hgb_naive").replace(
-        "negatives: pu_spy_morgan_centre", "negatives:"
+def test_a_null_negatives_key_is_refused_naming_the_file(tmp_path: Path) -> None:
+    """The naive arm read ``negatives:`` (null) as 'no table'; now the table is the only negative
+    class, so a null is a file that forgot it and must raise, naming the file and the key."""
+    path = write_config(
+        tmp_path, SCORE_YAML.replace("negatives: pu_spy_morgan_near", "negatives:")
     )
-    config = load_pu_score_config(write_config(tmp_path, text))
-    assert config.negatives is None
-    assert config == NAIVE_CONFIG
+    with pytest.raises(ValueError, match=re.escape(str(path))) as error:
+        load_pu_score_config(path)
+    assert "negatives" in str(error.value)
 
 
 def test_score_config_has_exactly_the_eight_designed_keys() -> None:
@@ -248,26 +245,28 @@ def test_score_config_has_exactly_the_eight_designed_keys() -> None:
 def test_spy_settings_are_an_unknown_key_in_an_s2b_file(
     tmp_path: Path, spy_key: str
 ) -> None:
-    """ADR 028 decision 1: a naive-arm file carrying spy_fraction would claim spies were drawn."""
+    """ADR 028 decision 1: an S2b file carrying spy_fraction would claim spies were drawn."""
     path = write_config(tmp_path, SCORE_YAML + spy_key + "\n")
     with pytest.raises(ValueError, match=re.escape(str(path))) as error:
         load_pu_score_config(path)
     assert spy_key.split(":")[0] in str(error.value)
 
 
-@pytest.mark.parametrize("bad_model", ["pair_hgb", "pair_hgb_spi", "pair_hgb_naive_"])
-def test_model_must_name_an_arm(tmp_path: Path, bad_model: str) -> None:
+@pytest.mark.parametrize(
+    "bad_model", ["pair_hgb", "pair_hgb_spi", "pair_hgb_naive", "pair_hgb_size"]
+)
+def test_model_must_be_the_one_spy_model(tmp_path: Path, bad_model: str) -> None:
     path = write_config(tmp_path, SCORE_YAML.replace("pair_hgb_spy", bad_model))
     with pytest.raises(ValueError, match=re.escape(str(path))) as error:
         load_pu_score_config(path)
     assert bad_model in str(error.value)
 
 
-def test_empty_string_negatives_is_not_the_naive_arm(tmp_path: Path) -> None:
-    """Null means 'no table'; an empty string would be a stem that names nothing."""
+def test_empty_string_negatives_is_refused(tmp_path: Path) -> None:
+    """An empty string is a stem that names nothing."""
     path = write_config(
         tmp_path,
-        SCORE_YAML.replace("negatives: pu_spy_morgan_centre", 'negatives: ""'),
+        SCORE_YAML.replace("negatives: pu_spy_morgan_near", 'negatives: ""'),
     )
     with pytest.raises(ValueError, match=re.escape(str(path))):
         load_pu_score_config(path)
@@ -276,7 +275,8 @@ def test_empty_string_negatives_is_not_the_naive_arm(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("good_line", "bad_line"),
     [
-        ("feature_block: morgan_centre", "feature_block: amine_subclasses"),
+        ("feature_block: morgan_near", "feature_block: descriptors"),
+        ("feature_block: morgan_near", "feature_block: morgan_centre"),
         ("learner: HistGradientBoostingClassifier", "learner: RandomForest"),
         ("  max_iter: 30", "  max_iter: null"),
         ("  early_stopping: false", "  early_stopping: true"),
@@ -293,12 +293,11 @@ def test_score_config_refuses_what_pu_config_refuses(
         load_pu_score_config(path)
 
 
-def test_config_sha256_accepts_both_records_and_sees_the_arm() -> None:
+def test_config_sha256_accepts_both_records() -> None:
     spy_hash = config_sha256(SPY_CONFIG)
     assert re.fullmatch(r"[0-9a-f]{64}", spy_hash)
     assert config_sha256(S2A_CONFIG) != spy_hash
     assert config_sha256(replace(SPY_CONFIG)) == spy_hash
-    assert config_sha256(NAIVE_CONFIG) != spy_hash
 
 
 # --- the spy arm's pointer is checked, not trusted ---------------------------------------------
@@ -320,7 +319,7 @@ def disagree(config: PuConfig, key: str) -> PuConfig:
     This is a test-only construction of a config the class would otherwise refuse, not a supported
     path."""
     changed = {
-        "feature_block": "morgan",
+        "feature_block": "other_block",
         "p_width": "hatu",
         "unlabeled": "unlabeled_literature_k5",
         "learner": "RandomForestClassifier",
@@ -342,8 +341,9 @@ def test_pointer_to_an_s2a_config_that_disagrees_names_the_key(key: str) -> None
 
 
 def test_negatives_cut_under_another_config_are_refused() -> None:
-    """A table cut under `morgan` must never be fitted under `morgan_centre`: its hash is another's."""
-    other_hash = config_sha256(replace(S2A_CONFIG, feature_block="morgan"))
+    """A table cut under another S2a config (here another spy_fraction) must never be fitted under
+    this one: its hash is another's."""
+    other_hash = config_sha256(replace(S2A_CONFIG, spy_fraction=0.3))
     with pytest.raises(ValueError, match="config_sha256"):
         check_negatives_pointer(SPY_CONFIG, S2A_CONFIG, negatives_with_hash(other_hash))
 
@@ -398,11 +398,11 @@ def records(table: pd.DataFrame) -> list[tuple[str, str, int, float]]:
     )
 
 
-def test_spy_arm_training_rows_are_p_plus_the_reliable_negatives_with_their_own_weight() -> (
+def test_training_rows_are_p_plus_the_reliable_negatives_with_their_own_weight() -> (
     None
 ):
     s2a = s2a_table()
-    train = training_rows(FIXTURE_POSITIVES, s2a, SPY_CONFIG)
+    train = training_rows(FIXTURE_POSITIVES, s2a)
     assert list(train.columns) == TRAINING_COLUMNS
     assert records(train) == [
         ("OA0", "ON0", 0, 1.0),
@@ -414,42 +414,20 @@ def test_spy_arm_training_rows_are_p_plus_the_reliable_negatives_with_their_own_
     ]
 
 
-def test_spy_arm_leaves_out_the_unflagged_u_row_and_never_doubles_a_spy() -> None:
+def test_training_rows_leave_out_the_unflagged_u_row_and_never_doubles_a_spy() -> None:
     s2a = s2a_table()
-    train = training_rows(FIXTURE_POSITIVES, s2a, SPY_CONFIG)
+    train = training_rows(FIXTURE_POSITIVES, s2a)
     keys = list(zip(train["key_a_stereo"], train["key_b_stereo"], strict=True))
     assert ("OA3", "ON2") not in keys
     assert len(keys) == len(set(keys)) == 6
 
 
-def test_naive_arm_training_rows_are_p_plus_every_u_row_weighted_by_n_draws() -> None:
-    unlabeled = pair_table(
-        [("OA0", "ON0"), ("OA2", "ON1"), ("OA3", "ON2")],
-        std_version=STD_VERSION,
-        licence="open",
-    ).assign(n_draws=[1, 7, 2])
-    train = training_rows(FIXTURE_POSITIVES, unlabeled, NAIVE_CONFIG)
-    assert list(train.columns) == TRAINING_COLUMNS
-    assert records(train) == [
-        ("OA0", "ON0", 0, 1.0),
-        ("OA2", "ON1", 0, 7.0),
-        ("OA3", "ON2", 0, 2.0),
-        ("PA0", "PN0", 1, 1.0),
-        ("PA1", "PN0", 1, 1.0),
-        ("PA2", "PN0", 1, 1.0),
-        ("PA3", "PN0", 1, 1.0),
-    ]
-
-
-@pytest.mark.parametrize("config", [SPY_CONFIG, NAIVE_CONFIG])
-def test_a_positive_that_is_also_a_negative_raises_naming_the_key(
-    config: PuScoreConfig,
-) -> None:
+def test_a_positive_that_is_also_a_negative_raises_naming_the_key() -> None:
     clash = pair_table(
         [("PA1", "PN0")], weight=1.0, n_draws=1, in_p=False, reliable_negative=True
     )
     with pytest.raises(ValueError, match="PA1"):
-        training_rows(FIXTURE_POSITIVES, clash, config)
+        training_rows(FIXTURE_POSITIVES, clash)
 
 
 # --- pair_scores: one fit, and the planted case -----------------------------------------------
@@ -464,13 +442,6 @@ def test_every_pair_on_the_positive_side_outscores_every_pair_on_the_negative_si
     assert positive_side.min() > negative_side.max()
 
 
-def test_spy_arm_config_fits_the_same_way() -> None:
-    """The arm is a property of the rows, not of the fit: the same train frame gives the same scores."""
-    naive, _ = run(NAIVE_CONFIG)
-    spy, _ = run(SPY_CONFIG)
-    assert np.array_equal(naive["validation"], spy["validation"])
-
-
 def test_scored_sets_come_back_as_separate_float32_arrays_in_the_callers_order() -> (
     None
 ):
@@ -483,7 +454,7 @@ def test_scored_sets_come_back_as_separate_float32_arrays_in_the_callers_order()
         TRAIN,
         {"inventory": INVENTORY, "validation": VALIDATION},
         SUBSTRATES,
-        NAIVE_CONFIG,
+        SPY_CONFIG,
     )
     assert list(reordered) == ["inventory", "validation"]
     assert np.array_equal(reordered["validation"], scores["validation"])
@@ -520,29 +491,29 @@ def test_same_config_gives_identical_scores_and_reports() -> None:
 def test_pair_with_a_substrate_missing_from_the_feature_table_raises() -> None:
     lost = pair_table([("PA0", "PN9")])
     with pytest.raises(ValueError, match="PN9"):
-        pair_scores(TRAIN, {"validation": lost}, SUBSTRATES, NAIVE_CONFIG)
+        pair_scores(TRAIN, {"validation": lost}, SUBSTRATES, SPY_CONFIG)
+
+
+def test_pair_scores_refuses_a_training_frame_with_no_positive() -> None:
+    """Survey 4.1 (2026-12-04): a fit on one class returns a constant, not an error.
+
+    scikit-learn's HistGradientBoostingClassifier fitted on target 0 only gives predict_proba
+    [1, 2e-15] for every row, so an empty P (a mistyped ``p_width``) would write a constant score
+    table with a valid hash. The refusal comes before the fit and names the missing class.
+    """
+    only_negatives = TRAIN[TRAIN["target"] == 0]
+    with pytest.raises(ValueError, match="positive"):
+        pair_scores(only_negatives, SCORED, SUBSTRATES, SPY_CONFIG)
 
 
 # --- the report ----------------------------------------------------------------------------------
 
 
-def test_naive_report_counts_rows_weights_and_draws() -> None:
+def test_report_counts_rows_weights_and_draws() -> None:
     """12 positives of weight 1; 12 negatives of weight 2, so a weight sum of 24.
     Negatives per positive (the way ADR 024, 026 and modeling.md quote 1:9.7) is
-    12/12 = 1.0 by rows and 24/12 = 2.0 by weight; the negative weight sum is 24 in both arms."""
-    _, report = run(NAIVE_CONFIG)
-    assert report["n_positives"] == 12
-    assert report["n_negatives"] == 12
-    assert report["negative_source"] == "unlabeled"
-    assert report["negatives_per_positive_rows"] == pytest.approx(1.0)
-    assert report["negatives_per_positive_weight"] == pytest.approx(2.0)
-    assert report["negative_weight_sum"] == pytest.approx(24.0)
-    assert "n_draws_sum" not in report
-
-
-def test_spy_report_names_reliable_negatives_as_its_source() -> None:
-    _, report = run(SPY_CONFIG)
-    assert report["negative_source"] == "reliable_negatives"
+    12/12 = 1.0 by rows and 24/12 = 2.0 by weight."""
+    _, report = run()
     assert report["n_positives"] == 12
     assert report["n_negatives"] == 12
     assert report["negatives_per_positive_rows"] == pytest.approx(1.0)
@@ -611,7 +582,6 @@ def test_signatures_take_no_label_argument() -> None:
     assert list(inspect.signature(training_rows).parameters) == [
         "positives",
         "negatives",
-        "config",
     ]
     assert list(inspect.signature(pair_scores).parameters) == [
         "train",
@@ -649,100 +619,46 @@ def test_module_imports_no_benchmark_reads_no_table_and_computes_no_auc() -> Non
     assert not [name for name in called if "roc_auc" in name]
 
 
-# --- morgan_near (ADR 030, 2026-11-02): three fingerprint blocks are legal ----------------------
-
-
-@pytest.mark.parametrize("block", ["morgan", "morgan_centre", "morgan_near"])
-def test_score_config_accepts_each_of_the_three_fingerprint_blocks(block: str) -> None:
-    assert replace(SPY_CONFIG, feature_block=block).feature_block == block
+# --- morgan_near (ADR 030, 2026-11-02): the one fingerprint block ------------------------------
 
 
 def test_score_config_reads_morgan_near_from_a_file(tmp_path: Path) -> None:
-    text = SCORE_YAML.replace(
-        "feature_block: morgan_centre", "feature_block: morgan_near"
-    )
-    config = load_pu_score_config(write_config(tmp_path, text))
-    assert config == replace(SPY_CONFIG, feature_block="morgan_near")
+    config = load_pu_score_config(write_config(tmp_path, SCORE_YAML))
+    assert config == SPY_CONFIG
+    assert config.feature_block == "morgan_near"
 
 
 @pytest.mark.parametrize(
-    ("stem", "arm", "negatives"),
+    ("stem", "negatives"),
     [
-        ("pu_score_spy_morgan_near", "spy", "pu_spy_morgan_near"),
-        ("pu_score_naive_morgan_near", "naive", None),
+        ("pu_score_spy_morgan_near", "pu_spy_morgan_near"),
+        ("pu_score_spy_morgan_near_hatu", "pu_spy_morgan_near_hatu"),
+        ("pu_score_spy_morgan_near_xantphos", "pu_spy_morgan_near_xantphos"),
     ],
 )
 def test_the_repository_s2b_configs_for_morgan_near_load(
-    stem: str, arm: str, negatives: str | None
+    stem: str, negatives: str
 ) -> None:
     config = load_pu_score_config(
         Path(__file__).parents[1] / "configs" / "models" / f"{stem}.yml"
     )
     assert config.feature_block == "morgan_near"
-    assert config.model == f"pair_hgb_{arm}"
+    assert config.model == "pair_hgb_spy"
     assert config.negatives == negatives
 
 
 def test_pair_scores_runs_on_the_morgan_near_block() -> None:
     """The planted case is separable in every block, so the two score levels are the same."""
-    scores, _ = run(replace(NAIVE_CONFIG, feature_block="morgan_near"))
+    scores, _ = run(replace(SPY_CONFIG, feature_block="morgan_near"))
     assert len(set(scores["validation"].tolist())) == 2
 
 
-# --- the size control G and one fit per call (stage S, piece A1, 2026-12-01; ADR 051 items 5, 10) --
+# --- one fit per call (stage S, piece A1, 2026-12-01; ADR 051 item 10) ---------------------------
 
 
-def size_config() -> PuScoreConfig:
-    """G: the naive arm on the two size columns. A function, so a refusal fails one test and not
-    the collection of this whole file."""
-    return replace(
-        NAIVE_CONFIG, model="pair_hgb_size", feature_block="size", negatives=None
-    )
-
-
-def test_arms_are_spy_naive_and_size() -> None:
-    from platepu.score.pu_config import ARMS
-
-    assert ARMS == ("pair_hgb_spy", "pair_hgb_naive", "pair_hgb_size")
-
-
-def test_size_control_config_is_accepted() -> None:
-    assert size_config().feature_block == "size"
-    assert size_config().model == "pair_hgb_size"
-
-
-def test_size_control_config_loads_from_a_file(tmp_path: Path) -> None:
-    text = (
-        SCORE_YAML.replace("pair_hgb_spy", "pair_hgb_size")
-        .replace("feature_block: morgan_centre", "feature_block: size")
-        .replace("negatives: pu_spy_morgan_centre", "negatives:")
-    )
-    assert load_pu_score_config(write_config(tmp_path, text)) == size_config()
-
-
-@pytest.mark.parametrize(
-    "arm", ["pair_hgb_spy", "pair_hgb_naive"], ids=["spy", "naive"]
-)
-def test_size_block_with_a_fingerprint_arm_is_refused(arm: str) -> None:
-    negatives = "pu_spy_morgan_centre" if arm == "pair_hgb_spy" else None
+def test_score_config_refuses_the_size_block() -> None:
     with pytest.raises(ValueError, match="size"):
-        replace(SPY_CONFIG, model=arm, feature_block="size", negatives=negatives)
-
-
-def test_size_arm_with_a_fingerprint_block_is_refused() -> None:
-    config = (
-        size_config()
-    )  # built outside the raises block: it must be valid on its own
-    with pytest.raises(ValueError, match="pair_hgb_size"):
-        replace(config, feature_block="morgan_near")
-
-
-def test_size_arm_with_a_negatives_stem_is_refused() -> None:
-    config = (
-        size_config()
-    )  # built outside the raises block: it must be valid on its own
-    with pytest.raises(ValueError, match="negatives"):
-        replace(config, negatives="pu_spy_morgan_near")
+        replace(SPY_CONFIG, feature_block="size")
 
 
 def test_s2a_config_still_refuses_the_size_block() -> None:
@@ -750,31 +666,12 @@ def test_s2a_config_still_refuses_the_size_block() -> None:
         replace(S2A_CONFIG, feature_block="size")
 
 
-# Two extra substrates with the heavy-atom counts of (PA0, PN0) = (20, 10) but ODD fingerprints.
-EXTRA = pd.DataFrame(
-    substrate_rows("acid", ["XA0"], ODD_ACID, [20])
-    + substrate_rows("amine", ["XN0"], ODD_AMINE, [10])
-)
-SUBSTRATES_WITH_TWINS = pd.concat([SUBSTRATES, EXTRA], ignore_index=True)
-
-
-def test_size_arm_scores_depend_only_on_heavy_atoms() -> None:
-    twins = pair_table([("PA0", "PN0"), ("XA0", "XN0"), ("OA0", "ON0")])
-    scores, _ = pair_scores(
-        TRAIN, {"twins": twins}, SUBSTRATES_WITH_TWINS, size_config()
-    )
-    same_size_p_like, same_size_odd, small = scores["twins"]
-    assert same_size_p_like == same_size_odd
-    assert same_size_p_like > small
-    assert scores["twins"].dtype == np.float32
-
-
 def test_pair_scores_on_two_sets_equal_one_fit_on_the_stacked_matrix() -> None:
     """The old path: stack both sets, predict once, split back. The new one must give the same."""
     from platepu.score.pairs import pair_matrix
     from platepu.score.pu_fit import Learner, fit_predict
 
-    block = NAIVE_CONFIG.feature_block
+    block = SPY_CONFIG.feature_block
     stacked = fit_predict(
         pair_matrix(TRAIN, SUBSTRATES, block),
         TRAIN["target"].to_numpy(),
@@ -785,7 +682,7 @@ def test_pair_scores_on_two_sets_equal_one_fit_on_the_stacked_matrix() -> None:
             ]
         ),
         TRAIN["weight"].to_numpy(),
-        Learner(params=NAIVE_CONFIG.learner_params, seed=NAIVE_CONFIG.seed),
+        Learner(params=SPY_CONFIG.learner_params, seed=SPY_CONFIG.seed),
     )
     scores, _ = run()
     assert scores["validation"].dtype == np.float32
@@ -820,7 +717,7 @@ def test_empty_scored_mapping_raises_before_any_fit(
 
     monkeypatch.setattr(pu_scores_module, "fit_learner", fail)
     with pytest.raises(ValueError):
-        pair_scores(TRAIN, {}, SUBSTRATES, NAIVE_CONFIG)
+        pair_scores(TRAIN, {}, SUBSTRATES, SPY_CONFIG)
 
 
 def test_each_scored_set_is_predicted_in_its_own_call_in_mapping_order(
@@ -834,18 +731,19 @@ def test_each_scored_set_is_predicted_in_its_own_call_in_mapping_order(
         return real(model, matrix)
 
     monkeypatch.setattr(pu_scores_module, "positive_probability", recorder)
-    pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG)
+    pair_scores(TRAIN, SCORED, SUBSTRATES, SPY_CONFIG)
     assert row_counts == [len(VALIDATION), len(INVENTORY)]
 
 
-def test_naive_arm_with_a_negatives_stem_raises() -> None:
-    with pytest.raises(ValueError, match="negatives"):
-        replace(SPY_CONFIG, model="pair_hgb_naive")
+@pytest.mark.parametrize("model", ["pair_hgb_naive", "pair_hgb_size", "pair_hgb"])
+def test_a_model_other_than_the_spy_model_raises(model: str) -> None:
+    with pytest.raises(ValueError, match="model"):
+        replace(SPY_CONFIG, model=model)
 
 
-def test_spy_arm_without_negatives_raises() -> None:
+def test_a_blank_negatives_stem_raises() -> None:
     with pytest.raises(ValueError, match="negatives"):
-        replace(SPY_CONFIG, negatives=None)
+        replace(SPY_CONFIG, negatives="  ")
 
 
 @pytest.mark.parametrize(
@@ -854,11 +752,7 @@ def test_spy_arm_without_negatives_raises() -> None:
     ids=lambda path: path.stem,
 )
 def test_every_shipped_pu_score_config_loads(path: Path) -> None:
-    assert load_pu_score_config(path).model in {
-        "pair_hgb_spy",
-        "pair_hgb_naive",
-        "pair_hgb_size",
-    }
+    assert load_pu_score_config(path).model == "pair_hgb_spy"
 
 
 # --- the draw (stage S at full scale, piece A2, 2026-12-01) -------------------------------------
@@ -871,21 +765,21 @@ def test_draw_config_adds_the_draw_to_the_score_config_seed() -> None:
     drawn = draw_config(SPY_CONFIG, 3)
     assert drawn.seed == SPY_CONFIG.seed + 3
     assert drawn == replace(SPY_CONFIG, seed=SPY_CONFIG.seed + 3)
-    assert draw_config(NAIVE_CONFIG, 0) == NAIVE_CONFIG
+    assert draw_config(SPY_CONFIG, 0) == SPY_CONFIG
 
 
 def test_draw_config_leaves_the_hash_of_the_record_it_is_given_alone() -> None:
     from platepu.score.pu_config import draw_config
 
-    assert config_sha256(draw_config(NAIVE_CONFIG, 0)) == config_sha256(NAIVE_CONFIG)
-    assert config_sha256(draw_config(NAIVE_CONFIG, 1)) != config_sha256(NAIVE_CONFIG)
+    assert config_sha256(draw_config(SPY_CONFIG, 0)) == config_sha256(SPY_CONFIG)
+    assert config_sha256(draw_config(SPY_CONFIG, 1)) != config_sha256(SPY_CONFIG)
 
 
 def test_draw_config_refuses_a_negative_draw_for_a_score_config() -> None:
     from platepu.score.pu_config import draw_config
 
     with pytest.raises(ValueError, match="draw"):
-        draw_config(NAIVE_CONFIG, -1)
+        draw_config(SPY_CONFIG, -1)
 
 
 def learner_seeds(monkeypatch: pytest.MonkeyPatch, **options: int) -> list[int]:
@@ -899,28 +793,28 @@ def learner_seeds(monkeypatch: pytest.MonkeyPatch, **options: int) -> list[int]:
         return real(*args, **kwargs)
 
     monkeypatch.setattr(pu_scores_module, "fit_learner", spy)
-    pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG, **options)
+    pair_scores(TRAIN, SCORED, SUBSTRATES, SPY_CONFIG, **options)
     return seeds
 
 
 def test_pair_scores_draw_zero_is_the_old_call(monkeypatch: pytest.MonkeyPatch) -> None:
     before, _ = run()
-    explicit, _ = pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG, draw=0)
+    explicit, _ = pair_scores(TRAIN, SCORED, SUBSTRATES, SPY_CONFIG, draw=0)
     for name in SCORED:
         assert np.array_equal(before[name], explicit[name])
-    assert learner_seeds(monkeypatch) == [NAIVE_CONFIG.seed]
-    assert learner_seeds(monkeypatch, draw=0) == [NAIVE_CONFIG.seed]
+    assert learner_seeds(monkeypatch) == [SPY_CONFIG.seed]
+    assert learner_seeds(monkeypatch, draw=0) == [SPY_CONFIG.seed]
 
 
 def test_pair_scores_draw_one_fits_with_the_seed_plus_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert learner_seeds(monkeypatch, draw=1) == [NAIVE_CONFIG.seed + 1]
+    assert learner_seeds(monkeypatch, draw=1) == [SPY_CONFIG.seed + 1]
 
 
 def test_pair_scores_refuses_a_negative_draw() -> None:
     with pytest.raises(ValueError, match="draw"):
-        pair_scores(TRAIN, SCORED, SUBSTRATES, NAIVE_CONFIG, draw=-1)
+        pair_scores(TRAIN, SCORED, SUBSTRATES, SPY_CONFIG, draw=-1)
 
 
 def test_pair_scores_refuses_a_scored_set_with_no_rows_before_any_fit(
@@ -934,29 +828,20 @@ def test_pair_scores_refuses_a_scored_set_with_no_rows_before_any_fit(
     monkeypatch.setattr(pu_scores_module, "fit_learner", fit_must_not_run)
     scored = {**SCORED, "library": SCORED["validation"].iloc[:0]}
     with pytest.raises(ValueError, match="library"):
-        pair_scores(TRAIN, scored, SUBSTRATES, NAIVE_CONFIG)
+        pair_scores(TRAIN, scored, SUBSTRATES, SPY_CONFIG)
 
 
 # --- no zero or negative training weight (Codex review item 5) ------------------------------------------
 
 
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
-def test_a_spy_arm_reliable_negative_with_a_bad_weight_raises_naming_weight(
+def test_a_reliable_negative_with_a_bad_weight_raises_naming_weight(
     bad: float,
 ) -> None:
     s2a = s2a_table()
     s2a.loc[0, "weight"] = bad
     with pytest.raises(ValueError, match="weight"):
-        training_rows(FIXTURE_POSITIVES, s2a, SPY_CONFIG)
-
-
-@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
-def test_a_naive_arm_u_row_with_a_bad_n_draws_raises_naming_weight(bad: float) -> None:
-    unlabeled = pair_table(
-        [("OA0", "ON0"), ("OA2", "ON1")], std_version=STD_VERSION, licence="open"
-    ).assign(n_draws=[1.0, bad])
-    with pytest.raises(ValueError, match="weight"):
-        training_rows(FIXTURE_POSITIVES, unlabeled, NAIVE_CONFIG)
+        training_rows(FIXTURE_POSITIVES, s2a)
 
 
 def test_a_zero_weight_on_a_row_that_is_not_a_reliable_negative_is_not_a_training_weight() -> (
@@ -966,28 +851,5 @@ def test_a_zero_weight_on_a_row_that_is_not_a_reliable_negative_is_not_a_trainin
     s2a = s2a_table()
     s2a.loc[2, "weight"] = 0.0
     s2a.loc[3, "weight"] = float("nan")
-    train = training_rows(FIXTURE_POSITIVES, s2a, SPY_CONFIG)
+    train = training_rows(FIXTURE_POSITIVES, s2a)
     assert len(train) == 6
-
-
-# --- G has a checked-in config, equal to the naive one but for the block (ADR 051 item 3) ---------------
-
-CONFIGS = Path(__file__).parents[1] / "configs" / "models"
-
-
-def test_the_size_control_config_loads_as_the_naive_arm_on_size() -> None:
-    config = load_pu_score_config(CONFIGS / "pu_score_size.yml")
-    assert config.model == "pair_hgb_size"
-    assert config.feature_block == "size"
-    assert config.negatives is None
-
-
-@pytest.mark.parametrize(
-    "key", ["p_width", "unlabeled", "learner", "learner_params", "seed"]
-)
-def test_the_size_control_config_equals_the_primary_naive_config_on_shared_keys(
-    key: str,
-) -> None:
-    size = load_pu_score_config(CONFIGS / "pu_score_size.yml")
-    naive = load_pu_score_config(CONFIGS / "pu_score_naive_morgan_near.yml")
-    assert getattr(size, key) == getattr(naive, key)

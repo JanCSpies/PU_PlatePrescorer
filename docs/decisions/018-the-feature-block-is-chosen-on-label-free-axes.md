@@ -2,8 +2,10 @@
 
 - **Status:** Accepted, 2026-10-28, **before any selection number was measured**
 - **Supersedes:** 012 in part (item 1, the reactivity axis measured on Chemlex) and 014 in part (item 2,
-  `morgan_centre` as primary regardless of the selection) · **Superseded by:** 019 in part (items 3 and 4)
-  · 023 in part (item 3, the fold rule) · 030 in part (item 6)
+  `morgan_centre` as primary regardless of the selection) · **Superseded by:** 019 in part (items 3 and 4), and **054** in part (its grid of folded widths below 2,048 bits is withdrawn: the count script summed adjacent buckets instead of the stride; 2,048 is unaffected and stays the shipped width)
+  · 023 in part (item 3, the fold rule) · 030 in part (item 6) · 054 in part (the candidate width
+  grid: the numbers below 2,048 came from a fold that summed adjacent buckets instead of buckets at
+  stride n, and are withdrawn until re-measured; the label-free rule itself stands)
 
 ADRs 008, 012, 014 and 017 are Accepted and are not rewritten (CLAUDE.md §8). This record replaces how
 the block is chosen. It leaves intact ADR 008 item 1 (no hand-written chemistry in the features), ADR

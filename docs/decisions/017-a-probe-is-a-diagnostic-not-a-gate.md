@@ -2,7 +2,7 @@
 
 - **Status:** Accepted, 2026-10-28, **before stage U was written**
 - **Supersedes:** 013 in part (its Consequences, the popularity probe as a pass criterion) ·
-  **Superseded by:** —
+  **Superseded by:** 054 in part (the anchor ablation `size_stratified_both_sides`, removed on 2026-12-05; the gate and the anchored sampler stand)
 
 ADR 013 is Accepted and is not rewritten (CLAUDE.md §8). This record corrects a pass criterion it
 set, which measurement shows cannot be met by any correct sampler.

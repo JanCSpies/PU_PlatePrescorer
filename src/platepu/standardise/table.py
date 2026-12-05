@@ -55,9 +55,6 @@ def standardised_schema(ids: Sequence[str]) -> pa.Schema:
     )
 
 
-STANDARDISED_SCHEMA = standardised_schema(("record_id", "licence"))
-
-
 def rejected_schema(id_name: str) -> pa.Schema:
     """The stage-6 rejected table: which row failed, in which class, and which molecules of it.
 

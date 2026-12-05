@@ -19,11 +19,8 @@ from pathlib import Path
 
 import pyarrow as pa
 
-from platepu.ingest.aichemeco import read_aichemeco
-from platepu.ingest.bh_hte import read_bh_hte
 from platepu.ingest.chemlex import read_chemlex
 from platepu.ingest.choriso import read_choriso
-from platepu.ingest.journals import iter_journals
 from platepu.ingest.orderly import read_orderly
 from platepu.ingest.pistachio import iter_pistachio
 from platepu.ingest.record import (
@@ -52,16 +49,12 @@ def _one_part(read: Callable[[Path], Part]) -> Adapter:
 ADAPTERS: dict[str, Adapter] = {
     "orderly": _one_part(read_orderly),
     "chemlex": _one_part(read_chemlex),
-    "bh_hte": _one_part(read_bh_hte),
-    "jacs25": _one_part(functools.partial(read_bh_hte, name="jacs25")),
-    "aichemeco": _one_part(read_aichemeco),
     "uspto_grants": _one_part(functools.partial(read_uspto, source="uspto_grants")),
     "uspto_applications": _one_part(
         functools.partial(read_uspto, source="uspto_applications")
     ),
     "choriso": _one_part(read_choriso),
     "pistachio": iter_pistachio,
-    "journals": iter_journals,
 }
 
 

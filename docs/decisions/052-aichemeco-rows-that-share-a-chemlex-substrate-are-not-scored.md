@@ -3,7 +3,7 @@
 - **Status:** Accepted, 2026-11-30 by Luka, on ADR 046's stereo count (3 acids), before any stage S
   validation read at full scale; the flat counts below were made on 2026-12-01 and did not change it
 - **Supersedes:** 049 in part: its rule, written for JACS.25 against JnJ25, now covers every validation set
-  against its class's test · **Superseded by:** —
+  against its class's test · **Superseded by:** 055 (AIChemEco left the pipeline on 2026-12-05: 96 % of it is already in P)
 
 ## Context
 

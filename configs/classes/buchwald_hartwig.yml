@@ -36,7 +36,19 @@ counter_ions:
   - "O=C([O-])O"
   # No alkali cation: stripping one leaves an anion, and v2 then refuses the row anyway, because
   # a carboxylate must not become a second key for a substrate we also hold as the free acid.
-condition_families: {}
+condition_families:
+  # ADR 053: the plate runs one recipe, so a run may train at one condition family. Chosen 2026-12-04
+  # from the counts in scratch/conditions_20261203 and the coverage counts in
+  # scratch/coverage_20261204: Xantphos with caesium carbonate, any palladium source. 3,205 labelled
+  # pairs at a literature hit rate of 0.8374 against a weighted mean of 0.8606, which is the
+  # just-below-average condition ADR 053 asks for; 9,109 stage-6 pairs and the best inventory
+  # coverage of the five candidates (24.0 % of electrophiles, 32.1 % of amines). P(t-Bu)3 with
+  # sodium tert-butoxide was rejected: a hit rate of 0.9939 is a ceiling with nothing to rank, and a
+  # strong alkoxide tolerates a diverse panel poorly. The Pd source is deliberately NOT a member:
+  # sources type it inconsistently and `in_family` allows extras, so naming it only loses rows.
+  Xantphos_Cs2CO3:
+    - CC1(C)c2cccc(P(c3ccccc3)c3ccccc3)c2Oc2c(P(c3ccccc3)c3ccccc3)cccc21
+    - O=C([O][Cs])[O][Cs]
 positives:
   # ADR 037 (2026-11-16): Pd recorded anywhere in the condition, no Cu/Ni, max usable yield >= 20 %.
   # Sources rarely type Pd as catalyst; without any Pd, 80 % of electrophiles are SNAr-activated.
@@ -46,14 +58,3 @@ positives:
   single_reactive_group: true
   required_elements: [Pd]
   excluded_elements: [Cu, Ni]
-  # ADR 041 point 5: records from the eight bh-hte-ood source papers never enter training. Matched
-  # against source_document up to the first "|", ignoring case (rebuild.md, Stage 7a point 4).
-  excluded_dois:
-    - 10.1038/s43588-026-01017-6   # JnJ25: Neves et al., the test campaign itself
-    - 10.1021/jacs.5c00933          # JACS.25: Ha et al. (Merck), the BH validation set
-    - 10.1126/science.aar5169       # Sci.18: Ahneman et al. (Dreher, Doyle)
-    - 10.1126/science.adg2114       # Sci.23: Rinehart et al. (Roche)
-    - 10.1038/s41557-023-01393-w    # Nat.C.24: King-Smith et al. (HiTEA)
-    - 10.1126/science.1259203       # Sci.15: Buitrago Santanilla et al. (Dreher 2014)
-    - 10.1039/d2sc06041h            # Chem.S.23: Saebi et al. (AZ ELN)
-    - 10.1039/c5sc04751j            # Chem.S.16: Kutchukian et al. (Dreher 2016)

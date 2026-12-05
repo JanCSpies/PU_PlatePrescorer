@@ -22,7 +22,7 @@ carries the reliable-negative share both ways, so the size of the mismatch is at
 import numpy as np
 import pandas as pd
 
-from platepu.features.blocks import SIZE
+from platepu.features.substrate import SIZE
 
 # (the report's suffix, the pair column that holds that side's substrate key)
 SIDES = (("a", "key_a_stereo"), ("b", "key_b_stereo"))

@@ -62,8 +62,8 @@ def draw_table(
             "key_a_stereo": a,
             "key_b_stereo": b,
             "score": np.float32(score),
-            "model": "pair_hgb_naive",
-            "feature_block": "morgan",
+            "model": "pair_hgb_spy",
+            "feature_block": "morgan_near",
             "p_width": "all",
             "seed": BASE_SEED + draw,
             "config_sha256": config,
@@ -245,8 +245,8 @@ def test_result_has_s1_columns_in_order_and_the_base_seed() -> None:
     assert set(result["seed"]) == {BASE_SEED}
     assert set(result["p_width"]) == {"all"}
     assert set(result["config_sha256"]) == {CONFIG}
-    assert set(result["model"]) == {"pair_hgb_naive"}
-    assert set(result["feature_block"]) == {"morgan"}
+    assert set(result["model"]) == {"pair_hgb_spy"}
+    assert set(result["feature_block"]) == {"morgan_near"}
     assert set(result["std_version"]) == {"std1"}
     assert set(result["licence"]) == {"open"}
 
@@ -345,7 +345,7 @@ def test_draws_that_disagree_on_a_shared_column_raise_naming_it(column: str) -> 
 def test_mean_rank_leaves_the_shared_column_check_to_check_draws() -> None:
     tables = planted()
     tables[1] = tables[1].assign(model="other")
-    assert set(mean_rank(tables)["model"]) == {"pair_hgb_naive"}
+    assert set(mean_rank(tables)["model"]) == {"pair_hgb_spy"}
 
 
 # --- the licence of a row is the strictest of its score_set over all draws -------------------------

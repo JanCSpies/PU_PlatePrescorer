@@ -18,15 +18,10 @@ roles:
     # Enaminones / vinylogous amides (N-C=C-C=O, e.g. 1,4-dihydropyridine N-H) stay amines (decided
     # 2026-10-09): Chemlex has 502 such rows, 3 % >= 20 %, kept as hard, mostly negative amines.
     smarts: "[N;!a;!H0;!$(N-C=[O,S,N]);!$(N-S(=O)=O);!$(N-C#N);!$(N-[N,O]);!$(N=*):1]"
-    # Subclasses of the amine only, and only because baseline B4 and the within-class evaluation of
-    # ADR 007 need them: hand-written chemistry belongs in the opponent and in the reporting, never
-    # in the model's features (ADR 008). First match wins; a subclass counts only when its :1 atom is
-    # the reacting N. Anchoring at it changes the class of 821 of 9,973 positive amines.
-    subclasses:
-      - {name: heteroaryl_amine, smarts: "[NX3;!H0:1]-[c,n;r5,r6]@[n,o,s]"}   # 2-aminopyridine
-      - {name: aniline, smarts: "[NX3;!H0:1]-c"}
-      - {name: aliphatic_secondary, smarts: "[NX3;H1;!$(N-a):1]([#6])[#6]"}
-      - {name: aliphatic_primary, smarts: "[NX3;H2;!$(N-a):1][#6]"}
+    # The amine carried four subclasses (heteroaryl_amine, aniline, aliphatic secondary and
+    # primary) from 2026-10-21 until 2026-12-05. Only baseline B4 and the within-class evaluation of
+    # ADR 007 ever read them, and both are gone; hand-written chemistry was never in the model's
+    # features (ADR 008 item 1). Their definitions stay in git history.
 formed_bond: [acid, amine]   # the bond formed between the two reacting atoms
 allowed_dynamic_bonds: [2]   # positives only: C-O broken, C-N formed (Chemlex 11,642/11,662)
 # The product must show R-C(=O)-N at the formed bond, R a carbon (rebuild.md, Stage 6 at full scale,

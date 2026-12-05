@@ -19,6 +19,7 @@ import pandas as pd
 import pyarrow as pa
 
 from platepu.io import read_table, sha256, write_report, write_table
+from platepu.positives.width import at_width, check_p_width, declared_families
 from platepu.score.bound import HASH_COLUMNS, Draw, unlabeled_draws
 from platepu.score.mean_rank import COLUMNS, check_draws, draw_agreement, mean_rank
 from platepu.score.pu_config import (
@@ -27,7 +28,7 @@ from platepu.score.pu_config import (
     load_pu_config,
     load_pu_score_config,
 )
-from platepu.score.sets import overlap, read_library_pairs
+from platepu.score.sets import SCORED_SET_NAMES, overlap, read_library_pairs
 
 DRAW_COLUMNS = [*COLUMNS, "draw", *HASH_COLUMNS, "spy_config_sha256"]
 PAIR_KEYS = ["key_a_stereo", "key_b_stereo", "key_a_flat", "key_b_flat"]
@@ -100,7 +101,7 @@ def leakage(
         for index in range(n_draws)
     ]
     sets = {set_name: rows for set_name, rows in keyed.groupby("score_set", sort=False)}
-    return overlap(sets, positives[positives["family"] == config.p_width], draws)
+    return overlap(sets, at_width(positives, config.p_width), draws)
 
 
 def check_current(
@@ -121,14 +122,20 @@ def check_current(
         ]:
             raise ValueError(f"{column} of the draws is not the hash of {path} now")
     stamped = {value for table in tables for value in table["spy_config_sha256"]}
-    expected = None
-    if config.negatives is not None:
-        expected = config_sha256(
-            load_pu_config(Path(f"configs/models/{config.negatives}.yml"))
-        )
+    expected = config_sha256(
+        load_pu_config(Path(f"configs/models/{config.negatives}.yml"))
+    )
     if stamped != {expected}:
         raise ValueError(
             f"spy_config_sha256 of the draws is {sorted(map(str, stamped))}, not {expected!r}"
+        )
+    # Before the pairs: a draw of an older generation scored a second set (`validation` until
+    # 2026-12-05), and the subset check below would pass on its `library` rows while the mean rank
+    # averaged benchmark scores into the plate's (ADR 054's second stale-input hole).
+    found = sorted({value for table in tables for value in table["score_set"]})
+    if found != sorted(SCORED_SET_NAMES):
+        raise ValueError(
+            f"the draws scored the set(s) {found}, not {sorted(SCORED_SET_NAMES)}; re-run stage S2b"
         )
     library_rows, _ = read_library_pairs(root, name)
     expected_pairs = set(library_rows[STEREO].itertuples(index=False, name=None))
@@ -148,6 +155,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     config = load_pu_score_config(args.config)
+    check_p_width(
+        config.p_width, declared_families(Path(f"configs/classes/{args.name}.yml"))
+    )
     unlabeled_config = Path(f"configs/models/{config.unlabeled}.yml")
     n_draws = unlabeled_draws(config.unlabeled)
     tables = read_draws(args.root, args.name, args.config.stem, n_draws)
@@ -161,8 +171,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         "class": args.name,
         "config": str(args.config),
         "config_sha256": config_sha256(config),
-        # The S2a config the spy draws' negatives were cut under (null for naive and G), checked
-        # above against the file now, so two spy runs under one S2b config stay apart.
+        # The S2a config the spy draws' negatives were cut under, checked above against the file
+        # now, so two spy runs under one S2b config stay apart. Never null since 2026-12-05: the
+        # two arms that cut no negatives with the spy step were deleted.
         "spy_config_sha256": tables[0]["spy_config_sha256"].iloc[0],
         "n_draws": n_draws,
         "positives_sha256": str(tables[0]["positives_sha256"].iloc[0]),
@@ -177,7 +188,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     check_unlabeled(tables, args.root, args.name, config.unlabeled)
     check_current(tables, args.root, args.name, config)
     write_table(pa.Table.from_pandas(table, preserve_index=False), out, root=args.root)
-    # The bytes just written, so stage E can refuse a table that is not this report's.
+    # The bytes just written, so a later step -- the candidate list -- can refuse a table that is
+    # not this report's.
     report["table_sha256"] = sha256(out)
     write_report(
         out.with_suffix(".report.json"), report, [args.config, unlabeled_config]

@@ -12,7 +12,6 @@ from rdkit import Chem, rdBase
 from platepu.classify.graph import formed_bond_status, product_graph_status
 from platepu.classify.matching import (
     ClassRule,
-    Subclass,
     classify_reaction,
     load_class,
     match_reaction,
@@ -21,9 +20,7 @@ from platepu.classify.matching import (
 from platepu.io import REJECTED_SCHEMA
 
 __all__ = [
-    "CLASSIFIED_SCHEMA",
     "ClassRule",
-    "Subclass",
     "classified_schema",
     "classify_table",
     "fits_roles",
@@ -50,9 +47,6 @@ def classified_schema(ids: Sequence[str]) -> pa.Schema:
             ("graph_status", pa.string()),
         ]
     )
-
-
-CLASSIFIED_SCHEMA = classified_schema(("record_id", "licence"))
 
 
 def fits_roles(substrate_a: str, substrate_b: str, rule: ClassRule) -> bool:

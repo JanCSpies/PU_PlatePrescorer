@@ -1,92 +1,16 @@
 """Synthetic BH contracts; no publication, benchmark or server data."""
 
-import hashlib
-import json
 from pathlib import Path
 
 import pytest
 from rdkit import Chem
 
 from platepu.classify.engine import fits_roles, load_class
-from platepu.ingest.resolved import ResolvedMetadata, ResolvedSourceAdapter
 from platepu.standardise.bh import BHStandardiser
 from platepu.standardise.molecule import StdResult
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs/classes/buchwald_hartwig.yml"
-
-
-def document(catalyst="Pd(OAc)2", yield_value=70):
-    return {
-        "compounds": [],
-        "reactions": [
-            {
-                "id": "1",
-                "outcome": "success",
-                "steps": [
-                    {
-                        "participants": [
-                            {"role": "reactant", "smiles": "Brc1ccccc1"},
-                            {"role": "reactant", "smiles": "CN"},
-                            {"role": "catalyst", "name": catalyst},
-                        ],
-                        "products": [
-                            {
-                                "smiles": "CNc1ccccc1",
-                                "yield_value": yield_value,
-                                "yield_unit": "%",
-                            }
-                        ],
-                    }
-                ],
-            }
-        ],
-    }
-
-
-def adapted(tmp_path, payload=None, **changes):
-    path = tmp_path / "synthetic.resolved.json"
-    path.write_text(json.dumps(payload or document()))
-    metadata = ResolvedMetadata(
-        "synthetic",
-        "synthetic-doi",
-        "open",
-        False,
-        None,
-        hashlib.sha256(path.read_bytes()).hexdigest(),
-    )
-    if changes:
-        from dataclasses import replace
-
-        metadata = replace(metadata, **changes)
-    return ResolvedSourceAdapter().read(path, metadata)
-
-
-def test_adapter_preserves_raw_evidence(tmp_path):
-    batch = adapted(tmp_path)
-    assert len(batch.records) == 1
-    assert (
-        json.loads(batch.evidence[0]["parsed_entry_json"]) == document()["reactions"][0]
-    )
-    assert batch.evidence[0]["evaluation_lineage_flag"] is None
-
-
-def test_numeric_percent_yield_is_isolated(tmp_path):
-    record = adapted(tmp_path).records[0]
-    assert record.yield_pct == 70.0
-    assert record.yield_kind == "isolated"
-
-
-def test_missing_yield_has_no_yield_kind(tmp_path):
-    record = adapted(tmp_path, document(yield_value=None)).records[0]
-    assert record.yield_pct is None
-    assert record.yield_kind is None
-
-
-def test_held_file_is_not_opened(tmp_path):
-    metadata = ResolvedMetadata("synthetic", "held", "open", True, None, "0" * 64)
-    with pytest.raises(ValueError, match="held"):
-        ResolvedSourceAdapter().read(tmp_path / "absent.json", metadata)
 
 
 @pytest.mark.parametrize(
@@ -95,39 +19,6 @@ def test_held_file_is_not_opened(tmp_path):
 def test_disconnected_substrate_is_not_largest_fragment(smiles):
     result = BHStandardiser("bh-mol-v1").transform(smiles)
     assert result.reason == "fragment_ambiguous"
-
-
-def test_entry_without_steps_and_missing_structures_are_retained(tmp_path):
-    payload = document()
-    payload["reactions"].append({"steps": []})
-    payload["reactions"][0]["steps"][0]["participants"][0]["smiles"] = None
-    batch = adapted(tmp_path, payload)
-    assert not batch.records
-    assert {row["reason"] for row in batch.rejected} == {
-        "missing_structure",
-        "entry_without_steps",
-    }
-    assert len(batch.evidence) == 2
-
-
-def test_clearance_bound_to_artifact_before_parsing(tmp_path):
-    with pytest.raises(ValueError, match="artifact hash mismatch"):
-        adapted(tmp_path, artifact_sha256="0" * 64)
-
-
-def test_duplicate_json_keys_are_rejected(tmp_path):
-    path = tmp_path / "duplicate.json"
-    path.write_text('{"reactions": [], "reactions": []}')
-    metadata = ResolvedMetadata(
-        "synthetic",
-        "doc",
-        "open",
-        False,
-        None,
-        hashlib.sha256(path.read_bytes()).hexdigest(),
-    )
-    with pytest.raises(ValueError, match="duplicate JSON key"):
-        ResolvedSourceAdapter().read(path, metadata)
 
 
 @pytest.mark.parametrize("amine", ["CN", "CNC", "Nc1ncccc1", "c1ccccc1Nc1ccccc1"])

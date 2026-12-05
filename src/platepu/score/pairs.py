@@ -4,16 +4,16 @@ The feature table of stage F holds one row per substrate; every model and baseli
 each side is joined on once and prefixed ``a_`` (role A, the acid) and ``b_``. Nothing is dropped and
 nothing is reordered, so a caller can put its own columns back beside the result.
 
-Two shapes of the same join live here, because the design puts the pair rows **and** the feature
-matrix in this module. ``pair_features`` returns a frame a baseline reads by column name;
 ``pair_matrix`` returns the dense numeric matrix a learner is fitted on, which stage S2 needs for
-both its sub-steps (``score/pu.py``) and which must contain the fingerprint and nothing else.
+both its sub-steps (``score/pu.py``) and which must contain the fingerprint and nothing else. The
+by-column-name shape (``pair_features``) and the size matrix went with the baselines and the size
+control on 2026-12-05.
 """
 
 import numpy as np
 import pandas as pd
 
-from platepu.features.blocks import FINGERPRINT_BLOCKS, SIZE, SIZE_BLOCK, block_matrix
+from platepu.features.blocks import FINGERPRINT_BLOCKS, block_matrix
 
 # (prefix, the column of ``pairs`` that holds that side's key)
 SIDES = (("a", "key_a_stereo"), ("b", "key_b_stereo"))
@@ -26,9 +26,10 @@ ROWS_PER_CHUNK = 65_536
 def substrate_index(substrates: pd.DataFrame) -> dict[str, int]:
     """Row position of every ``key_stereo``, so a pair row can pick its two feature rows.
 
-    One function because two callers index the same table by key: ``pair_matrix`` below and
-    ``score/similarity.fingerprints``, which carried this code until 2026-10-30 (CLAUDE.md §5, keys
-    live in exactly one function). The messages are that module's, unchanged, and its tests pin them.
+    Its own function since 2026-10-30, when ``score/similarity.fingerprints`` and ``pair_matrix``
+    both indexed the same table by key (CLAUDE.md §5, keys live in exactly one function). The
+    similarity module went with the baselines on 2026-12-05; the messages are still its, and the
+    tests pin them.
 
     Raises:
         ValueError: the table lacks ``key_stereo``; or a ``key_stereo`` occurs on more than one row.
@@ -65,9 +66,9 @@ def pair_matrix(
     """``block`` for the acid then for the amine, one row per pair in ``pairs``' own order.
 
     The matrix a pair model is fitted on, and the whole of what it may see: ADR 008 item 1 keeps
-    hand-written chemistry in the baselines and in the reporting, so the ten descriptors, the amine
-    subclasses and ``n_heavy_atoms`` are out even when the table carries them. Only a fingerprint
-    block is accepted, and any other name raises rather than being quietly dropped.
+    hand-written chemistry out of the model, so ``n_heavy_atoms`` is out even though the table
+    carries it (it is a reported axis, not an input). Only a fingerprint block is accepted, and any
+    other name raises rather than being quietly dropped.
 
     Returns:
         ``(len(pairs), 2 * width)`` of **float64**, ``block_matrix``'s own dtype, counts unchanged
@@ -114,64 +115,6 @@ def pair_matrix(
     return matrix
 
 
-def size_matrix(pairs: pd.DataFrame, substrates: pd.DataFrame) -> np.ndarray:
-    """``n_heavy_atoms`` of the role-A then the role-B substrate, one float64 row per pair.
-
-    The whole of what the size control G sees (ADR 051 item 3). It is a hand-written feature, so it
-    lives apart from ``pair_matrix``, which keeps refusing it: ADR 008 item 1 allows it in a
-    baseline the model must beat and nowhere in the model.
-    """
-    known = substrates.set_index("key_stereo")
-    _check(pairs, known)
-    substrate_index(substrates)
-    size = known[SIZE].astype(np.float64)
-    used = sorted({key for _, column in SIDES for key in pairs[column]})
-    missing = [key for key in used if not np.isfinite(size[key])]
-    if missing:
-        # A missing count is not a value: HGB would route it as its own branch and still return
-        # finite scores, so G would measure something other than size.
-        raise ValueError(
-            f"{SIZE} is missing for substrates {missing[:5]} ({len(missing)})"
-        )
-    return np.column_stack([pairs[column].map(size).to_numpy() for _, column in SIDES])
-
-
-def model_matrix(
-    pairs: pd.DataFrame, substrates: pd.DataFrame, block: str
-) -> np.ndarray:
-    """The matrix a stage S2 learner is fitted on: the size control's, or a fingerprint pair's."""
-    if block == SIZE_BLOCK:
-        return size_matrix(pairs, substrates)
-    return pair_matrix(pairs, substrates, block)
-
-
-def pair_features(pairs: pd.DataFrame, substrates: pd.DataFrame) -> pd.DataFrame:
-    """``pairs`` with every substrate column joined on twice, prefixed by side.
-
-    Args:
-        pairs: One row per scored pair, with ``key_a_stereo`` and ``key_b_stereo``; its own columns
-            are kept untouched.
-        substrates: The stage F table, with ``key_stereo`` and the feature columns.
-
-    Returns:
-        ``pairs`` plus ``a_<column>`` and ``b_<column>`` for every column of ``substrates`` except
-        ``key_stereo``, in the same row order and with the same index.
-
-    Raises:
-        ValueError: a pair's key is missing from ``substrates`` (counted 2026-10-21: coverage is
-            100 %, so a miss is input we have not seen), ``substrates`` mixes ``std_version``, which
-            would put two standardisations in one table, or ``pairs`` carries a ``std_version``
-            column that disagrees with it.
-    """
-    known = substrates.set_index("key_stereo")
-    _check(pairs, known)
-    paired = pairs.copy()
-    for side, key in SIDES:
-        for column in known.columns:
-            paired[f"{side}_{column}"] = pairs[key].map(known[column])
-    return paired
-
-
 def _check(pairs: pd.DataFrame, known: pd.DataFrame) -> None:
     """Stop on a key the feature table does not have, or on two standardisations meeting.
 
@@ -179,8 +122,9 @@ def _check(pairs: pd.DataFrame, known: pd.DataFrame) -> None:
     absent from, or mean something else in, a table built under another. The key check above catches
     that only when the strings differ; two standardisations that agree on these molecules and differ
     elsewhere would pass it silently. Where the pairs record their own ``std_version`` (the positives
-    and the benchmark pairs do; the library pairs from ``library/pairs.py`` do not), it must be the
-    one the features were built under. CLAUDE.md §6: one standardisation for P, U and TEST.
+    and the unlabeled draws do; the library pairs from ``library/pairs.py`` do not), it must be the
+    one the features were built under. CLAUDE.md §6: one standardisation for P, U and TEST. The
+    benchmark pairs stood here as a caller too until 2026-12-05; no benchmark is scored any more.
     """
     for _, key in SIDES:
         missing = sorted(set(pairs[key]) - set(known.index))

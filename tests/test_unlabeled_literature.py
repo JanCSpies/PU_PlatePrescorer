@@ -15,10 +15,9 @@ and no inventory row. Keys are made-up short strings except where the case is an
 two of the five leaks found on 2026-10-23). The flat key of a made-up key is the part before
 the first "-", as the first InChIKey block is.
 
-Section 10 (written 2026-10-29) pins the second sampling rule,
-``size_stratified_both_sides``: the same U with no anchor, so that "does the model read the anchor?"
-is an ablation of one thing. The one-side rule is pinned there to the draw, so the comparison
-cannot drift.
+Section 10 pins the one sampling rule, ``size_stratified_one_side``, to the draw, and the refusal
+of every other rule, among them the unanchored ``size_stratified_both_sides`` of the anchor
+ablation (ADR 017), removed on 2026-12-05.
 
 The scripts' command line is pinned here too: ``unlabeled_literature.py CLASS ROOT --config YAML``.
 
@@ -42,16 +41,12 @@ import unlabeled_literature as script_module
 from unlabeled_literature import main as unlabeled_script
 
 import platepu.positives.unlabeled as unlabeled_module
-from platepu.positives.unlabeled import (
-    MATCH,
-    UnlabeledConfig,
-    load_unlabeled_config,
-    unlabeled_pairs,
-)
+from platepu.positives.unlabeled import unlabeled_pairs
+from platepu.positives.unlabeled_config import UnlabeledConfig, load_unlabeled_config
 
 STD = "std1"
 ONE_SIDE = "size_stratified_one_side"
-BOTH_SIDES = "size_stratified_both_sides"
+REMOVED_UNANCHORED_RULE = "size_stratified_both_sides"
 OUTPUT_COLUMNS = [
     "key_a_stereo",
     "key_b_stereo",
@@ -1128,21 +1123,15 @@ def test_gate_null_draws_changes_the_floor_and_a_run_repeats_it(tmp_path: Path) 
     assert floor(make_config(gate_null_draws=5)) != floor(make_config())
 
 
-# ---------------------------------------------------------------------- 10. the rule without an anchor
+# ---------------------------------------------------------------------- 10. the one sampling rule
 #
-# Stage U keeps one side of a published pair as an anchor. The ablation asks whether a model reads
-# that anchor instead of the chemistry (the failure Chen et al. documented for the DUD-E decoys), so
-# the second rule must differ from the first in that one respect and no other: both sides are
-# replaced on every draw, each from the size bin of the side it replaces, weighted by P frequency;
-# pools, subtraction of everything reported, rejects and table are unchanged. Written 2026-10-29.
+# Stage U keeps one side of a published pair as an anchor and replaces the other from its size bin.
+# That is the only rule. The unanchored rule ``size_stratified_both_sides`` (both sides replaced) was
+# the control of the anchor ablation of ADR 017; it was removed on 2026-12-05 and its definition is in
+# git history. A config that still names it must stop, not run under the anchored rule.
 
-# Two size bins per role, and each P pair joins a template acid to an amine of the other role's bin
-# so that the two rules reach DIFFERENT pairs. Acids: S = {aS1, aS2}, B = {aB1, aB2}; amines the
-# same. Templates: (aS1,bB1) (aS2,bS1) (aB1,bB2) (aB2,bS2). Every substrate is in P once, so every
-# pool is uniform. Replacing one side stays inside the anchor's other bin, replacing both reaches the
-# four pairs below that no one-side draw can make:
-#   from (aS1,bB1): (aS2,bB2)   from (aS2,bS1): (aS1,bS2)
-#   from (aB1,bB2): (aB2,bB1)   from (aB2,bS2): (aB1,bS1)
+# Two size bins per role. Acids: S = {aS1, aS2}, B = {aB1, aB2}; amines the same. Templates:
+# (aS1,bB1) (aS2,bS1) (aB1,bB2) (aB2,bS2). Every substrate is in P once, so every pool is uniform.
 CROSSED = [("aS1", "bB1"), ("aS2", "bS1"), ("aB1", "bB2"), ("aB2", "bS2")]
 CROSSED_P = positives_table(CROSSED)
 CROSSED_SIZES = {
@@ -1150,164 +1139,10 @@ CROSSED_SIZES = {
     "bS1": 5, "bS2": 6, "bB1": 30, "bB2": 31,
 }  # fmt: skip
 CROSSED_SUBSTRATES = substrate_table(CROSSED_SIZES)
-# Reachable by replacing both sides and by no single-side replacement.
-ONLY_BY_REPLACING_BOTH = {
-    ("aS2", "bB2"),
-    ("aS1", "bS2"),
-    ("aB2", "bB1"),
-    ("aB1", "bS1"),
-}
-# Reachable by replacing one side within its bin (the one-side rule's whole output).
-ONE_SIDE_REACHES = {
-    ("aS1", "bB2"),
-    ("aS2", "bB1"),
-    ("aS2", "bS2"),
-    ("aS1", "bS1"),
-    ("aB1", "bB1"),
-    ("aB2", "bB2"),
-    ("aB2", "bS1"),
-    ("aB1", "bS2"),
-}
 
 
-def crossed_unlabeled(match: str, **changes: object) -> pd.DataFrame:
-    """U of the CROSSED case under ``match``; k = 40 by default, so a pair that a template reaches
-    with chance 1/4 per draw is missed with chance (3/4)^40, about 1e-5, and the fixed seed makes
-    the outcome one fixed table."""
-    settings = {"k": 40, "size_bins": 2, "match": match, **changes}
-    unlabeled, _ = unlabeled_pairs(
-        CROSSED_P,
-        reported_of(CROSSED_P),
-        CROSSED_SUBSTRATES,
-        make_config(**settings),
-    )
-    return unlabeled
-
-
-def test_the_implemented_match_rules_are_exactly_the_two_named_in_the_configs() -> None:
-    """``MATCH`` is the module's own list of rules, imported here so the tests cannot drift from
-    it. The names are the YAML contract, so they are also written out above."""
-    assert set(MATCH) == {ONE_SIDE, BOTH_SIDES}
-
-
-def test_both_sides_rule_replaces_both_substrates() -> None:
-    """The ablation itself. The four pairs in ONLY_BY_REPLACING_BOTH share no substrate with the
-    template they come from, and no one-side draw can make them (shown on the same case under the
-    one-side rule). If both-sides U lacked them it would still be anchored and the experiment
-    would measure nothing.
-
-    A replacement is drawn from a pool that contains the substrate it replaces, so a single draw
-    keeps a side by chance (1/2 here); 'never keeps either' is not the property, 'reaches what an
-    anchor cannot' is."""
-    both = crossed_unlabeled(BOTH_SIDES)
-    one = crossed_unlabeled(ONE_SIDE)
-    assert ONLY_BY_REPLACING_BOTH <= pair_set(both)
-    assert pair_set(one).isdisjoint(ONLY_BY_REPLACING_BOTH)
-
-
-def test_both_sides_replacements_come_from_their_own_decile() -> None:
-    """The acid's replacement is from the acid's bin and the amine's from the amine's. U is then
-    exactly the 12 pairs of the two bins of each template (4 reached by one side, 4 by both, the
-    positives are subtracted): a replacement from one shared pool, or from the wrong role's bin,
-    would put an aB or bS substrate beside a template that has none, and the size structure of P
-    (a small acid with a big amine) would be lost."""
-    both = crossed_unlabeled(BOTH_SIDES)
-    assert pair_set(both) == ONE_SIDE_REACHES | ONLY_BY_REPLACING_BOTH
-
-
-def test_both_sides_draws_both_pools_on_every_draw(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """There is no draw % 2 parity for this rule: every draw calls the acid pool with the
-    template's acid and the amine pool with its amine, 2 x k x |P| calls and k x |P| for the
-    one-side rule. Counted at ``_draw`` because the output cannot say which side was replaced."""
-    from platepu.positives import unlabeled as module
-
-    calls: list[str] = []
-    real_draw = module._draw
-
-    def counting_draw(pools: object, key: str, generator: object) -> str:
-        calls.append(key)
-        return real_draw(pools, key, generator)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(module, "_draw", counting_draw)
-    crossed_unlabeled(BOTH_SIDES, k=6)
-    assert len(calls) == 2 * 6 * len(CROSSED)
-    assert sorted(set(calls)) == sorted(CROSSED_SIZES)
-    calls.clear()
-    crossed_unlabeled(ONE_SIDE, k=6)
-    assert len(calls) == 6 * len(CROSSED)
-
-
-# The real shape of P (67 % of substrates reported once, a few popular): three hot acids and three
-# hot amines, 140 singleton pairs, as in test_the_sampler_sits_below_its_own_null_on_a_sparse_p.
-SPARSE = (
-    [(f"hot{i % 3}", f"n{i}") for i in range(30)]
-    + [(f"a{i}", f"hotn{i % 3}") for i in range(30)]
-    + [(f"a{i + 100}", f"n{i + 100}") for i in range(140)]
-)
-SPARSE_P = positives_table(SPARSE)
-SPARSE_SUBSTRATES = substrate_table(
-    {key: 10 for key in {*(a for a, _ in SPARSE), *(b for _, b in SPARSE)}}
-)
-
-
-def test_both_sides_keeps_the_per_role_marginals() -> None:
-    """Each role's U frequencies still track its P frequencies. This matters because the stage
-    gate (ADR 017) measures only per-role marginals: its silence on the both-sides rule is a
-    property of the draw, not an accident, only if this holds.
-
-    The tolerance is not a number of mine. Drawing every side from P's frequencies is a multinomial
-    with P's shares, which is what ``null_total_variation`` simulates, and its 99th percentile is
-    the distance a perfect sampler shows from sampling noise alone; the gate allows
-    ``gate_marginal_tv_multiple`` (2.0) times it, scaled to this P and this number of draws. The
-    both-sides rule has no anchor to beat that noise (the one-side rule sits below it), so it is
-    held to the gate's own line, not to a fixed 0.05. The rank-AUC tolerance of 0.02 is not asserted:
-    with 200 positives the AUC of a perfect sampler has a standard error of about 0.02 itself, so
-    it would test the fixture size and not the sampler (it is the real 28,158-pair P that meets
-    it)."""
-    config = make_config(match=BOTH_SIDES)
-    unlabeled, _ = unlabeled_pairs(
-        SPARSE_P, reported_of(SPARSE_P), SPARSE_SUBSTRATES, config
-    )
-    for key in ("key_a_stereo", "key_b_stereo"):
-        gate = script_module.marginals(SPARSE_P, unlabeled, key, config)
-        assert gate["total_variation"] < gate["total_variation_allowed"]
-
-
-def test_both_sides_is_reproducible_from_the_seed() -> None:
-    first, first_rejected = unlabeled_pairs(
-        LOPSIDED_P,
-        reported_of(LOPSIDED_P),
-        LOPSIDED_SUBSTRATES,
-        make_config(match=BOTH_SIDES, seed=3),
-    )
-    second, second_rejected = unlabeled_pairs(
-        LOPSIDED_P,
-        reported_of(LOPSIDED_P),
-        LOPSIDED_SUBSTRATES,
-        make_config(match=BOTH_SIDES, seed=3),
-    )
-    pd.testing.assert_frame_equal(first, second)
-    pd.testing.assert_frame_equal(first_rejected, second_rejected)
-
-
-def test_both_sides_with_another_seed_gives_another_frame() -> None:
-    frames = [
-        unlabeled_pairs(
-            LOPSIDED_P,
-            reported_of(LOPSIDED_P),
-            LOPSIDED_SUBSTRATES,
-            make_config(match=BOTH_SIDES, seed=seed),
-        )[0]
-        for seed in (1, 2)
-    ]
-    assert not frames[0].equals(frames[1])
-
-
-def test_an_unimplemented_match_rule_lists_what_is_implemented() -> None:
-    """A reader learns the options from the error: both rule names are in it, with the refused
-    value. (The test above, for 'independent', stays: the refusal itself is unchanged.)"""
+def test_an_unimplemented_match_rule_names_the_one_that_is_implemented() -> None:
+    """A reader learns the option from the error: the refused value and the one rule."""
     with pytest.raises(ValueError, match="not implemented") as error:
         unlabeled_pairs(
             LOPSIDED_P,
@@ -1317,14 +1152,30 @@ def test_an_unimplemented_match_rule_lists_what_is_implemented() -> None:
         )
     message = str(error.value)
     assert "'uniform'" in message
-    assert ONE_SIDE in message
-    assert BOTH_SIDES in message
+    assert message == (
+        "match 'uniform' is not implemented; expected 'size_stratified_one_side'"
+    )
+
+
+def test_a_config_left_over_from_the_ablation_cannot_run_under_the_anchored_rule() -> (
+    None
+):
+    """``size_stratified_both_sides`` was removed on 2026-12-05. A YAML that still names it must
+    stop with the refusal, not be drawn silently with one side kept."""
+    with pytest.raises(ValueError, match="not implemented") as error:
+        unlabeled_pairs(
+            LOPSIDED_P,
+            reported_of(LOPSIDED_P),
+            LOPSIDED_SUBSTRATES,
+            make_config(match=REMOVED_UNANCHORED_RULE),
+        )
+    assert REMOVED_UNANCHORED_RULE in str(error.value)
 
 
 # The one-side rule on CROSSED, k = 8, seed 11, size_bins = 2, counted on 2026-10-29 from the code
-# as it stood BEFORE the second rule was added: (acid, amine, n_draws) of the 7 kept pairs, 12 kept
-# draws and 20 rejected (the 32 = 8 x 4 draws). Hard-coded so that adding the second rule cannot
-# quietly change the thing it is compared against.
+# as it stood BEFORE a second rule was added: (acid, amine, n_draws) of the 7 kept pairs, 12 kept
+# draws and 20 rejected (the 32 = 8 x 4 draws). Hard-coded so that no later change to the sampler can
+# quietly change what the anchored rule draws.
 ONE_SIDE_ORACLE = [
     ("aB1", "bS2", 2),
     ("aB2", "bB2", 2),
@@ -1355,13 +1206,10 @@ def test_the_one_side_rule_is_unchanged() -> None:
     assert len(rejected) == 20
 
 
-@pytest.mark.parametrize("match", [ONE_SIDE, BOTH_SIDES])
-def test_a_pair_drawn_more_than_int16_can_hold_raises(match: str) -> None:
-    """Two disjoint positives, one bin: the pair (a0, b1) is half of all one-side draws and a
-    quarter of both-sides draws from each template, 40,000 of 160,000 either way, past the 32,767
-    that ``n_draws`` (int16) holds. Cast silently it wraps negative and U loses weight where it is
-    heaviest; it must raise, naming the pair and the count. Both rules, because the cast is
-    shared."""
+def test_a_pair_drawn_more_than_int16_can_hold_raises() -> None:
+    """Two disjoint positives, one bin: the pair (a0, b1) is 40,000 of 160,000 draws, past the
+    32,767 that ``n_draws`` (int16) holds. Cast silently it wraps negative and U loses weight where
+    it is heaviest; it must raise, naming the pair and the count."""
     positives = positives_table([("a0", "b0"), ("a1", "b1")])
     substrates = substrate_table({"a0": 8, "a1": 8, "b0": 8, "b1": 8})
     with pytest.raises(ValueError) as error:
@@ -1369,7 +1217,7 @@ def test_a_pair_drawn_more_than_int16_can_hold_raises(match: str) -> None:
             positives,
             reported_of(positives),
             substrates,
-            make_config(match=match, k=80_000),
+            make_config(match=ONE_SIDE, k=80_000),
         )
     message = str(error.value)
     assert "a0" in message
@@ -1479,9 +1327,19 @@ def test_substrate_sizes_feed_the_sampler_as_the_feature_table_did() -> None:
 
 
 @pytest.mark.parametrize(
-    "stem", ["unlabeled_literature_k10", "unlabeled_both_sides_k10"]
+    "stem",
+    [
+        "unlabeled_literature_k10",
+        "unlabeled_literature_hatu_k10",
+        "unlabeled_literature_xantphos_k10",
+    ],
 )
-def test_both_shipped_configs_set_eight_draws(stem: str) -> None:
+def test_every_shipped_config_sets_eight_draws(stem: str) -> None:
+    """ADR 047 item 3: eight draws, ranked by mean rank downstream.
+
+    ``unlabeled_both_sides_k10.yml`` was a stem here until 2026-12-04, and the rule it named left
+    the project on 2026-12-05; the stems left are the class width and the two condition families.
+    """
     assert load_unlabeled_config(CONFIGS / f"{stem}.yml").draws == 8
 
 
@@ -1540,8 +1398,7 @@ def test_script_no_longer_writes_the_single_file_u(tmp_path: Path) -> None:
     assert not (stem_folder(tmp_path) / "k10.rejected.parquet").exists()
 
 
-@pytest.mark.parametrize("match", [ONE_SIDE, BOTH_SIDES])
-def test_draw_i_is_the_sampler_run_with_seed_plus_i(tmp_path: Path, match: str) -> None:
+def test_draw_i_is_the_sampler_run_with_seed_plus_i(tmp_path: Path) -> None:
     """Determinism: draw i of the script equals ``unlabeled_pairs`` with ``seed + i``."""
     config = write_class_inputs(
         tmp_path,
@@ -1549,12 +1406,12 @@ def test_draw_i_is_the_sampler_run_with_seed_plus_i(tmp_path: Path, match: str) 
         SIZED_P,
         draws=3,
         size_bins=3,
-        match=match,
+        match=ONE_SIDE,
         **OPEN_GATE,
     )
     run_script(tmp_path, config)
 
-    base = make_config(size_bins=3, match=match, draws=3)
+    base = make_config(size_bins=3, match=ONE_SIDE, draws=3)
     sizes = unlabeled_module.substrate_sizes(SIZED_P)
     for i in range(3):
         expected, expected_rejected = unlabeled_pairs(

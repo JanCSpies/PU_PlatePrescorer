@@ -1,6 +1,7 @@
 # 046 — Each reaction class gets one open validation set and one test read once
 
 - **Status:** Accepted, 2026-11-24 by Luka
+- **Superseded by:** 055 (the validation layer has no dataset left: AIChemEco and JACS.25 were dropped on 2026-12-05) and **061** (the wording "agents never read the Chemlex test side" is replaced by what it protects: outcome columns, not substrate keys and structures)
 - **Supersedes:** ADR 041 point 2, in part. ADR 041 says "the other seven sources are not read for
   testing", and that stays true: they are not a test. This record adds that one of them, JACS.25, is
   read as a validation set. ADR 041 is otherwise untouched and is not rewritten.

@@ -1,6 +1,5 @@
 """Tests for scripts/ingest.py (stage 1), on the five-row ORDerly fixture."""
 
-import hashlib
 import io
 import json
 import tarfile
@@ -70,6 +69,17 @@ def test_unknown_source_is_an_error(tmp_path: Path) -> None:
     """A typo in the source name stops the run instead of writing an empty folder."""
     with pytest.raises(SystemExit):
         main(["ordrely", str(FIXTURE), str(tmp_path)])
+
+
+@pytest.mark.parametrize("removed", ["aichemeco", "jacs25", "bh_hte"])
+def test_removed_benchmark_sources_are_not_ingest_names(
+    tmp_path: Path, removed: str
+) -> None:
+    """The validation sets and the JnJ25 set left the pipeline on 2026-12-05."""
+    assert removed not in ADAPTERS
+    with pytest.raises(SystemExit):
+        main([removed, str(FIXTURE), str(tmp_path)])
+    assert not (tmp_path / removed).exists()
 
 
 def test_uspto_adapters_are_registered() -> None:
@@ -170,39 +180,5 @@ def test_member_with_only_rejected_lines_still_gives_a_valid_table(
     )
     main(["pistachio", str(raw), str(tmp_path)])
     out = source_dir(tmp_path, "pistachio")
-    assert pq.read_table(out / "1_records.parquet").num_rows == 1
-    assert pq.read_table(out / "1_records.rejected.parquet").num_rows == 1
-
-
-def test_journals_adapter_is_registered() -> None:
-    assert "journals" in ADAPTERS
-
-
-def test_journals_ingest_writes_records_and_rejected_rows(tmp_path: Path) -> None:
-    """A manifest of two hand-written files: one good step, one step with a single substrate."""
-    rows = []
-    for name, substrates in [("a_u001", ["Brc1ccccc1", "CN"]), ("b_u001", ["CN"])]:
-        path = tmp_path / f"{name}.pathway_x.resolved.json"
-        step = {
-            "participants": [{"role": "reactant", "smiles": s} for s in substrates],
-            "products": [
-                {"smiles": "CNc1ccccc1", "yield_value": 70, "yield_unit": "%"}
-            ],
-        }
-        path.write_text(json.dumps({"reactions": [{"id": "1", "steps": [step]}]}))
-        rows.append(
-            {
-                "document_id": f"10.1/{name}|{name}",
-                "path": str(path),
-                "licence": "licensed",
-                "held": False,
-                "artifact_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                "has_reactions": True,
-            }
-        )
-    manifest = tmp_path / "manifest.parquet"
-    pd.DataFrame(rows).to_parquet(manifest)
-    main(["journals", str(manifest), str(tmp_path)])
-    out = source_dir(tmp_path, "journals")
     assert pq.read_table(out / "1_records.parquet").num_rows == 1
     assert pq.read_table(out / "1_records.rejected.parquet").num_rows == 1

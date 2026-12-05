@@ -20,125 +20,33 @@ Neither makes U bias-free and nothing can: a U matching P's joint structure in e
 *be* P. These are the shortcuts that could be named and measured; the residual is reported as a
 diagnostic and never gated on (ADR 017).
 
-**Two rules, and the difference between them is an experiment.** ``size_stratified_one_side`` keeps
-one side of the template as an **anchor**; ``size_stratified_both_sides`` replaces both, each from
-the decile of the side it replaces. The second is *not* the sampler the 0.640 above rejected: that
-figure came from drawing both sides from the marginals with no size binning at all. Keeping each
-replacement inside its own decile keeps the joint size structure; what it removes is the anchor.
-
-The anchor is the open question. A model trained against the anchored U can learn "this acid goes
-with amines like *that* one", which is chemistry, or publishing habit, and the two cannot be told
-apart by assertion. Chen et al. settled the same question for the DUD-E decoy set by rebuilding the
-negatives without the construction under suspicion and measuring what changed. The unanchored rule
-exists for that comparison and for nothing else; it is not a candidate for production.
+**One rule.** ``size_stratified_one_side`` keeps one side of the template as an **anchor** and
+replaces the other within its heavy-atom bin. A second rule, ``size_stratified_both_sides``,
+replaced both sides, each from the decile of the side it replaces, and existed only for the anchor
+ablation of ADR 017 -- the question of whether a model trained against the anchored U learns
+chemistry or publishing habit. It was never a candidate for production and nothing downstream ever
+read its output; it was removed on 2026-12-05 with the model comparisons, and ``match`` is kept as a
+stamped value so a report still says which rule drew its U. The definition stays in git history, and
+the ablation can be run again from it when the question is asked for the paper.
 """
-
-from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 
 from platepu.io import strictest_licence
+from platepu.positives.unlabeled_config import UnlabeledConfig
+from platepu.positives.width import at_width
 from platepu.standardise.molecule import heavy_atom_count
 
+# The one sampling rule stage U implements. A config naming anything else is refused, so a reader
+# learns the option from the error rather than from the source.
 ONE_SIDE = "size_stratified_one_side"
-BOTH_SIDES = "size_stratified_both_sides"
-# Every rule implemented here. A config naming anything else is refused with this list, so a reader
-# learns the options from the error rather than from the source.
-MATCH = (ONE_SIDE, BOTH_SIDES)
 SUBTRACT_ON = "key_flat"
 # The pair columns U carries, in output order.
 SIDES = (("a", "key_a_stereo", "key_a_flat"), ("b", "key_b_stereo", "key_b_flat"))
-# ``n_draws`` is int16. A both-sides draw concentrates more mass on popular x popular pairs, so the
-# ceiling is nearer than it is for the anchored rule, and a silent wrap would be invisible.
+# ``n_draws`` is int16: popular x popular pairs are drawn repeatedly, and a silent wrap would be
+# invisible.
 MAX_DRAWS = int(np.iinfo(np.int16).max)
-
-
-@dataclass(frozen=True)
-class UnlabeledConfig:
-    """The choices stage U reads from ``configs/models/<stem>.yml``.
-
-    Attributes:
-        k: Counter-pairs drawn per positive pair. It *is* the P:U ratio, because the marginals are
-            matched; there is no second knob.
-        seed: The first draw's stream; draw ``i`` uses ``seed + i``, stamped on the report so a
-            run is reproducible from it.
-        draws: Independent draws of U (ADR 047 item 3: eight, ranked by mean rank downstream).
-        size_bins: Quantile bins of ``n_heavy_atoms``, cut over the distinct P substrates of each
-            role. A replacement comes from the bin of the substrate it replaces.
-        p_width: The ``family`` of the positives to read; ``"all"`` is the class width (ADR 008
-            item 8).
-        subtract_p_on: ``"key_flat"``. The fingerprints are chirality-blind and isotope-blind, so
-            two stereo variants are one input to the model and a drawn pair that is a positive
-            under another drawing is a positive. Any other value raises: subtracting on stereo
-            keys is not implemented, and a config that asked for it used to run and subtract on
-            flat keys anyway.
-        match: The sampling rule, one of ``MATCH``. ``size_stratified_one_side`` is the production
-            rule; ``size_stratified_both_sides`` exists only for the anchor ablation and is not a
-            candidate for production. Anything else raises, listing both, rather than falling back.
-        gate_rank_auc_tolerance: How far the rank-AUC of one side's raw P frequency may sit from
-            0.5 before the run is refused.
-        gate_marginal_tv_multiple: How many times the simulated null a role's P-to-U total
-            variation may reach. The null is the distance a **perfect** sampler shows from sampling
-            noise alone, so the gate scales with the data instead of with one dataset; an absolute
-            threshold reads 0.053 on this P and 0.105 on a 40-pair fixture drawn correctly.
-        gate_null_draws: Multinomials used to estimate that null; its 99th percentile is the floor.
-            Both are the gate of ADR 017, and the stage raises past them: a check that reports and
-            continues is not a check.
-    """
-
-    k: int
-    seed: int
-    draws: int
-    size_bins: int
-    p_width: str
-    subtract_p_on: str
-    match: str
-    gate_rank_auc_tolerance: float
-    gate_marginal_tv_multiple: float
-    gate_null_draws: int
-
-
-def load_unlabeled_config(path: Path) -> UnlabeledConfig:
-    """Read a stage U YAML; a missing or wrongly typed key raises ValueError naming the file."""
-    config = yaml.safe_load(path.read_text(encoding="utf-8"))
-    try:
-        return UnlabeledConfig(
-            k=int(config["k"]),
-            seed=int(config["seed"]),
-            draws=_at_least_one(config, "draws"),
-            size_bins=int(config["size_bins"]),
-            p_width=str(config["p_width"]),
-            subtract_p_on=str(config["subtract_p_on"]),
-            match=str(config["match"]),
-            gate_rank_auc_tolerance=_positive(config, "gate_rank_auc_tolerance"),
-            gate_marginal_tv_multiple=_positive(config, "gate_marginal_tv_multiple"),
-            gate_null_draws=int(config["gate_null_draws"]),
-        )
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"{path} is not a stage U config: {error}") from error
-
-
-def _at_least_one(config: dict[str, object], key: str) -> int:
-    """A count from the config that must be 1 or more; zero draws would write an empty stage."""
-    value = config[key]
-    # A YAML 7.9 or true would otherwise become 7 or 1 draws without a word.
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise TypeError(f"{key} must be an integer, not {value!r}")
-    if value < 1:
-        raise ValueError(f"{key} must be at least 1, not {value}")
-    return value
-
-
-def _positive(config: dict[str, object], key: str) -> float:
-    """A gate tolerance from the config; zero or negative would reject every run with a confusing
-    error, so it is refused where it is read rather than where it bites."""
-    value = float(config[key])  # type: ignore[arg-type]
-    if value <= 0:
-        raise ValueError(f"{key} must be positive, not {value}")
-    return value
 
 
 def substrate_sizes(positives: pd.DataFrame) -> pd.DataFrame:
@@ -200,16 +108,16 @@ def unlabeled_pairs(
             ``substrates``; ``reported`` does not contain every positive; or a role's sizes cannot
             be binned.
     """
-    if config.match not in MATCH:
+    if config.match != ONE_SIDE:
         raise ValueError(
-            f"match {config.match!r} is not implemented; expected one of {sorted(MATCH)}"
+            f"match {config.match!r} is not implemented; expected {ONE_SIDE!r}"
         )
     if config.subtract_p_on != SUBTRACT_ON:
         raise ValueError(
             f"subtract_p_on {config.subtract_p_on!r} is not implemented; "
             f"expected {SUBTRACT_ON!r}"
         )
-    kept = positives[positives["family"] == config.p_width]
+    kept = at_width(positives, config.p_width)
     versions = sorted(set(kept["std_version"]))
     if len(versions) > 1:
         raise ValueError(f"the positives mix std_version values {versions}")
@@ -261,12 +169,9 @@ def _draw_pairs(
     rejects: list[tuple[str, str]] = []
     acids = kept["key_a_stereo"].to_numpy()
     amines = kept["key_b_stereo"].to_numpy()
-    unanchored = config.match == BOTH_SIDES
     for row in range(len(kept)):
         for draw in range(config.k):
-            pair = _counter_pair(
-                acids[row], amines[row], pools, draw, unanchored, generator
-            )
+            pair = _counter_pair(acids[row], amines[row], pools, draw, generator)
             target = (
                 rejects if (flat["a"][pair[0]], flat["b"][pair[1]]) in known else drawn
             )
@@ -279,19 +184,13 @@ def _counter_pair(
     amine: str,
     pools: dict[str, dict[str, tuple[np.ndarray, np.ndarray]]],
     draw: int,
-    unanchored: bool,
     generator: np.random.Generator,
 ) -> tuple[str, str]:
     """The pair drawn against one template pair on draw number ``draw``.
 
-    Anchored: half the draws perturb the amine and half the acid, so each anchor keeps its own
-    frequency exactly and the other side is replaced within its size bin. Unanchored: both sides are
-    replaced on every draw, each from the decile of the side it replaces, so the template contributes
-    its two deciles and nothing else. The acid is drawn before the amine in the unanchored branch,
-    which is the order the seeded runs in the journal were produced in.
+    Half the draws perturb the amine and half the acid, so each anchor keeps its own frequency
+    exactly and the other side is replaced within its size bin.
     """
-    if unanchored:
-        return (_draw(pools["a"], acid, generator), _draw(pools["b"], amine, generator))
     if draw % 2 == 0:
         return (acid, _draw(pools["b"], amine, generator))
     return (_draw(pools["a"], acid, generator), amine)

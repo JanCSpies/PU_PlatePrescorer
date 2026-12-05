@@ -24,13 +24,9 @@ import pyarrow as pa
 
 from platepu.classify.engine import load_class
 from platepu.io import write_report, write_table
-from platepu.positives.unlabeled import (
-    SIDES,
-    UnlabeledConfig,
-    load_unlabeled_config,
-    substrate_sizes,
-    unlabeled_pairs,
-)
+from platepu.positives.unlabeled import SIDES, substrate_sizes, unlabeled_pairs
+from platepu.positives.unlabeled_config import UnlabeledConfig, load_unlabeled_config
+from platepu.positives.width import at_width, check_p_width, declared_families
 
 SIDE_KEYS = tuple(key for _, key, _ in SIDES)
 Draw = tuple[pd.DataFrame, pd.DataFrame, dict[str, object]]
@@ -185,7 +181,7 @@ def one_draw(
             f"draw {i}: all {len(rejected)} draws were reported pairs, U is empty; "
             "nothing was written"
         )
-    width = positives[positives["family"] == config.p_width]
+    width = at_width(positives, config.p_width)
     gate = {
         role: marginals(width, unlabeled, key, settings)
         for role, key in zip(roles, SIDE_KEYS, strict=True)
@@ -274,6 +270,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     start = time.perf_counter()
     config = load_unlabeled_config(args.config)
+    check_p_width(
+        config.p_width, declared_families(Path(f"configs/classes/{args.name}.yml"))
+    )
     out = args.root / "unlabeled" / args.name
     refuse_existing(out, args.config.stem)
     rule = load_class(Path("configs/classes") / f"{args.name}.yml")
@@ -283,7 +282,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # Every reported pair, not only P: since the yield cut-off most reported pairs are not
     # positives, and drawing one of them as unlabeled would seed U with known reactions.
     reported = pd.read_parquet(folder / "reported.parquet")
-    width = positives[positives["family"] == config.p_width]
+    width = at_width(positives, config.p_width)
     inputs = DrawInputs(positives, reported, substrate_sizes(width))
     draws = [one_draw(inputs, config, roles, i) for i in range(config.draws)]
 

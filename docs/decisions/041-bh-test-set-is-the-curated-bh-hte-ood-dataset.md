@@ -1,6 +1,7 @@
 # 041 — The Buchwald–Hartwig test set is JnJ25 from the curated bh-hte-ood dataset
 
 - **Status:** Accepted, 2026-11-18 by Luka
+- **Superseded by:** 055 (JnJ25 is no longer the BH test set: its substrates do not move in the literature's chemical space, so Buchwald-Hartwig has no test set) and 054 in part (its point 5, the DOI guard, removed 2026-12-05)
 - **Replaces:** HiTEA as the held-out BH test (CLAUDE.md §1, `docs/design/rebuild.md` step 10).
   No accepted ADR named HiTEA, so nothing is superseded.
 
