@@ -3,6 +3,91 @@
 Status: accepted 2026-10-09 (ADR 003, `docs/decisions/003-pu-model-amide-hatu.md`); remaining open
 items are marked **[open]**.
 
+> **Retired on 2026-12-04, on Luka's decision of that day** (the dead-code survey
+> `scratch/cleanup_survey_claude.md`, sections 2a to 2c). None of the following was reached by any
+> command that produced a table of the current tree — 906 stage reports were checked. Everything
+> listed here is in git history at commit `966825c`, which is the last commit that contained it.
+> The ADRs that cite these files are Accepted and are **not** rewritten (CLAUDE.md §8); this note is
+> the record, and the tenses below are corrected where the text would otherwise read as present.
+>
+> - **The Chemlex family split**: `src/platepu/benchmarks/split.py` (`family_split`),
+>   `scripts/benchmark_split.py`, `tests/test_benchmark_split.py`,
+>   `tests/test_benchmark_split_script.py`. Stage `benchmark_split` never ran in the current tree and
+>   nothing read its `validation.parquet` / `test.parquet`; ADR 046 made AIChemEco the amide
+>   validation set and `score/sets.py` reads the labels directly. Cited by ADR 008 and ADR 009.
+>   **What is lost:** `family_split`'s seal rule — it raised when no row of the split column equalled
+>   `test`, and `scripts/benchmark_split.py` aborted when the two sides shared one substrate. The
+>   single Chemlex test read of ADR 041 has no reader yet, so if that rule is wanted again it must be
+>   rebuilt inside stage E rather than recovered by habit.
+> - **The pair K-NN probe**: `src/platepu/score/pair_knn.py`, `tests/test_pair_knn.py`, and the three
+>   October count scripts that were its only callers — `scripts/counts/count_anchor_ablation.py`,
+>   `count_block_ladder.py`, `count_pipeline_control.py`. Cited by ADR 020, ADR 021 and ADR 023; the
+>   numbers they produced (0.6843 anchored against 0.6867; 0.859 / 0.879 for the pipeline control;
+>   ADR 020's block ladder) stay in those records and in `LAB_JOURNAL.md`. ADR 021 listed the three as
+>   publishable, so republishing them means restoring them from `966825c`, not rewriting them.
+> - **B3, `additive_scores`** in `src/platepu/score/baselines.py`, and the B3 half of
+>   `tests/test_score_baselines.py` and `tests/test_score_baselines_oracle.py`. B3 never ran at full
+>   scale (ADR 051 item 7) and did not differ from B2. The name `B3` stays in `NOT_RUN`, so a config
+>   that lists it is still refused by its own name.
+> - **The six October S2 model configs**: `configs/models/pu_spy_morgan.yml`,
+>   `pu_spy_morgan_centre.yml`, `pu_score_spy_morgan.yml`, `pu_score_spy_morgan_centre.yml`,
+>   `pu_score_naive_morgan.yml`, `pu_score_naive_morgan_centre.yml`. ADR 030 moved the primary block
+>   to `morgan_near`; no run of the current tree used these. Cited by ADR 027 and ADR 028. The
+>   October `morgan` / `morgan_centre` S2 results are reproducible only from `966825c`.
+> - **`configs/models/unlabeled_both_sides_k10.yml`**, the anchor ablation's both-sides draw rule.
+>   Only the October ablation used it. `tests/test_unlabeled_literature.py` no longer parametrises
+>   over it.
+> - **Four unused names**: `MORGAN_CENTRE` (`score/baselines.py`), `CLASSIFIED_SCHEMA`
+>   (`classify/engine.py`, also dropped from its `__all__`), `STANDARDISED_SCHEMA`
+>   (`standardise/table.py`) and `read_cache` (`reactions/mapping.py`, test-only). The
+>   `classified_schema(ids)` and `standardised_schema(ids)` functions they called are live and
+>   untouched; `cache_parts` is live and untouched.
+>
+> **Not retired, and why.** The `bh-mol-v1` branch of `BHStandardiser` and of `substrate_policy`
+> stays: ADR 045 replaced it with `bh-mol-v2` but records that `bh-mol-v1` is the `std_version`
+> written into every BH table that already exists, and the branch is the live refusal path for a
+> multi-fragment SMILES that v2 falls back to. `ResolvedMetadata.held` stays: it is the active guard
+> that raises `held document: content was not opened`, pinned by `tests/test_bh.py`.
+> `evaluation_lineage_flag` stays because `ResolvedBatch.evidence`, which carries it, was not retired.
+> The licence value `noncommercial` stays: `ingest/chemlex.py` stamps it and `io.LICENCE_PRECEDENCE`
+> ranks it (ADR 009).
+
+> **Retired on 2026-12-05, on Luka's decision of that day.** The project is now data preparation, the
+> spy PU method, and the transfer to the group's lab inventory, ending in a ranked candidate list
+> for a plate. Model comparison, the baselines, stage E and the validation benchmarks are out. The
+> full record of what changed in the code is `scratch/prune_docs_20261205/CHANGELOG.md`; the
+> 61 deleted files are in `scratch/prune_docs_20261205/deleted.txt`. Nothing was committed when
+> this was written, so the last commit that still holds all of it is `966825c`.
+>
+> The rule I applied to the benchmarks: **a test set stays only if its data moves largely in the
+> same chemical space as the literature corpus.** I measured it as nearest-neighbour Tanimoto on
+> Morgan r=2, 2048 bits, against P, with 1,000 random P substrates against the rest of P as the
+> control (`scratch/chemspace_20261205/`, cluster job 503389):
+>
+> | set | share already in P (exact) | share with NN >= 0.6 | P-vs-P control |
+> |---|---|---|---|
+> | Chemlex acid | 59.6 % | 0.862 | 0.745 |
+> | Chemlex amine | 26.7 % | 0.394 | 0.695 |
+> | JACS.25, JnJ25 | 6-12 % | 0.18-0.24 | - |
+> | AIChemEco | 96 % | - | - |
+> | the inventory | closest of all | - | - |
+>
+> Chemlex stays, as the amide test set. JnJ25 and JACS.25 go. AIChemEco goes: 96 % of it is already
+> in P, so it measures nothing new. **Buchwald-Hartwig has no test set at all.**
+>
+> What this file still describes as current, after the corrections below: stage F (one fingerprint
+> and the size), stage U (one sampling rule), stage S with **one arm** (`ARM = "pair_hgb_spy"`),
+> **one fingerprint block** (`morgan_near`) and **one scored set** (`library`). What it keeps only as
+> the record of an agreement, each marked `Retired 2026-12-05` at the head of its section: the
+> baseline ladder S1, the naive arm, the size control G, stage E, the anchor ablation, the
+> validation set, and the Setting-4 protocol. Numbers in those sections were measured when they
+> were written and **have not been re-measured**.
+>
+> **Not built, and not to be read as built:** the candidate-list stage. **Not done:** the cluster
+> re-run from stage 7a. The stage F schema changed, so `features_sha256` changed, and F, S2a x 8,
+> S2b x 8 and S2c must all run again per class. (The `anionic_substrate` library rule WAS built on
+> 2026-12-05, ADR 057.)
+
 ## Question and setting
 
 Which acid × amine pairs from our lab inventory work under HATU + DIPEA + DMF? I want a ranking of
@@ -13,7 +98,8 @@ wells.
   HATU, DIPEA and DMF, after the class filters (`docs/design/rebuild.md`, stage 7a). Size: from the full
   ORDerly run (expected ~1,000–1,500 pairs).
 - **Unlabeled U:** acid × amine pairs of the lab inventory, 529 × 538 ≈ 285 k, minus pairs in P.
-- **Validation (redefined 2026-10-22):** every labelled Chemlex row in the HATU family whose acid and
+- **Validation (redefined 2026-10-22; retired 2026-12-05, no validation set is a model input any
+  more, see "Validation set" below):** every labelled Chemlex row in the HATU family whose acid and
   whose amine appear nowhere in the test side, excluded on the flat (stereo-agnostic) InChIKey:
   2,615 reactions, 29.14 % positive. It used to be Chemlex's own `both_unseen == "train"` side alone
   (1,725 reactions, 32.8 % positive, 53 amines); that side shared 5 acids and 1 amine with the test
@@ -27,26 +113,44 @@ are. Each writes a table, a report and, where rows can be dropped, a rejected ta
 
 | step | code | reads | writes | verified by |
 |---|---|---|---|---|
-| lab library | `library/inventory.py`, `scripts/library.py` | the inventory export (xlsx, header on row 3; internal) and the class YAML | `private/library/<class>.parquet`: one row per compound (by `key_stereo`) with its role, containers, name, CAS; `.rejected.parquet` per container: `no_smiles`, `unparsable`, `neutralise_failed`, `no_inchikey`, `no_role`, `both_roles`, `multiple_groups` | `tests/test_library.py`; full export 10,212 containers → 529 acids, 538 amines |
+| lab library | `library/inventory.py`, `scripts/library.py` | the inventory export (xlsx, header on row 3; internal) and the class YAML | `private/library/<class>.parquet`: one row per compound (by `key_stereo`) with its role, containers, name, CAS; `.rejected.parquet` per container: `no_smiles`, `unparsable`, `neutralise_failed`, `fragment_ambiguous`, `no_inchikey`, `metal_salt` (ADR 045, 48 amide containers counted 2026-12-04), `anionic_substrate` (ADR 057, 89 containers counted 2026-12-05), `no_role`, `both_roles`, `multiple_groups`, `test_substrate` (ADR 047 item 2) | `tests/test_library.py`; full export 10,212 containers → 529 acids, 538 amines (October count, not re-measured). Since 2026-12-05 `library_table(inventory, rule, std, test_keys)` has no `in_validation` column and refuses `test_keys` that does not name exactly the class's roles; `scripts/library.py --test` is **required for a class that has a test set and refused for one that has none**, decided by `io.class_test_benchmarks` from `configs/benchmarks/*.yml` and never by the operator's word (data-guardian BLOCK, 2026-12-05) |
 | unlabeled U (October; **retired 2026-12-01**, ADR 051 item 6, kept at `dccab9c`; replaced by `library/pairs.py` and the stage S1 overlap report) | `library/unlabeled.py`, `scripts/unlabeled.py` | the library, the positives, the benchmark validation set | `private/unlabeled/<class>/<family>.parquet`: every role-A × role-B library pair not in P of the family (by stereo keys); report: overlap of lab and validation substrates with P (flat keys) | `tests/test_unlabeled.py`; 284,600 pairs, 2 lab pairs in P against the rebuilt P of 2026-10-29 (284,595 and 7 before it) |
 | U literature | `positives/unlabeled.py`, `scripts/unlabeled_literature.py` | the positives at `family = "all"`, the U config | `unlabeled/<class>/<config>.parquet`: one row per drawn counter-pair, one side replaced from the same heavy-atom decile, P subtracted on flat pair keys | `tests/test_unlabeled_literature.py`; the joint size probe at ~0.5 against a uniform-U control |
 | S2a reliable negatives | `score/pu.py`, `scripts/score_pu.py` | features, positives, U, the S2 config | `pu/<class>/<config>.negatives.parquet`: one row per U pair and per spy, with its spy score and whether it is a reliable negative | `tests/test_score_pu.py`; realised spy recall equals the configured 0.95 |
-| S2b PU scores | `score/pu_scores.py`, `scripts/score_pu_scores.py` (written and run on all six configurations, 2026-11-02) | features, positives, the S2a negatives, the validation pairs, the inventory grid | the stage S score layout, one row per (model, feature block, scored pair) | two runs identical; B2 and B8 reproduce from the shared pair assembly |
-| validation / test | `benchmarks/split.py`, `scripts/benchmark_split.py` | `private/benchmarks/<name>/labels.parquet`, the family from the class YAML | `private/benchmarks/<name>/<family>/validation.parquet` and `test.parquet` (split `test`); labelled reactions in the family only (`in_family`); the report records `shared_acids` and `shared_amines` | `tests/test_benchmark_split.py`; Chemlex HATU_DIPEA_DMF 2,615 / 1,313, 0 shared acids, 0 shared amines (flat keys) |
+| S2b PU scores | `score/pu_scores.py`, `scripts/score_pu_scores.py` (written and run on all six configurations, 2026-11-02) | features, positives, the S2a negatives, the library cross product (the validation pairs were a third input until 2026-12-05) | the stage S score layout, one row per (arm, feature block, scored pair); since 2026-12-05 the scored set is the library cross product only, and the validation pairs are gone | two runs identical (the B2 and B8 reproduction went with the baselines) |
+| validation / test (**retired 2026-12-04**, kept at `966825c`; ADR 046 made AIChemEco the amide validation set and `score/sets.py` read the labels directly; **the validation set itself retired 2026-12-05**, `ingest/aichemeco.py`, `ingest/bh_hte.py` and their configs are deleted; `configs/benchmarks/chemlex.yml`, the amide test set, is the only benchmark left) | `benchmarks/split.py`, `scripts/benchmark_split.py` | `private/benchmarks/<name>/labels.parquet`, the family from the class YAML | `private/benchmarks/<name>/<family>/validation.parquet` and `test.parquet` (split `test`); labelled reactions in the family only (`in_family`); the report records `shared_acids` and `shared_amines` | `tests/test_benchmark_split.py`; Chemlex HATU_DIPEA_DMF 2,615 / 1,313, 0 shared acids, 0 shared amines (flat keys) |
 
 ### Validation set (redefined 2026-10-22)
 
-The reasoning is in the module docstring of `src/platepu/benchmarks/split.py`. The fingerprints are
+**Retired 2026-12-05.** No validation set is a model input any more. My rule: a test set stays only
+if its data moves largely in the same chemical space as the literature corpus. AIChemEco fails it:
+96 % of it is already in P, so it measures nothing new (table at the head of this file; command and
+cluster job there too). JnJ25 and JACS.25 fail it as well (6-12 % exact overlap with P, NN >= 0.6 for
+0.18-0.24). Chemlex passes and stays, as the amide **test** set, read once (ADR 041). The Chemlex
+validation split described below is older still and went on 2026-12-04. Stage F and the library
+detached the validation input the same day, after I measured that no key it shares with P or the
+library carries a second SMILES, so no kept substrate's representative SMILES or fingerprint
+changed. The section below is the record of the 2026-10-22 redefinition.
+
+The reasoning was in the module docstring of `src/platepu/benchmarks/split.py` (retired 2026-12-04,
+kept at `966825c`; see the note at the top of this file). The fingerprints are
 chirality-blind, so two stereoisomers carry the identical feature vector. A substrate that is in the
 test side as one stereoisomer and in validation as another is therefore a leak. Validation is every
 labelled row of the family whose acid and whose amine are absent from the test side, compared on the
 flat key.
 
+**Retired 2026-12-05.** The two positive rates in this table and in the bullet above (29.14 % and
+32.8 %) are shares of Chemlex labels, measured in October over the rows Chemlex's own split calls
+non-test. Since ADR 055 the whole Chemlex table is our one test set and ADR 061 forbids a statistic
+of any of its labels before the single pre-registered read, so the stage report no longer writes
+them and they are **not re-measured**. They stay here as the record of what the retired validation
+layer was.
+
 | quantity | value |
 |---|---|
 | labelled rows read in | 8,883 |
 | validation reactions | 2,615 |
-| validation positive rate | 29.14 % |
+| validation positive rate | 29.14 % (retired, see the note above) |
 | test reactions | 1,313 (unchanged) |
 | validation acids | 95 stereo keys, 94 flat |
 | validation amines | 113 stereo keys, 112 flat |
@@ -58,6 +162,9 @@ collapse to a single feature vector. The old validation set (53 amines) is not a
 150 of its rows carried a stereoisomer of a test substrate (5 acids, 1 amine) and are gone.
 
     uv run python scripts/benchmark_split.py chemlex amide_coupling HATU_DIPEA_DMF ~/University/Phd/Dataset/Datasets/derived_samples
+
+That command produced the counts above. It no longer runs: the script was retired on 2026-12-04 and
+is in git history at `966825c`.
 
 Inventory-derived tables (library, its rejected containers, U) carry `licence = "internal"`, so
 `write_table` refuses them outside `private/` (ADR 004, 2026-10-20). Chemlex-derived tables carry
@@ -110,6 +217,13 @@ classifier can learn "literature-like vs inventory-like" instead of reactivity. 
 
 ## Plan
 
+**Retired 2026-12-05, except one line of it.** What is built from this plan is the spy arm of M1
+item 2, as `ARM = "pair_hgb_spy"`. M0 (the baselines) went with the S1 stack, and the M2 checks
+and the Chemlex-validation evaluation went with stage E and the validation benchmarks. The plan is
+kept as the record of the 2026-10-09 agreement. Chemlex is still the amide test set, read once.
+M2 item 4 (the inventory as U) was already replaced by ADR 008 item 4: U is built from the
+literature.
+
 **M0 — baselines** (no PU):
 1. random;
 2. substrate popularity: acid count × amine count in literature amide couplings (all ORDerly couplings,
@@ -153,6 +267,12 @@ separate.
 
 ## Stages of the prototype (accepted 2026-10-20, ADR 006)
 
+**Retired 2026-12-05 for two of the three rows.** Stage E is gone entirely (it was the only reader of
+a validation label, and the validation set is gone). Stage S no longer has baselines B0 to B8; it
+has the PU models, one arm, scoring the library. Stage F no longer reads a validation input and no
+longer writes descriptors; its live description is "Stage F — features" below. The table is
+the October agreement, kept as written.
+
 Each stage reads tables and writes one table, a report and, where rows can drop, a rejected table.
 Nothing reads the Chemlex test side.
 
@@ -171,21 +291,24 @@ Carries out ADR 006, item 2. Counted first (`scratch/count_f_features.py`, `scra
 **Code.** `src/platepu/features/substrate.py`, `scripts/features.py`. `features` imports `classify`
 only; nothing earlier imports it, stage S will.
 
-**Inputs.** *(The validation input and the distance below are superseded by "Stage F at full scale",
-2026-11-30: the set is named and only its scored rows are read.)* Positives (every family; HATU is a
-subset of `all`), the library, and the validation set
-(never `test.parquet`, and the script refuses any file not named `validation.parquet`; test
-substrates get the same code at the final evaluation). Only the open positives
-(`<root>/positives/`) are read for now. When Pistachio is used, F must also read
-`private/positives/`. Every input carries
-`std_version`. Positives, library and benchmark measurements were changed on 2026-10-21 so it reaches
-this stage. Mixed values stop the run.
+**Corrected 2026-12-05.** The inputs, output and column list below describe today's stage F. What
+the October text said about the validation input, the three fingerprints, the ten descriptors and the
+subclass is retired where it appears further down, each with its own line.
+
+**Inputs.** Two: the positives (every family; HATU is a subset of `all`; `<root>/positives/<class>/positives.parquet`)
+and the library (`<root>/private/library/<class>.parquet`). The command takes the class name and the
+root, nothing else: `uv run python scripts/features.py <class> <root>`. `--validation` is gone. There is no
+`private/positives/` split any more (ADR 040). Every input carries `std_version`; mixed values stop
+the run.
 
 **Output.** One table, `<root>/private/features/<class>/substrates.parquet`, plus `.report.json`. It is
-under `private/` because it holds library rows (ADR 004). There is one row per `key_stereo`
-(counted 2026-10-21: 11,787 acids, 10,204 amines; after the validation set grew, 2026-10-22: 22,050 rows,
-11,796 acids and 10,254 amines, no duplicate `(key_stereo, role)`, no null descriptor, and 100 % key
-coverage on validation, inventory and P at both widths).
+under `private/` because it holds library rows (ADR 004). There is one row per `key_stereo`, no
+duplicate `(key_stereo, role)`. Row counts at full scale are in "Stage F at full scale" below
+(96,342 amide, 16,637 BH, counted 2026-11-30, **with the validation set as a third input**; the
+validation keys are gone from the union now, so today's counts are lower and I have not re-counted
+them). The numbers wait for the cluster re-run.
+
+The columns are `features/substrate.py::TABLE_COLUMNS`, **eleven, in this order**:
 
 | column | type | meaning |
 |---|---|---|
@@ -193,12 +316,22 @@ coverage on validation, inventory and P at both widths).
 | `n_smiles` | int16 | distinct SMILES seen for the key (2 for the tautomer pairs, rule 3) |
 | `std_version` | string | one value |
 | `licence` | string | `internal` if in the library, else `licensed` if any positive is, else `open` (Chemlex is `open` from stage 1) |
-| `in_positives`, `in_library`, `in_validation` | bool | where the key was seen (for M2's adversarial validation) |
-| `morgan` | `fixed_size_list<uint8>[2048]` | Morgan counts, radius 2, no chirality (counted max 51) |
-| `morgan_centre` | `fixed_size_list<uint8>[2048]` | the same fingerprint rooted at the reacting atom (added 2026-10-22) |
-| `morgan_near` | `fixed_size_list<uint8>[2048]` | the same fingerprint rooted at every atom within `distance` bonds of the reacting atom (added 2026-11-02) |
-| 10 descriptors | int16 | below |
-| `subclass` | string | role subclass; null for a role without subclasses |
+| `in_positives`, `in_library` | bool | where the key was seen; the report's overlaps and the pair counts read them |
+| `n_heavy_atoms` | int | heavy atoms of the substrate. Not a model input: size alone separates literature substrates from lab ones at about 0.67 (ADR 012 item 2), so it is kept for reporting and for stage U's check that sizes match. Written by `heavy_atom_count`, the one function stage U uses too |
+| `morgan_near` | `fixed_size_list<uint8>[2048]` | Morgan counts, radius 2, no chirality, rooted on every atom within `distance` bonds of the reacting atom; the model's one feature block |
+
+Gone on 2026-12-05: `morgan`, `morgan_centre`, `subclass`, `in_validation` and the nine descriptors
+(`centre_in_ring`, `n_alpha`, `alpha_n_aromatic`, `alpha_n_in_ring`, `alpha_max_heavy_degree`,
+`alpha_sum_heavy_degree`, `n_heavy_at_2_bonds`, `n_heavy_at_3_bonds`, `n_ewg_on_ring`).
+`features/blocks.py` has `FINGERPRINT_BLOCKS = ("morgan_near",)` and nothing else; `FeatureConfig`
+has three fields (`near_radius`, `near_bits`, `near_distance`); `configs/features.yml` holds only the
+`morgan_near` block. The whole-molecule fingerprint requires its `roots` now (`_morgan` had a `None`
+default, which computed the removed column `morgan`).
+
+**Retired 2026-12-05: the descriptors, and `n_heavy_atoms` as a descriptor.** They were written for
+the baselines B4 to B7 and the within-class evaluation, which are gone, and the model never saw them
+(ADR 008 item 1). The text below is the 2026-10-21 agreement, kept readable. The 2026-10-21 table
+carried `n_heavy_atoms` among them; it stays as a column for the reason in the table above.
 
 **Descriptors.** These are generic: one function serves both roles. R is the molecule atom at the `:1`
 position of the role SMARTS. G is every atom of that match (acid: C, =O, OH; amine: N). The alpha atoms
@@ -227,6 +360,13 @@ a ring carbonyl, which succeed in 2.6 % of reactions against 21.7 % for the othe
 table because the chemistry is settled (Hammett rho -2.1 to -2.5 for aniline acylation) and about 10 % of
 the lab amines carry such a group, not because validation shows it.
 
+**Retired 2026-12-05: `morgan_centre` and `morgan`.** Every shipped config fits `morgan_near`
+(ADR 030, ADR 050), so the whole-molecule and centre-only columns left the table with the block
+comparison they existed for. `morgan_centre` is `morgan_near` at distance 0, and a test still pins
+that against RDKit's `fromAtoms` (`test_near_at_distance_zero_is_rdkit_rooted_on_the_reacting_atom`).
+The counts below (480, 308, 459, 314) were measured on the October tables and **have not been
+re-measured**.
+
 **The fingerprint rooted at the reacting atom** (`morgan_centre`, added 2026-10-22). The same Morgan
 settings, but computed with RDKit's `fromAtoms=[R]`, so only the environments centred on the reacting
 atom are counted: at most radius + 1 bits. Measured over the full table on 2026-10-22: **480** distinct
@@ -250,7 +390,7 @@ sphere around its neighbour. An amine N is usually terminal, so its radius-2 env
 the full fingerprint and appears only here. The rooted column therefore adds information rather than
 only pointing at it.
 
-**A third block, `morgan_near`** (agreed 2026-11-02). It is the Morgan count fingerprint with the same
+**The one block that stays, `morgan_near`** (agreed 2026-11-02; the "third block" of the time). It is the Morgan count fingerprint with the same
 settings as the other two (radius 2, 2,048 bits, no chirality). Its roots are every atom within
 `distance` bonds of the reacting atom, and each root contributes its radius-2 environments.
 `morgan_centre` is the same construction at distance 0. At a distance beyond the molecule's diameter it
@@ -285,16 +425,21 @@ setting would break the bit-for-bit match between a large distance and `morgan`.
 the whole distance table comparable with the numbers already measured.
 
 Verification (tests written first; all 61 that were red are green on 2026-11-02, whole suite 765 passed,
-1 skipped, `ruff check .` and `mypy src` clean):
-- `morgan_near` at distance 0 equals `morgan_centre` exactly on every fixture.
-- Beyond the diameter it equals `morgan`.
+1 skipped, `ruff check .` and `mypy src` clean; that is the 2026-11-02 count, the 2026-12-05 suite
+is 1,509 passed, 1 skipped). The first two items were stated against the `morgan_centre` and `morgan`
+columns; those columns are gone, so `tests/test_features.py` now compares against RDKit
+called directly:
+- `morgan_near` at distance 0 equals the Morgan fingerprint rooted on the reacting atom alone, on every fixture.
+- Beyond the diameter it equals the whole-molecule Morgan fingerprint.
 - Containment holds from distance 1 upward.
 - The terminal-atom exception is pinned by name.
 - The uint8 count guard is unchanged.
 - A missing or non-integer `distance` raises `ValueError` naming the file.
 - The stage F table carries the column, and `block_matrix` returns it as an (n, 2048) float64 matrix.
 
-The rebuild, run 2026-11-02 at 14:52:
+The rebuild, run 2026-11-02 at 14:52. **Historical: this command no longer runs** (`--validation`
+was removed from `scripts/features.py` on 2026-12-05). Today's command is
+`uv run python scripts/features.py amide_coupling ~/University/Phd/Dataset/Datasets/derived`.
 
     uv run python scripts/features.py amide_coupling ~/University/Phd/Dataset/Datasets/derived \
         --validation ~/University/Phd/Dataset/Datasets/derived_samples/private/benchmarks/chemlex/HATU_DIPEA_DMF/validation.parquet
@@ -319,13 +464,17 @@ yield cut-off, which took the substrate table down with it. There is no feature 
 | `morgan_centre` | | unchanged, bit for bit |
 | `morgan_near` | absent | present, equal to neither |
 
-Mean set bits per substrate: `morgan_centre` 3.0, `morgan_near` 26.8, `morgan` 34.2. These can be
-reproduced against the table as it stands:
+Mean set bits per substrate: `morgan_centre` 3.0, `morgan_near` 26.8, `morgan` 34.2. These were
+reproduced against the October table. **Historical: the command below now raises `KeyError` on
+`morgan_centre`** (the column is gone), and the 3.0 and 34.2 cannot be regenerated from a table of
+today's stage F. The `morgan_near` figure is in every stage F report as `morgan_near.mean_nonzero_bits`
+(the stage report's own record, not re-measured since the schema change):
 
     uv run python -c "import numpy as np, pandas as pd; d = pd.read_parquet('~/University/Phd/Dataset/Datasets/derived/private/features/amide_coupling/substrates.parquet'); print({b: round(float((np.stack([np.asarray(v) for v in d[b]]) > 0).sum(1).mean()), 1) for b in ('morgan_centre', 'morgan_near', 'morgan')})"
 
-The 26.8 is also the value the d = 6 row reports in the seven-block table that ADR 030's rule was applied
-to:
+The 26.8 is also the value the d = 6 row reported in the seven-block table that ADR 030's rule was applied
+to. **Historical: `scripts/counts/count_centre_distance.py` was deleted on 2026-12-05** (last at
+`966825c`); the command was
 
     uv run python scripts/counts/count_centre_distance.py ~/University/Phd/Dataset/Datasets
 
@@ -336,6 +485,12 @@ Consequence: the feature table is rebuilt, and stages S2a and S2b are re-run und
 figure measured under `morgan_centre` for a fitted model is superseded for the primary line. That
 includes the 15,250 reliable negatives of the first S2a run and the four S2b score tables of 2026-11-02.
 They are kept and reported, not deleted, because the comparison across blocks is part of the result.
+
+**Retired 2026-12-05: subclasses.** `Subclass`, `ClassRule.subclasses_a/b`, `_subclasses`,
+`groups.subclass_of` and the amine `subclasses:` block of `configs/classes/amide_coupling.yml` are
+deleted, and the `subclass` column with them. Only baseline B4 and ADR 007's within-class evaluation
+ever read them, and both are gone. A new class never needed to write a taxonomy, and still does not.
+The numbers below (821 of 9,973, 0.707 to 0.713) were measured in October and are not re-measured.
 
 **Subclasses.** The class YAML key `roles.<role>.subclasses` is an ordered list of `{name, smarts}`. Each
 SMARTS marks the reacting atom `:1`, and a subclass counts only when that atom is R; the first match wins
@@ -377,26 +532,39 @@ one-hot encode `a_subclass`; a null column encoded silently would be a bug.
    wrote wrong structures (indoline-2-carboxylate became an indole hemi-orthoester). It also took the
    amine role from 23 positive amines, all for 29 keys.
 
-**Verification.** Tests in `tests/test_features.py` use hand-checked open SMILES. A full run must
-reproduce the counts above, and two runs must give equal tables. A grid image of 20 open,
-positives-only substrates with R and A highlighted is saved next to the table as
+**Verification.** Tests in `tests/test_features.py` use hand-checked open SMILES. Two runs must give
+equal tables. A full run must reproduce the key counts of "Stage F at full scale" once the cluster
+re-run has happened (it has not; the October counts quoted above are history). A grid image of 20 open,
+positives-only substrates with R highlighted is saved next to the table as
 `substrates.grid.png`. It is drawn by `scratch/grid_features.py`, a one-off check, not part of the
-stage.
+stage; it also drew the alpha atoms A, which no longer exist as a concept in the stage.
+Since 2026-12-05 the scoring steps also check the table itself, with `score/bound.py::check_feature_table`
+(see "Stage S at full scale").
 
-**Report.**
-- Rows in per input.
-- Per input and role: keys, subclass counts, and min / median / max of each descriptor (the
-  domain-shift record).
-- Per role: rows out, the overlaps between inputs, and the keys with several SMILES.
-- Morgan: max count, mean non-zero bits, and bits never set.
+**Report** (corrected 2026-12-05; `scripts/features.py::features_report`).
+- `rows_in` per input (positives, library); `rows_out` per role; `std_version`; `near_distance`, the
+  class's distance (scoring reads it back, see the guard).
+- `by_input`, per source and role: `{"keys": n, "n_heavy_atoms": [min, median, max]}`. The descriptor
+  ranges and the subclass counts are gone with their columns.
+- `overlaps`, per role: keys seen in both inputs (`positives_library`; the `positives_validation` and
+  `library_validation` counts left with the validation input).
+- `keys_with_several_smiles`: the tautomer keys of rule 3.
+- `morgan_near`: max count, mean non-zero bits, bits never set. The one fingerprint summary; the
+  summaries of `morgan` and `morgan_centre` are gone.
 
 ### Stage F at full scale (agreed with Luka 2026-11-30, ADR 050)
+
+**Corrected 2026-12-05.** Items 3, 4 and 7 and the run order of item 6 stand. Items 1, 2 and 5 are
+retired and the table is annotated, because the validation set left stage F (see below). The
+agreement itself is kept readable.
 
 The section above was built in October for amide alone, with a Chemlex split as the validation input.
 Since then three inputs have changed:
 - P comes from all sources.
 - The library is rebuilt from the group inventory export.
-- Each class has its own validation set (ADR 046): AIChemEco for amide, JACS.25 for BH.
+- Each class had its own validation set (ADR 046): AIChemEco for amide, JACS.25 for BH. **Retired
+  2026-12-05:** both are out of the pipeline (rule and measurement at the head of this file), and
+  stage F reads two inputs, P and the library.
 
 Two agents counted what F gets independently, and their counts agree on every figure
 (`scratch/stage_f_counts_20261130/{claude,codex}/memo.md`):
@@ -405,14 +573,16 @@ Two agents counted what F gets independently, and their counts agree on every fi
 |---|---:|---:|
 | P keys, role a / b (every family = family `all`) | 51,059 / 45,100 | 8,987 / 6,631 |
 | library keys a / b | 495 / 521 | 496 / 427 |
-| validation scored rows / all rows | 42,845 / 46,212 | 3,036 / 4,204 |
-| validation keys a / b, scored rows | 63 / 65 | 253 / 348 |
-| union keys = output rows | 96,342 | 16,637 |
+| validation scored rows / all rows (**history**, input retired 2026-12-05) | 42,845 / 46,212 | 3,036 / 4,204 |
+| validation keys a / b, scored rows (**history**) | 63 / 65 | 253 / 348 |
+| union keys = output rows (**with the validation keys**; today's union is smaller, not re-counted) | 96,342 | 16,637 |
 | feature failures on that union | 0 | 0 |
 | `std_version` | `2` | `bh-mol-v2` |
 | time, output | 107 s, 23 MB | about 21 s, 4 MB |
 
-1. **The validation set is named, not given as a path:** `--validation aichemeco` or `--validation jacs25`.
+1. **Retired 2026-12-05.** The validation set was a named input to F; it is not any more, and
+   `--validation` is gone from `scripts/features.py`. The reason and the check that nothing else
+   moved are in "Validation set" above. What the item said: **the validation set is named, not given as a path:** `--validation aichemeco` or `--validation jacs25`.
    - `platepu.io.benchmark_labels` resolves the name, the same function `scripts/library.py` uses.
    - The benchmark's YAML must say this class and `split: validation`, so a test set cannot be
      passed in.
@@ -420,7 +590,7 @@ Two agents counted what F gets independently, and their counts agree on every fi
      columns, `std_version`, `licence` and `scored`. The table's `label` column never enters the
      process; F used to read its validation file whole, and `scripts/counts/reproduce_scores.py`
      handed it a label-free copy to make up for that.
-2. **Only `scored` rows enter F.**
+2. **Retired 2026-12-05 with item 1.** **Only `scored` rows enter F.**
    - Fed every row, F stops on both classes. AIChemEco has 5 "amines" that are not amines (4 aryl
      sulfonamides and `CNOC`). JACS.25 has 53 electrophiles with two or three halides.
    - JACS.25 already writes `scored` (ADR 049). `scripts/benchmark.py` now writes it for AIChemEco
@@ -438,20 +608,22 @@ Two agents counted what F gets independently, and their counts agree on every fi
    - Amide was 6 on the October library. 5 clears the threshold by 0.9 points, and Luka chose the
      rule over the old number.
 4. **Positives and library are read as before.** P is read with every family; there is no
-   `private/positives/` split any more (ADR 040). Four BH electrophile descriptors are constant
-   (`centre_in_ring`, `n_alpha`, `alpha_n_aromatic`, `alpha_n_in_ring`). They stay in the table, as
-   the rule above says; S may drop them.
-5. **Report additions:** the validation name, the label table's path and sha256, its rows and its
+   `private/positives/` split any more (ADR 040). The remark here about four constant BH descriptors
+   is retired with the descriptors. What can still be constant is a bit of `morgan_near`: 4,093 of
+   4,096 concatenated columns were non-constant for BH, counted 2026-11-30 under the same block.
+5. **Retired 2026-12-05.** **Report additions:** the validation name, the label table's path and sha256, its rows and its
    scored rows, and the class's distance.
 6. **Run.** On Reaction:
    - Move the October amide table (`derived/private/features/amide_coupling/`) aside first.
      `write_table` overwrites, and the October table is the one every stage S figure so far was
      measured on.
-   - Rebuild the AIChemEco labels so they carry `scored`.
-   - Then run F for both classes.
+   - Rebuild the AIChemEco labels so they carry `scored`. (**Retired**: no validation labels.)
+   - Then run F for both classes. Because the schema changed on 2026-12-05, this run has to be
+     repeated on the cluster before any S run; the old table is refused by `check_feature_table`.
 7. **Leakage, reported only.** 2 of the 12 JnJ25 aryl halides are in BH P from other sources. That
    is the ADR 041 test-leakage report's business, not F's. It is reported and nothing is removed, as
-   the next subsection says for validation.
+   the next subsection says. **Retired 2026-12-05 for BH:** JnJ25 left the pipeline, BH has no test
+   set, and stage 7a reports no leakage count for it.
 
 ### The substrate overlap is reported and never removed (written down 2026-10-29)
 
@@ -465,9 +637,12 @@ The same sentence already governs stage U below ("Stage U must not … subtract 
 from U — that last would use Chemlex labels to build training data"). The overlap is counted, named
 in the report, and carried into the paper as a number.
 
-**What *is* enforced** is validation against **test**: validation is every labelled family row whose
+**What *was* enforced** was validation against **test**: validation is every labelled family row whose
 flat acid key and flat amine key are both absent from the test side, and `scripts/benchmark_split.py`
-aborts if the two sides share one substrate (0 shared acids, 0 shared amines). Substrates shared
+aborted if the two sides shared one substrate (0 shared acids, 0 shared amines). That script was
+retired on 2026-12-04 (`966825c`) and no code enforces the seal today; the reasoning below stands.
+Stage E, where I wrote that the rule would be rebuilt, is gone as well (2026-12-05), so the seal has
+to be rebuilt wherever the single Chemlex test read ends up being written; that reader does not exist yet. Substrates shared
 between P and validation are a different thing and are allowed: the task is a *pair*, no validation
 pair is in P, and a real plate reuses known building blocks in new combinations.
 
@@ -479,6 +654,18 @@ it and reported a count of pairs as a count of molecules:
 | stage F, `overlaps` | stereo | substrate keys | the family validation split |
 | stage P, `leak_pairs_one_side` / `leak_pairs_both_sides` | flat | **pairs** | every labelled Chemlex row, test side included |
 | `scripts/unlabeled.py` (retired, at `dccab9c`), `share` / `pair_groups` | flat | pairs | the family validation split |
+
+**What is counted today (corrected 2026-12-05).** Of the three rows, two are history:
+
+| where | status | what it counts now |
+|---|---|---|
+| stage F, `overlaps` | live, changed | stereo keys seen in P and in the library, per role (`positives_library`). The validation columns are gone with the input, so the "17 acids and 6 amines" below, which compared against the validation split, cannot be regenerated by today's stage F |
+| stage P, `leak_pairs_one_side` / `leak_pairs_both_sides` | live, changed | flat **pairs**, against the benchmark labels given with `--benchmark-labels`. That flag is required for a class that has a test set and refused for one that has not (`io.class_test_benchmarks` reads which classes have one from `configs/benchmarks/*.yml`, and refuses an answer it cannot derive). A class with no test set (BH) reports `benchmark_labels: []` and **no leakage count at all**, because a 0 would read as "checked, none found" |
+| `scripts/unlabeled.py` | history | retired 2026-12-01 (`dccab9c`); the S2b report counts the scored library pairs found in P and in U (`score/sets.py::pairs_found`) |
+
+The "split" row (stage F against the family validation split) and the inventory-U figures in the table
+below were measured in October against a validation set that no longer exists; they are the record
+of the trap, not numbers to cite. The rule stands: the overlap is reported and never removed.
 
 So stage F's 17 acids and 6 amines and stage P's 215 are answers to three different questions, and
 putting two of them in one sentence is a mistake. The stage P keys were `leak_substrate` and
@@ -511,7 +698,29 @@ in P from 7 to 2, because a smaller P subtracts less.
 
 ## Open questions
 
-1. **Decided 2026-10-21, reversed 2026-10-29:** P takes a 20 % yield cut-off
+**Rewritten 2026-12-05 to what is still open.** Four questions I reserved, none decided here:
+
+1. **The acid SMARTS:** whether to require a carbon on the acyl carbon.
+2. **B1:** whether it counts documents or distinct pairs. (I took this wording from my changelog of
+   2026-12-05; I have not re-derived from the code which B1 it is, and the popularity baseline of
+   that name was deleted the same day.)
+3. **Whether U's design is fair.** Stage U closes the two shortcuts it could name and measure
+   (popularity, size) and the rest are reported, not removed; whether that is enough is not settled.
+4. **The ORDerly leakage question: settled.** All 489 ORD datasets are monthly USPTO grant blocks,
+   1976-2016. Listed because it was reserved; it is closed.
+
+Also not done and not a question: the cluster re-run from stage 7a and the candidate-list stage.
+The `anionic_substrate` library rule is done (ADR 057): a container is refused when some fragment of
+its source SMILES carries a negative formal charge borne by its carbon and nitrogen in sum, which is
+89 of the 9,635 containers that have a SMILES, 15 of them in the amide frame and none in BH's. No
+compound loses either frame (amide 1,067 compounds, BH 933), because each of the five it touches
+still reaches the frame through an honest bottle
+(`PYTHONPATH=src .venv/bin/python scratch/anion_rule_20261205/borne.py`).
+
+The two items below are what this section held before. **Both are closed or retired**; they stay as
+the record.
+
+1. **Closed (decided 2026-10-21, reversed 2026-10-29):** P takes a 20 % yield cut-off
    (`min_yield_pct: 20` in `configs/classes/amide_coupling.yml`, with its three citations). What
    changed is the definition rather than the arithmetic below: a reaction counts as working at 20 %
    yield or above, so a pair reported at 15 % becomes a **negative** instead of a discarded row,
@@ -522,7 +731,10 @@ in P from 7 to 2, because a smaller P subtracts less.
    The 2026-10-21 reading is kept because the earlier numbers in this file assume it: a cut-off
    drops a pair reported at 15 % while keeping the 37.6 % that report no yield at all, and it
    changes P by at most 6.6 % (1,177 pairs with no cut-off, 1,145 at 10 %, 1,099 at 20 %).
-2. **[open, goes to ADR 008 with the S2 inputs]** P:U ratio for the classifiers (PAYN used 1:1; ours
+2. **Retired 2026-12-05 (was: open, goes to ADR 008).** It asked for a comparison on validation,
+   and the validation set is gone; the learner was settled as `HistGradientBoostingClassifier`
+   (ADR 013 item 3). Whether a 1:1 subsample of U is still wanted I have not decided. What it said:
+   P:U ratio for the classifiers (PAYN used 1:1; ours
    is ~1:242): subsample U to 1:1 and compare with the full U on validation. Also open there: the U
    composition, and whether catboost is added or scikit-learn's `HistGradientBoostingClassifier` is
    enough.
@@ -534,6 +746,18 @@ protocol), so Chemlex is the right benchmark.
 
 ### Stage S — scores (agreed 2026-10-21)
 
+**Retired 2026-12-05 for S1.** The baseline ladder S1 (B0 to B8) is deleted: `score/baselines.py`,
+`axes.py`, `similarity.py`, `pair_knn.py`, `scripts/score_baselines.py`,
+`configs/models/baselines_*.yml`, their tests and five count scripts. I took model comparison out of
+the project; what stays is the spy PU method and its transfer to the inventory. What is left of
+stage S, and live: **S2 only, one arm** (`score/pu_config.py::ARM = "pair_hgb_spy"`), **one
+fingerprint block** (`morgan_near`), **one scored set** (`library`, the full cross product of the
+class's library; `score/sets.py`). `score/pairs.py` keeps `pair_matrix`, the one matrix builder,
+which accepts only a fingerprint block; `size_matrix`, `model_matrix` and `pair_features` are gone.
+S2a, S2b and S2c are described in the sections below and in "Stage S at full scale". The S1
+text that follows is the record of the 2026-10-21 agreement and its October numbers, none of them
+re-measured, and **stage E, which it names, is gone too**. Nothing in it can be run.
+
 Carries out ADR 006 item 5 and ADR 007 item 5. One score per pair and nothing else: no metric is
 computed here (that is stage E) and no label is ever read.
 
@@ -543,7 +767,10 @@ pair-assembly function, because one stage would need a branch between a pure fun
 and a fit-then-predict, and ADR 006 item 5 runs them weeks apart. They write the same columns, so
 stage E reads one layout. **S1 is built first** (Luka, 2026-10-21); the S2 inputs go to ADR 008.
 
-**Code.** `src/platepu/score/pairs.py` (pair rows, the feature matrix `pair_features`, the
+**Code.** *(Corrected 2026-12-05. Live: `src/platepu/score/pairs.py` with `pair_matrix` (the
+fingerprint-only matrix) and `substrate_index`, the one key lookup. Deleted: `pair_features`,
+`size_matrix`, `model_matrix`, `score/similarity.py`, `score/baselines.py`, `score/pair_knn.py`,
+`scripts/score_baselines.py`. The October text follows.)* `src/platepu/score/pairs.py` (pair rows, the feature matrix `pair_features`, the
 fingerprint-only matrix `pair_matrix`, and `substrate_index`, the one key lookup, which
 `score/similarity.fingerprints` now calls instead of holding its own copy), `score/similarity.py`
 (the stage's one per-side substrate similarity, public since 2026-10-30 because B2/B3/B8, the pair
@@ -726,6 +953,19 @@ whole acids and whole amines by flat key (`uv run python scripts/counts/count_b2
 
 ### Stage U — the literature-built unlabeled space (agreed 2026-10-23)
 
+**Retired 2026-12-05: the anchor ablation, and with it every sampling rule but one.**
+`size_stratified_both_sides` (the unanchored draw of ADR 017), the constants `BOTH_SIDES` and `MATCH`,
+`unlabeled_pairs`'s `match` choice and `_counter_pair`'s `unanchored` branch are deleted, as are
+`configs/models/unlabeled_both_sides_k10.yml` and `scripts/counts/count_anchor_ablation.py`. The
+ablation only existed to compare the anchored rule with an unanchored one inside the model
+comparison; the comparison is out of the project, and nothing in the shipped configs drew
+both sides. `unlabeled_pairs` now **refuses any `match` other than `size_stratified_one_side`**. The
+anchored behaviour, the eight draws, the seed parity, the `n_draws` weights, the known-pair
+subtraction and the ADR 017 gate are untouched, and every measured number below is unchanged
+(67.4 % / 67.3 % singletons, the 0.497 frequency probe, correlations -0.388 / -0.137 / -0.041,
+the 0.640 marginal shortcut): none of them depended on the deleted branch. The October ablation
+result (0.6843 anchored against 0.6867) stays in ADR 021 and the journal, and was not re-run.
+
 Carries out ADR 008 item 4: U comes from the substrates that appear in the literature positives, never
 from the inventory. The inventory enters only at scoring time, with the adversarial AUC beside the
 score. `library/unlabeled.py` keeps building the inventory grid; since ADR 008 item 4 that grid is a
@@ -756,7 +996,9 @@ This does not make U bias-free and nothing can — P's joint structure is shaped
 people chose to publish. It removes the shortcuts that could be **named and measured**; the rest are
 reported.
 
-**Code.** `src/platepu/positives/unlabeled.py`, `scripts/unlabeled_literature.py`. It sits in
+**Code.** `src/platepu/positives/unlabeled.py` (the sampler) and
+`src/platepu/positives/unlabeled_config.py` (its settings, split out 2026-12-05 at 393 lines),
+`scripts/unlabeled_literature.py`. It sits in
 `positives/` because its only input is the positives table and its output is a counterfactual of that
 table built from its own marginals. It imports nothing from `platepu` but `io`, so the one-way rule
 holds.
@@ -827,8 +1069,15 @@ must land on P's; U pairs also in P on stereo and on flat keys, both of which mu
 **Stage U must not** read any benchmark table, read the inventory, or subtract the validation pairs
 from U — that last would use Chemlex labels to build training data. The overlap is counted in stage E
 instead; only 50 of the 2,615 validation pairs have both substrates in the literature at all.
+*(Retired 2026-12-05: stage E and that validation set are gone. The "50" is the 2026-10-22 count; it
+was corrected to 18 on 2026-10-29, see "The substrate overlap". Today the S2b report counts the
+scored library pairs found in P and in U.)*
 
 ### Stage U at full scale (agreed with Luka 2026-11-27)
+
+**Corrected 2026-12-05.** There is one sampling rule: item 1 below is the whole sampler, and the
+anchor ablation is retired (see the head of "Stage U"). Every number in this section is as measured
+on 2026-11-27 and has not been re-run; the code that produces them is untouched.
 
 The section above was built and measured on ORDerly alone (28,158 amide pairs). P now comes from
 all six sources: amide 133,006 pairs, BH 18,385 (family `all`). Two agents counted the existing
@@ -868,8 +1117,8 @@ table replaces them. The gate passes on all 8 seeds in both classes.
    After subtraction a residual stays: TV 0.005 / 0.014 (amide) and 0.016 / 0.020 (BH), the amide
    amine side 0.25 heavy atoms larger on average, because the pairs removed are popular and small.
    It cannot be undone without putting known reactions back into U. The report carries per draw and
-   role the size TV and the P and U size correlation; the guard is the size-only baseline of ADR 047
-   item 9.
+   role the size TV and the P and U size correlation; the guard was the size-only baseline of ADR 047
+   item 9 (**retired 2026-12-05 with G**, so nothing guards this item now).
 5. **Names.** Gate and report keys are the class's role names (`acid`/`amine`,
    `electrophile`/`amine`), not hard-coded `acid`/`amine`.
 6. **The joint size probe stays a diagnostic outside the stage** (`scripts/counts/count_u_probes.py`).
@@ -881,6 +1130,16 @@ table replaces them. The gate passes on all 8 seeds in both classes.
 
 ### Stage S2 — the PU models (agreed 2026-10-23)
 
+**Corrected 2026-12-05.** Live: the spy method, the pair model, `HistGradientBoostingClassifier`
+with `early_stopping: false`, out-of-fold spy scores, and **one fingerprint block, `morgan_near`**.
+Retired, each at its paragraph: the comparison with B2 and B3 (those baselines are deleted; the
++0.010 interval stays as the October measurement), the plain P-against-U control (the naive arm,
+ADR 016 item 2), and the block pair `morgan_centre` / `morgan` (the legal `feature_block` values are
+`FINGERPRINT_BLOCKS = ("morgan_near",)`). Nothing here reads a validation set. The live shipped
+configs are `pu_spy_morgan_near{,_hatu,_xantphos}.yml` (S2a) and
+`pu_score_spy_morgan_near{,_hatu,_xantphos}.yml` (S2b), with
+`unlabeled_literature{,_hatu,_xantphos}_k10.yml` for U.
+
 The method is **the spy technique**, as PAYN used it (ADR 013 item 3): hide a random subset of known
 positives in U, train a classifier on P against U, set the threshold so about 95 % of the spies score
 positive, call everything in U below it a **reliable negative**, and fit the final model on P plus
@@ -891,7 +1150,8 @@ matched marginals a one-sided classifier has identical class-conditional inputs 
 construction**, so it cannot answer the question. The question already has its answer: B2 sees the
 pair, B3 sees the sides separately, and Owen's bootstrap could not separate them (+0.010, interval
 [−0.070, +0.084]). On this data the pair cannot be shown to matter, and that is reported as the result
-it is (ADR 015 item 3).
+it is (ADR 015 item 3). *(2026-12-05: B2 and B3 are deleted, so this comparison cannot be re-run;
+the figure is the October measurement on the Chemlex validation split that has since been retired.)*
 
 **Two sub-steps, two tables,** because the reliable negatives are the part most in need of auditing.
 **S2a** fits the spy classifier and writes one row per U pair and per spy with its score and its flag;
@@ -903,16 +1163,20 @@ learner can partly memorise it; every U row is in there with the same label, so 
 contamination is **not known and not bounded**. Out of fold removes the question instead of answering
 it, and the in-sample run makes the size of PAYN's choice a measurement rather than an assumption.
 
+**Retired 2026-12-05: the plain P-against-U control (the naive arm).** It answered what the spy step
+bought, and I removed model comparison from the project; `PuScoreConfig.negatives` is required now,
+so a config without a spy table is refused. What it said:
 **A plain P-against-U classifier runs as a secondary control** (ADR 016 item 2): the same classifier
 with no spies and no threshold, its raw score used as a ranking. It answers what the spy step bought,
 which nothing else can.
 
 **Features are the fingerprint and nothing else.** ADR 008 item 1: hand-written chemistry lives in a
-baseline and in the reporting, never in the model. The ten descriptors, the amine subclasses and
-`n_heavy_atoms` are all out, and the only legal `feature_block` values are `morgan_centre` (primary,
-ADR 014 item 2) and `morgan` (secondary). Each block gets its own full run, spies included, because
-the reliable negatives depend on the block. Nothing is one-hot encoded: `a_subclass` is null for all
-11,796 acids by design, so encoding it would add a constant column that looks informative.
+baseline and in the reporting, never in the model. The descriptors, the amine subclasses and
+`n_heavy_atoms` are all out (and since 2026-12-05 the descriptors and subclasses are not even in the
+table). **Corrected 2026-12-05:** the one legal `feature_block` is `morgan_near`
+(ADR 030 moved the primary to it on 2026-11-02; the October text named `morgan_centre` as primary
+and `morgan` as secondary, ADR 014 item 2, and ran each block as its own full run, spies included,
+because the reliable negatives depend on the block). Nothing is one-hot encoded.
 
 **The learner** is `HistGradientBoostingClassifier` — scikit-learn is already a dependency and our
 matrix has no categorical columns at all, so CatBoost's distinctive strengths do not apply (ADR 013
@@ -930,7 +1194,7 @@ recorded value and not a branch; any other value raises.
 pair keys, `in_p` (true for a spy), `weight` (1.0 on a positives row and on a spy, `n_draws` on a U row; ADR 029), `fold`, `spy_score` (float32), `reliable_negative`, `threshold`,
 plus `model`, `feature_block`, `seed`, `config_sha256`, `std_version`, `licence`. The table carries
 **one** licence for all rows, the strictest of P's and U's (`io.strictest_licence`), as
-`scripts/score_baselines.py` already does for stage S1. Today that is `open`, because P and U are
+`scripts/score_baselines.py` did for stage S1 (deleted 2026-12-05). Today that is `open`, because P and U are
 100 % `open` (12,023 rows in the whole positives table, both family widths, the class width the model trains on being 11,396; 102,200 rows in U; counted 2026-10-30). **Open question for Luka and
 data-guardian, not a decision:** this does not close a gap that S1 shares. The feature table's own
 licences are not considered, and of the 10,641 substrates the fit reads, 535 are `internal` and 16
@@ -945,12 +1209,27 @@ match on purpose; how far it breaks it is the number a later reader will want.
 
 ### S2b — the final fit and the two arms (designed 2026-11-02, ADR 028, ADR 029)
 
+**Corrected 2026-12-05: there is one arm.** `score/pu_config.py::ARM = "pair_hgb_spy"`, the spy arm.
+The naive arm (ADR 016 item 2) is **retired**: it fitted P against all of U, to show what the spy cut
+bought, and it left with the model comparison. `PuScoreConfig.negatives` is a required field (a
+config with `negatives: null` is refused), `negative_source` is gone from `pu_scores.py`, and
+`training_rows(positives, negatives)` reads `negatives["reliable_negative"]` directly. There is one
+fingerprint block, `morgan_near`, so S2b is one run per (class, condition family, draw), not four. The
+validation pairs are no longer scored: **one scored set, `library`.** The size control G (ADR 051
+item 3) is retired with it (see "Stage S at full scale"). Live configs:
+`pu_score_spy_morgan_near{,_hatu,_xantphos}.yml`. The fit is still one fit with no cross-fitting; the
+scored-in-training counts below were measured on 2026-11-02 and are not re-measured.
+What follows is the 2026-11-02 design; read the arm table, the validation rows and the "four
+configurations" as history.
+
 **Two arms, both blocks, four runs.** The spy arm (primary, ADR 014 item 1) fits P against the reliable
 negatives. The naive arm (secondary, ADR 016 item 2) fits P against all of U. They differ in one thing,
 where the negative class comes from. Both run on `morgan_centre` and on `morgan`, so S2b is four runs
 and four config files: `pu_score_spy_morgan_centre.yml`, `pu_score_spy_morgan.yml`,
 `pu_score_naive_morgan_centre.yml`, `pu_score_naive_morgan.yml`. Each is one fit and one table. I chose
-the extra fits on 2026-11-02 (ADR 028 item 6).
+the extra fits on 2026-11-02 (ADR 028 item 6). All four files, and the two S2a files they name, were
+retired on 2026-12-04 and are in git history at `966825c`: ADR 030 moved the primary block to
+`morgan_near`, and the live configs are the `*_morgan_near*` ones.
 
 **Config.** S2b has its own record, `PuScoreConfig`, in `score/pu_config.py` beside `PuConfig`. It has
 eight keys and none is inert in either arm. The naive arm needs no `spy_fraction`, `spy_recall`,
@@ -988,7 +1267,11 @@ positive. `reliable_negative` is never true on a spy, so no row enters twice; th
 checking that the flat pair keys of P and of the reliable negatives are disjoint. Every fit is weighted
 and a spy weighs 1.0 (ADR 029 items 1 and 2). The P:U ratio is quoted by rows and by draws.
 
-**Scored sets.** `validation` (2,615 Chemlex pairs) and `inventory` (284,600 lab pairs): 287,215 rows per
+**Scored sets.** *(Corrected 2026-12-05: one set, `library`, the full cross product of the class's
+library, `score/sets.py::read_scored_sets` returns `sets={"library": ...}`. The October text below
+had two sets and the 287,215 rows of 2026-11-02 are history; the library count at full scale is in
+"Stage S at full scale", 257,895 amide and 211,792 BH pairs, counted 2026-11-30.)* In October:
+`validation` (2,615 Chemlex pairs) and `inventory` (284,600 lab pairs): 287,215 rows per
 run. The literature U is **not** scored. In the naive arm it is the training negative class; in the spy
 arm it is the pool the negatives were cut from.
 
@@ -1034,15 +1317,17 @@ pushes the validation AUC down, not up. The inventory pairs in P get an in-sampl
 these would filter a scoring set; cross-fitting only them would put two kinds of score inside one
 `score_set`.
 
-**Output.** `<root>/private/scores/<class>/<family>/<config-stem>.parquet` and `.report.json`, under
+**Output.** *(Paths corrected in "Stage S at full scale", item 3: `<root>/private/scores/<class>/<stem>/draw-<i>.parquet`;
+`score_set` has the one value `library`; S1 is gone, so "S1's eleven columns" is just the eleven columns, with the four bound-input
+hashes of the full-scale section added.)* `<root>/private/scores/<class>/<family>/<config-stem>.parquet` and `.report.json`, under
 `private/` because the inventory pairs are internal (ADR 004). The columns are **S1's eleven, in S1's
 order** (`score_set`, `key_a_stereo`, `key_b_stereo`, `score`, `model`, `feature_block`, `p_width`,
 `seed`, `config_sha256`, `std_version`, `licence`), `score` float32. `feature_block` is never null for
 a PU model. There is no rank column.
 
 **Licence.** Per scored set, widened by the training side through `io.strictest_licence`: the validation
-rows carry `noncommercial` and the inventory rows `internal`, as `scripts/score_baselines.py` already
-writes them. **Open, a question for Luka and data-guardian, not a decision:** the feature table's own
+rows carry `noncommercial` and the inventory rows `internal`, as `scripts/score_baselines.py` (deleted
+2026-12-05) wrote them; with the validation set gone, the one scored set carries `internal`. **Open, a question for Luka and data-guardian, not a decision:** the feature table's own
 licences are not in the merge (535 `internal` and 16 `noncommercial` of the 10,641 substrates the fit
 reads). The gap is the one S1 and S2a share, and it bites harder here, because the fitted model then
 scores the plate. **Assessed 2026-11-02 (pr-reviewer): incomplete, not wrong,** for a structural reason.
@@ -1053,7 +1338,13 @@ lab inventory or with validation; that fact never reaches the fit, because the s
 the block, `n_heavy_atoms` and `std_version`, and not `in_library` or `in_validation`. **It becomes wrong
 the day a substrate whose structure comes only from a private source enters P or U.**
 
-**Report.** Provenance and the two config hashes (the S2b record's and, in the spy arm,
+**Report.** *(Corrected 2026-12-05. Today `score/pu_scores.py::_report` gives `n_positives`,
+`n_negatives`, the negatives per positive by rows and by weight, `negative_weight_sum`, and per scored set
+the score deciles, `n_distinct_scores`, `largest_tie`, `spearman_heavy_atoms`, and the pairs already in
+training on stereo and flat keys. `negative_source` is gone. **The adversarial AUC, the per-set mean
+heavy atoms and the B7 pointer listed below are not in the S2b report**: they were computed by S1 and
+carried by stage E, both deleted. I did not look for another place they are computed.)* The October
+list: provenance and the two config hashes (the S2b record's and, in the spy arm,
 `spy_config_sha256`); `arm`, `negatives`; `n_positives`, `n_negatives`, `negative_source`; the P:U ratio
 by rows and by draws and `n_draws_sum`; rows in and out per scored set, and the number of scored pairs found in P and in U on each key type (287,215 = 2,615 + 284,600, arithmetic on the two set sizes; the 284,600 comes from `scripts/unlabeled.py`, command at the 2026-10-29 rebuild note in "Stage U" of this file, around line 345). Beside every model, as ADR 008
 item 7 requires: the adversarial ROC-AUC of the block used, per role, with its bootstrap interval and
@@ -1097,6 +1388,55 @@ recall equal to 0.95 under the written tie rule; two runs identical.
 
 ### Stage S at full scale, and stage E (agreed with Luka 2026-11-30, ADR 051)
 
+**Corrected 2026-12-05.** Stage E is **retired entirely**: `src/platepu/evaluate/` (7 modules),
+`scripts/evaluate.py`, `configs/evaluate.yml` and 7 test files are deleted. It was the only reader of a
+validation label, and the validation sets are gone. The stage S part below is live except where an
+item says **Retired**. In short, of the fourteen items: 2, 3, 4, 6 and 10 (with the corrections
+noted) are live; 1 (naive arm), 5 (G), 7 (S1), 9 (validation input), 11 (stage E), 12 and the
+validation halves of 8 and 13 are retired. Item 14 and the new guard are described last. Every number
+below was measured on 2026-11-30 or 2026-12-01 under the stage F schema of that date and **has not been
+re-measured**; the cluster re-run has not happened.
+
+**The stage F guard (new, agreed with Luka 2026-12-05).** `score/bound.py::check_feature_table(path, config)`
+is called by S2a and S2b on `draw.features` **before the input hashes are stamped**. It refuses a table
+that today's stage F would not have written. The four faults, each with a message that names the path
+and ends in "re-run stage F":
+1. the file is missing;
+2. the column set is not exactly `TABLE_COLUMNS` (missing and unexpected names reported separately);
+3. `morgan_near` is not a fixed-size list of `near_bits`;
+4. the `substrates.report.json` beside the table is missing, unreadable, or records another
+   `near_distance` than the one in `configs/features.yml` (that report is the only record of the
+   distance; it is in no column).
+
+Why it exists: the scoring steps read columns by name, so a table from before the pruning passed the
+old subset check with its old columns intact, and the run bound its `features_sha256` to those older
+bytes without a word. Both S2 reports now list `configs/features.yml` among their config hashes. The
+hash check of item 4 below still catches a changed file; this guard catches a stale schema from the
+start.
+
+**Changed the same evening.** The guard compared the distance alone, so a stage F re-run at another
+*radius* passed it: same schema, same 2,048-wide list, every fingerprint different. Stage F now
+records the whole `FeatureConfig` as `features` in its report and the guard compares the whole block,
+field by field, so a field added later is covered without touching it. Every report on the cluster
+records only `near_distance` and is therefore refused, which is correct: stage F is re-run anyway.
+
+**Retired 2026-12-05 (the same evening): the three holes left to discipline are closed in code.** I
+had written them as operator discipline — (a) never pass `--sources journals`; (b) rename the
+orphaned draw folders on the cluster; (c) check by eye that no YAML holds a removed key. An
+independent review then showed (a) was written backwards: `check_roster` raised unless *every* mapped
+source was given, so on the cluster root, whose roster does name `journals`, the only stage 7a run
+that started was the forbidden one. What is in the code now:
+
+- **(a) ADR 058.** A retired lane is named: `--retired journals`. Its records are never read, and the
+  reactions only it brought are dropped with a counted reason, reported as
+  `stage6_rows_only_from_retired` (measured: 13,150 amide and 5,182 BH stage-6 rows, 2.45 % and
+  1.68 %). A roster source that is neither read nor retired still stops the run.
+- **(b) closed in `scripts/score_mean_rank.py::check_current`.** The draws' `score_set` values must
+  be exactly `score/sets.py::SCORED_SET_NAMES`, so a draw of an older generation that also scored
+  `validation` stops before the subset check it used to pass.
+- **(c) ADR 060.** `io/configkeys.py::KNOWN_KEYS` lists every key the code reads, and the loader that
+  owns a file or a block refuses any other, naming the file, the key and what is read.
+
 The sections on S above were built in October for amide only. They assume one HATU family, two P
 widths, a Chemlex `validation.parquet`, a single literature-U file, and an inventory U from
 `scripts/unlabeled.py`. None of these holds any more.
@@ -1114,23 +1454,25 @@ underspecified; Luka decided the open points the same day, and this text is the 
 | P ∩ U, every draw, stereo and flat | 0 | 0 |
 | library cross product | 257,895 | 211,792 |
 | library pairs in P (stereo / flat) | 2,375 / 2,922 | 744 / 756 |
-| validation scored pairs (stereo) | 560 (AIChemEco after ADR 052; 581 before), 95 conditions | 3,036 (JACS.25; 3,030 flat) |
-| distinct scored substrates, role A / role B | 59 acids / 64 amines (ADR 052; 63 / 65 before) | 253 aryl halides / 348 amines |
+| validation scored pairs (stereo) (**history**, sets retired 2026-12-05) | 560 (AIChemEco after ADR 052; 581 before), 95 conditions | 3,036 (JACS.25; 3,030 flat) |
+| distinct scored substrates, role A / role B (**history**, validation sets) | 59 acids / 64 amines (ADR 052; 63 / 65 before) | 253 aryl halides / 348 amines |
 | `morgan_near` columns non-constant | 4,096 of 4,096 | 4,093 of 4,096 |
-| one naive fit, draw 0: wall time | 386 s at 16 threads, 772 s at 8 | 78 s at 16, 157 s at 8 |
-| one naive fit, draw 0: peak RSS | 91–93 GB | 15–21 GB |
+| one naive fit, draw 0: wall time (**history**: the naive arm is retired; the same fit shape as the final spy fit, so read it as an upper bound only, not re-measured) | 386 s at 16 threads, 772 s at 8 | 78 s at 16, 157 s at 8 |
+| one naive fit, draw 0: peak RSS (**history**, same note) | 91–93 GB | 15–21 GB |
 | one spy out-of-fold fold: fit / peak RSS | 349 s / 98.3 GB (job 475720) | 63 s / 13.8 GB |
 
-1. **Scope of the first run, per class, one code path.**
+1. **Scope of the first run, per class, one code path.** **Corrected 2026-12-05: one arm.** The
+   naive arm (control, ADR 016 item 2) is retired, and G, which the spy arm "had to beat", is retired
+   (item 5). There is no beat rule left to apply. What it said:
    - **The PU model:** the spy arm (primary, ADR 014 item 1; the model that must beat G) and the naive
      arm (control, ADR 016 item 2; reported, decides nothing). Both use `morgan_near` (amide d = 5, BH
-     d = 4; ADR 050) and the HGB settings of the existing configs.
+     d = 4; ADR 050) and the HGB settings of the existing configs. Live: the spy arm on `morgan_near`.
    - **Not in this run:** the `morgan` and `morgan_centre` blocks (one config each; a validation read
      may add them, rebuild.md "Validation sets" item 4), and TACIT (ADR 044), which gets its own design.
 2. **The plate is scored, never fitted** (Luka, 2026-11-30).
    - The training U is literature only (ADR 047 item 1). The plate's structures are used label-free in
      stage F and in the ADR 050 distance, nowhere else.
-   - **If the spy arm does not beat G, that is a negative result** (Luka, 2026-11-30). It goes into the
+   - **Retired 2026-12-05 (G and the validation read are gone):** **If the spy arm does not beat G, that is a negative result** (Luka, 2026-11-30). It goes into the
      journal. Fitting on the plate (ADR 035, ADR 047's fallback) is not chosen by the validation read:
      it is not on the list of rebuild.md "Validation sets" (ADR 046 item 6), so it gets its own design
      and ADR before it runs.
@@ -1147,10 +1489,15 @@ underspecified; Luka decided the open points the same day, and this text is the 
 4. **Bound inputs.** S2a writes, as constant columns of its table, `draw` int8, `positives_sha256`,
    `features_sha256` and `unlabeled_sha256`: the bytes of the P, F and draw-i files it read. S2b reads
    the same three files, hashes them, and raises unless all three equal the columns, and unless the
-   negatives' `draw` is its `--draw`. Its score rows carry the same four columns. This stops old d = 6
+   negatives' `draw` is its `--draw`. Before either stamps or compares a hash, `check_feature_table`
+   (above) has checked that the F table has today's schema, fingerprint width and distance. Its score rows carry the same four columns. This stops old d = 6
    negatives meeting d = 5 features, a rebuilt P meeting old negatives, and draw j's negatives meeting
    draw i's U. The F path holds only the ADR 050 table; the d = 6 table was moved aside.
-5. **The size control G** (ADR 047 item 9; rebuild.md "Validation sets" item 5). It is the naive arm
+5. **Retired 2026-12-05: the size control G** (ADR 051 item 3). `pair_hgb_size`, `feature_block: size`,
+   `size_matrix`, `model_matrix` and `pair_features` are deleted; `pair_matrix` accepts only a fingerprint
+   block. G existed to be the bar the spy arm had to beat on a validation set, and that set is gone. Stage U
+   still reports the size match it draws (item 4 of "Stage U at full scale"), but G was that item's named guard, so the
+   residual size shift of U is now reported with no model-side check beside it. What it said: **The size control G** (ADR 047 item 9; rebuild.md "Validation sets" item 5). It is the naive arm
    with `model: pair_hgb_size` and `feature_block: size`: a two-column float64 matrix
    `[n_heavy_atoms of role A, n_heavy_atoms of role B]`, with the naive arm's draws, weights, learner and
    settings. `PuScoreConfig` accepts `size` only with `pair_hgb_size`, and `pair_hgb_size` only with
@@ -1172,7 +1519,10 @@ underspecified; Luka decided the open points the same day, and this text is the 
    keep S1's eleven columns with `p_width` `all`; the report lists the four hashes. The report also gives,
    label-free, the Spearman correlation between every two draws on `library` and their top-96 overlap,
    where a tie group crossing rank 96 is taken whole and the set size is reported (ADR 031 item 4).
-7. **Baselines (S1), per class, from `configs/models/baselines_<class>.yml`:**
+7. **Retired 2026-12-05: the baselines (S1).** `score/baselines.py`, `scripts/score_baselines.py` and
+   `configs/models/baselines_*.yml` are deleted, and with them the subclass baselines B4 to B6 (the
+   amine `subclasses:` block they read is gone from the class YAML). Their October AUCs stay in the
+   journal. What it said, per class, from `configs/models/baselines_<class>.yml`:
    - amide: B0, B1, B2, B4, B5, B6 and B7. B4–B6 stay, because the amine-subclass baselines were the
      strongest in October (B6 0.822 on the old validation).
    - BH: B0, B1, B2 and B7. BH has no subclasses, so no subclass code runs for it.
@@ -1182,18 +1532,24 @@ underspecified; Luka decided the open points the same day, and this text is the 
 8. **What is scored, and by whom.**
    - `score_set` `library`: the full cross product of `private/library/<class>.parquet`, built by one
      function, `library_pairs(library, role_a, role_b)` in `src/platepu/library/pairs.py`. It subtracts
-     nothing, because exclusion is a plate rule, not a scoring rule; S1 counts the pairs in P (2,375 / 744)
-     and in each U draw. It replaces `library/unlabeled.py`.
-   - `score_set` `validation`: the distinct ordered stereo pairs of the `scored` rows.
+     nothing, because exclusion is a plate rule, not a scoring rule; the pairs in P (2,375 / 744, counted
+     2026-11-30) and in each U draw are counted in the report (S1 did it in November; now S2b, via
+     `score/sets.py::pairs_found`). It replaces `library/unlabeled.py`. **This is the only scored set.**
+   - **Retired 2026-12-05:** `score_set` `validation`: the distinct ordered stereo pairs of the `scored` rows.
+     `ValidationPairs`, `read_validation_pairs`, `VALIDATION_COLUMNS`, `PAIR_COLUMNS`, `mean_heavy_atoms` and
+     `io.read_validation` are deleted.
    - **The unit is the pair** (ADR 047 item 5). A condition-blind score can only rank pairs inside a
      condition, and that is exactly the claim.
-9. **Validation input in S1, S2b and E** works as in stage F (S2c reads no benchmark at all): `--validation NAME` through
+9. **Retired 2026-12-05.** `--validation` is gone from `scripts/score_pu_scores.py`, `features.py` and `library.py`.
+   What it said: **Validation input in S1, S2b and E** works as in stage F (S2c reads no benchmark at all): `--validation NAME` through
    `io.benchmark_labels`; `read_table` with the four keys, `std_version`, `licence` and `scored`; only
    scored rows; `scored` must be bool. This replaces ADR 031 item 6's file-name guard; nothing before E
    reads `label`.
 10. **Memory and fits, per draw:** S2a fits 5 out-of-fold spy models plus one model on all of P and U
-    that scores U for the cut; S2b fits the final spy model (P against its reliable negatives), the naive
-    model and G. That is 9 fits per draw, 72 per class.
+    that scores U for the cut; S2b fits the final spy model (P against its reliable negatives).
+    **Corrected 2026-12-05:** that is 7 fits per draw and 56 per class (6 + 1, times 8 draws); it was
+    9 and 72 with the naive model and G. This is arithmetic on the fit list, not a new measurement.
+    The memory and time figures below were measured with the naive arm and G in the list and are not re-measured.
     - `pair_matrix` fills one preallocated float64 array instead of `np.hstack`, and S2b predicts each
       `score_set` separately instead of `np.vstack`-ing them (`score/pu_scores.py`). That removes the
       transient copy: naive, G and the final fit drop from 91–93 GB to about 56 GB for amide and run on
@@ -1204,7 +1560,14 @@ underspecified; Luka decided the open points the same day, and this text is the 
     - At 16 threads, draws one after another: about 74 minutes for BH and about 6.6 hours for amide (the
       earlier 6.1 h estimate assumed 309 s per fold; 5 folds × 40 s × 8 draws add about 27 minutes). The
       draws are independent; how many run at once depends on free `CPU_Express` memory.
-11. **Stage E, `src/platepu/evaluate/` and `scripts/evaluate.py <class> ROOT --validation NAME`**
+11. **Retired 2026-12-05: stage E.** The package, its script and config, and its 7 test files are
+    deleted (CLAUDE.md §5's import order and §10 lose `evaluate`; that is the main session's edit, not
+    mine). The validation sets it read are gone, so the beat rule of spy against G has nothing to
+    run on. Note for ADR 008 item 6: the pre-registered Chemlex test statistic names B1 and B4 as
+    comparators, and both baselines are deleted, so that pre-registration cannot be run as written;
+    the ADR is accepted and not rewritten, and what replaces it is a decision for Luka. What
+    item 11 said:
+    **Stage E, `src/platepu/evaluate/` and `scripts/evaluate.py <class> ROOT --validation NAME`**
     (Luka, 2026-11-30). It is the only step that reads a validation label.
     - **Before any label is read**, it checks: the name resolves through `io.benchmark_labels` to a
       validation set; the S2c tables of the spy, naive and G configs exist and each carries one hash set;
@@ -1240,19 +1603,26 @@ underspecified; Luka decided the open points the same day, and this text is the 
       `LAB_JOURNAL.md` line with its reason (ADR 046 point 7).
     - New subpackage: CLAUDE.md §5 (evaluate after score in the import order) and §10 change in the same
       commit; architecture-reviewer runs before it is called ready.
-12. **Retired from HEAD**, each pinned at `dccab9c`, its last version: `scripts/counts/count_{pu,within_amine,baseline}_aucs.py`,
+12. **History, 2026-12-01; none of these exists today.** **Retired from HEAD**, each pinned at `dccab9c`, its last version: `scripts/counts/count_{pu,within_amine,baseline}_aucs.py`,
     `count_b2_vs_b3.py`, `scripts/unlabeled.py` and `library/unlabeled.py`. This follows
     `reproduce_scores.py` (ADR 050).
 13. **Leakage: reported, never removed.**
-    - Every S1, S2c and E report counts the scored pairs in P and in each U draw, on stereo and flat keys.
-    - S and E read no test table. Test substrates are already refused from the library (rebuild.md "Library").
-    - Validation rows sharing a test substrate are flagged and not scored, in both classes (ADR 049, ADR 052):
-      AIChemEco 1,518 rows (4 acids and 1 amine on flat keys), JACS.25 436. E reports both counts.
+    - **Corrected 2026-12-05:** the S2b and S2c reports count the scored pairs in P and in each U draw,
+      on stereo and flat keys. (S1 and E reports are gone.)
+    - S reads no test table. Test substrates are already refused from the library (rebuild.md "Library").
+    - **Retired 2026-12-05:** validation rows sharing a test substrate are flagged and not scored, in both classes (ADR 049, ADR 052):
+      AIChemEco 1,518 rows (4 acids and 1 amine on flat keys), JACS.25 436. E reported both counts.
 14. **Size.** `score/pu.py` (317 lines) and `scripts/score_pu_scores.py` (312) are already over 300.
     The draw argument and the hash checks go into one helper module `score/bound.py`, used by S2a, S2b
-    and S2c, not into those files.
+    and S2c, not into those files. `bound.py` also holds `check_feature_table` since 2026-12-05.
+    (The line counts are from 2026-11-30 and not re-counted.)
 
-**Verification,** tests first on hand-written open rows (chem-verifier):
+**Verification** (corrected 2026-12-05: items 2, 5 and 7 are retired with S1, G and stage E; the rest is
+live and is pinned by tests in `tests/test_library_pairs.py`, `test_score_bound.py`, `test_score_pu*.py`
+and `test_score_mean_rank*.py`; the guard's four faults are pinned in `tests/test_score_pu_script.py`
+(`test_a_missing_feature_table_raises_with_the_path`, `test_a_feature_table_from_before_the_pruning_is_refused_naming_stage_f`,
+`test_a_feature_table_without_its_report_is_refused_naming_stage_f`,
+`test_a_feature_table_built_at_another_distance_is_refused_naming_stage_f`). I did not map the other items to named tests), tests first on hand-written open rows (chem-verifier):
 
 1. `library_pairs` returns every role-A × role-B pair once, subtracts nothing, and refuses a library
    with a role outside the class.
@@ -1272,7 +1642,9 @@ underspecified; Luka decided the open points the same day, and this text is the 
    raises.
 8. Two runs of each step give identical tables and reports but for timestamps.
 
-**Decided while building (2026-12-01).**
+**Decided while building (2026-12-01).** *(Corrected 2026-12-05: the bullets about E, S1 and the validation
+labels are retired with them. Live: the hash rule for P, F and U in S2a, S2b and S2c, the number of draws
+living in the stage U config, and the licence widening of S2b. The record follows.)*
 
 - **What a hash guarantees, and what it does not.** The P, F and U files of S1, S2a, S2b and S2c,
   and S1's library and validation labels (its adversarial AUC and overlap read them), are hashed
@@ -1301,6 +1673,17 @@ underspecified; Luka decided the open points the same day, and this text is the 
 - **S1's licence** is widened by P, which B1 and B2 read, as S2b's is by its training side.
 
 ### The information axis — the Setting-4 protocol (agreed 2026-10-30, ADR 023)
+
+**Retired 2026-12-05, the whole section.** It was a protocol to choose the fingerprint distance `d`
+among seven candidate blocks by a cross-fitted PAUC. It was never built: no module, script or config of
+it is on disk. Everything it stood on is gone or already decided. The seven candidate blocks came
+from `scripts/counts/count_centre_distance.py` (deleted); its model-free reading was `score/pair_knn.py`
+(deleted); its controls compared candidates that no longer exist as columns (`morgan`, `morgan_centre`);
+and the distance itself was chosen by ADR 030's label-free rule and re-applied per class in ADR 050
+(amide 5, BH 4), which do not need a fitted model. I judged that no part of it is still the plan. The
+one idea that could return is its split (Setting 4, nothing of the test cell seen in training) as a
+way to read a model, but that would be a new design and a new ADR, and I am not writing it here. The text
+below is the 2026-10-30 agreement, kept as written; its numbers were measured in October and not re-measured.
 
 ADR 018 item 3 asked for the ROC-AUC of ranking P above U, cross-fitted over 5 folds grouped on the acid
 flat key, and ADR 019 named it PAUC and added a bootstrap interval. The fold rule does not survive
@@ -1386,7 +1769,9 @@ the minimum eigenvalue of our own per-side and pair Gram matrices.
 IPM beside it (ADR 019 item 5); the model-free reading beside both (ADR 018 item 3), under the same split
 and the same weights. The model-free reading has two forms: the existing **minimum** of the two sides'
 Tanimoto (`score/pair_knn.py`, unchanged, so ADR 020's bar of 0.6843 does not move) and a new **product**
-beside it, added the way B8 was added beside B2. A disagreement between the readings is reported as a
+beside it, added the way B8 was added beside B2. (`score/pair_knn.py` was retired on 2026-12-04 and
+is in git history at `966825c`, so that minimum reading has to be restored from there.) A
+disagreement between the readings is reported as a
 finding and not resolved by convenience. The interval is Owen's pigeonhole bootstrap, 5 repeats, 500
 resamples, seed 20261028, resampling the acid and amine flat keys **of the test cell** (cells share no
 substrates by construction) and bracketing the mean over cells. The eligibility and tie rules of ADR 018

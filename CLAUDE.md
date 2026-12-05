@@ -15,21 +15,20 @@ the plate hit rate** — including for reaction classes with **no existing HTE d
 
 **Prior group work.** PAYN — *"Positivity is All You Need"*, J. Am. Chem. Soc. 2026, 148,
 15066–15075, doi:[10.1021/jacs.6c00127](https://doi.org/10.1021/jacs.6c00127), code
-<https://github.com/GloriusGroup/PAYN> — used **synthetic** P and U carved from HTE sets. TACIT —
-feasibility from positive-only data (under revision). This project uses real literature positives,
-a virtual U and real reporting bias, and validates **prospectively**.
+<https://github.com/GloriusGroup/PAYN> — used **synthetic** P and U carved from HTE sets; TACIT does
+feasibility from positive-only data (under revision). This project uses real literature positives, a
+virtual U and real reporting bias, and validates **prospectively**.
 
-**Validation:** validation split → held-out public HTE test, touched once (Chemlex; JnJ25 of bh-hte-ood, ADR 041) →
-**prospective plate, model-picked vs random**, model and scores frozen and committed before any
-well is run.
+**Validation (ADR 055):** a held-out HTE test is kept only where its substrates move in the
+literature's chemical space — amide **Chemlex, touched once**; BH **none**, it rests on the plate.
+Then the **prospective plate, model-picked vs random**, frozen and committed before any well runs.
 
 ## 2. Status and branches
-- The AI-assisted prototype is archived as tag **`v0-prototype`** (commit `4dd8481`). Its results,
-  including the Chemlex 0.768 ROC-AUC, are **unverified targets** to reproduce or explain.
-- **Never copy code from `v0-prototype`.** Read it for ideas only:
-  `git worktree add ../PU_v0 v0-prototype`.
-- `main` = archived prototype line. **`luka/rebuild-clean-slate` = rebuild base** (PR #1). All
-  rebuild work stays on this branch, with no new branches, until it is merged; never on `main`.
+- The AI-assisted prototype is tag **`v0-prototype`** (commit `4dd8481`); its results, the Chemlex
+  0.768 ROC-AUC included, are **unverified targets**. **Never copy its code**; read it for ideas
+  only (`git worktree add ../PU_v0 v0-prototype`).
+- `main` = archived prototype line. **`luka/rebuild-clean-slate` = rebuild base**; all rebuild work
+  stays on it, no new branches, never on `main`. It reaches `main` only through PR #1, reviewed.
 - **Commit only when Luka asks**, at the end of a piece of work, never automatically after each step.
   Never push without asking.
 - Plan: `docs/design/rebuild.md`. **A stage is built only after that file describes it** (inputs,
@@ -39,11 +38,11 @@ well is run.
     uv sync                     # install (Python 3.13; uv only, never bare pip)
     uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest   # before every commit
 
-Dev data (open, 2,000-row samples): `~/University/Phd/Dataset/Datasets/samples_2k/`. The Pistachio
-sample is licensed and lives apart in `samples_2k/private/`. Full corpora: cluster,
-`/mnt/datasets/`. Paths come from config or arguments, never hard-coded.
-Raw held-out sets (read-only): `~/University/Phd/Dataset/Datasets/raw/` (e.g. `raw/Chemlex/`).
-Outputs of a step: `~/University/Phd/Dataset/Datasets/derived/<step-name>/`, outside the repo.
+Dev data (open, 2,000-row samples): `~/University/Phd/Dataset/Datasets/samples_2k/`, the licensed
+Pistachio sample apart in `samples_2k/private/`; full corpora on the cluster at `/mnt/datasets/`.
+Raw held-out sets, read-only: `.../Datasets/raw/` (e.g. `raw/Chemlex/`). A step's outputs:
+`.../Datasets/derived/<step-name>/`, outside the repo. Paths come from config or arguments, never
+hard-coded.
 
 ## 4. Keep the repository clean
 The prototype became unreadable through leftover files. These rules prevent it.
@@ -52,17 +51,15 @@ The prototype became unreadable through leftover files. These rules prevent it.
   `configs/`, `scripts/`, `docs/`, `pyproject.toml`, `uv.lock`, `.python-version`, `README.md`,
   `CLAUDE.md`, `AGENTS.md`, `.agents/skills/`, `.claude/skills/`, `LAB_JOURNAL.md`, `LICENSE`, `.gitignore`. Anything else needs agreement first.
 - **Never commit** data (`*.csv`, `*.parquet`, `*.tsv`, `*.smi`), run outputs, images, logs,
-  notebooks, model files, caches, `.venv/`, `scratch/` or `private/`. Run outputs go outside the
-  repo or into a git-ignored folder.
-- **Experiments live in `scratch/`** (git-ignored). Code moves into `src/`
-  only when it is reused, tested and understood; then the scratch copy is deleted.
+  notebooks, model files, caches, `.venv/`, `scratch/` or `private/`; outputs go outside the repo.
+- **Experiments live in `scratch/`** (git-ignored). Code moves into `src/` only when it is reused,
+  tested and understood; then the scratch copy is deleted.
 - **No new top-level folder or file without agreement.** When one is added, update §10 in the same
   commit.
 - **Stage files by name:** `git add path/to/file`. Never `git add .` or `git add -A`.
 - **Before every commit:** run `git status` and `git diff --staged`; every changed file must belong
   to this task. Unrelated changes (formatting sweeps, renames) get their own commit.
-- **Delete, don't keep:** no `_old`, `_v2`, `_final`, `backup`, `test2` files, no commented-out
-  code. Git keeps the history.
+- **Delete, don't keep:** no `_old`, `_v2`, `_final`, `backup`, `test2` files, no commented-out code.
 - **Focused commits** with prefixes: `feat`, `fix`, `test`, `docs`, `chore`, `refactor`; when
   asked to commit, split the work into one-topic commits.
 
@@ -70,7 +67,7 @@ The prototype became unreadable through leftover files. These rules prevent it.
 
 - **Stages talk through tables, not through each other.** Each stage reads one table and writes
   one table. Imports go one way only: ingest → reactions → classify → standardise → positives /
-  benchmarks / library → features → score → evaluate, with `io` below all. A module never imports from a later stage; no circular
+  benchmarks / library → features → score, with `io` below all. A module never imports from a later stage; no circular
   imports.
 - **Separate I/O from chemistry.** Reading and writing files happens at the edges (adapters,
   scripts). Chemistry functions take values and return values; they never open files or read
@@ -106,8 +103,8 @@ The prototype became unreadable through leftover files. These rules prevent it.
 - **Every stage reports** rows in, rows out, rows rejected by reason, and saves the rejected rows.
 - **Look at the chemistry:** when a step changes molecules, save a grid image of about 20 changed
   examples (before → after) for a human to check. Numbers alone do not verify chemistry.
-- **Chemistry choices live in config** (`configs/*.yml`): reaction classes, condition families,
-  salt rules, the definition of a positive. Code reads them; it does not hard-code them.
+- **Chemistry choices live in config** (`configs/*.yml`): classes, families, salt rules, the
+  definition of a positive. Code reads them, never hard-codes them, and refuses an unread key (ADR 060).
 - **One standardisation for P, U and TEST;** every row carries `std_version`.
 - **No leakage:** evaluation sets never enter training; check overlap by InChIKey and report it.
   Evaluation splits keep test substrates unseen.
@@ -123,14 +120,12 @@ The prototype became unreadable through leftover files. These rules prevent it.
 
 ## 8. Working agreement
 
-- Changes reach `main` only through a reviewed pull request (now PR #1, see §2).
-- **Check the numbers before writing code.** Before code is written for a set of reactions, count
-  them in the real data (rows, cases, edge cases) and agree on the rule from those counts. The code
-  then implements the agreed rule and nothing more.
+- **Check the numbers before writing code.** Count the cases in the real data first and agree the
+  rule from those counts; the code then implements that rule and nothing more.
 - **As little code as possible, as robust as possible.** Prefer the simplest version that handles
   the cases actually present in the data; fail loudly (a clear error) on input outside them instead
   of guessing. No option, branch or helper for a case the data does not have.
-- `LAB_JOURNAL.md` is append-only: new dated entry at the top, written in the first person (context → done →
+- `LAB_JOURNAL.md` is append-only: a new dated entry at the top, first person (context → done →
   result → interpretation → next). Never rewrite an old entry.
 - Decisions: `docs/decisions/NNN-title.md`; accepted ones are superseded, never rewritten.
 - Literature notes: one file per paper in `docs/literature/notes/`.
@@ -141,30 +136,32 @@ The prototype became unreadable through leftover files. These rules prevent it.
 
 ## 9. Data and licences
 
-- Raw HTE sets (Chemlex, bh-hte-ood) and literature corpora are **never committed**; read in place.
-- Open: ORD, ORDerly, USPTO, CHORISO, CJHIF, NiCOlit (MIT).
+- Raw HTE sets and literature corpora are **never committed**; read in place. Since ADR 055 only
+  **Chemlex** is read at all: it is the one benchmark config left.
+- Open: ORD, ORDerly, USPTO, CHORISO, CJHIF, NiCOlit (MIT). Adapters today: ORDerly, USPTO,
+  CHORISO, Pistachio, Chemlex; CJHIF and NiCOlit are licences, not sources.
 - **Chemlex is CC BY-NC-ND 4.0** (its authors' licence): free to use; no row of it or table derived
   from it goes into git or a fixture; at publication we ship the code that rebuilds them.
-- **No private tier (ADR 040, 2026-11-17):** every source is free to use and publish — Pistachio,
-  the SI-gma journals, USPTO, CHORISO, ORDerly, the inventory, Chemlex. `io.write_table` refuses no
-  licence; rows keep a `licence` label for provenance and `io.strictest_licence` is the one place the
-  merge rule lives. The `private/` folders stay as plain paths (frozen outputs read them). Data files
-  are still never committed (§4); published data goes to a data archive, not git.
-- **A freeze hashes bytes, stays outside the repo and may walk the test split;** `table_digest` reads rows and never runs there (ADR 032).
-- The paper's code is published from a fresh repository without the prototype history (ADR 005);
-  everything it ships is reproducible from the sources above.
+- **No private tier (ADR 040):** every source is free to use and publish — Pistachio, USPTO,
+  CHORISO, ORDerly, the inventory, Chemlex. (The SI-gma journals were dropped 2026-12-04: unaudited
+  extraction a reader cannot rebuild; on a root mapped before that, stage 7a takes
+  `--retired journals`, ADR 058.) `io.write_table` refuses no licence; rows keep a `licence` label
+  and `io.strictest_licence` is the one place the merge rule lives. `private/` folders stay as plain
+  paths. Data files are never committed (§4); published data goes to a data archive, not git.
+- **A freeze hashes bytes, stays outside the repo and may walk the test split;** `table_digest`
+  reads rows and never runs there (ADR 032). The paper's code is published from a fresh repository
+  without the prototype history (ADR 005), reproducible from the sources above.
 
 ## 10. Layout (only what exists — update in the same commit when it changes)
 
     src/platepu/      package, one subpackage per stage: ingest/, reactions/ (smiles, mapping, clean),
-                      classify/, standardise/, positives/, benchmarks/, library/, features/, score/,
-                      evaluate/ (stage E, the only stage that reads a validation label);
-                      io/ writes outputs (tables, paths, report) and records freezes (manifest, digest)
+                      classify/, standardise/, positives/, benchmarks/, library/, features/, score/;
+                      io/ writes outputs (tables, paths, report), checks config keys (configkeys)
+                      and records freezes (manifest, digest)
     tests/            tests for every module
-    docs/design/      rebuild plan and stage designs; rebuild.md holds the target layout
-    docs/decisions/   decision records (ADRs), NNN-title.md
-    docs/literature/notes/  one note per paper (agent summaries say so in their header)
-    configs/          chemistry and pipeline choices (YAML), e.g. the rxnutils pipeline
+    docs/            design/ (rebuild.md holds the target layout), decisions/ (ADRs, NNN-title.md),
+                      literature/notes/ (one per paper; agent summaries say so in their header)
+    configs/          chemistry and pipeline choices (YAML); every key is read (ADR 060)
     scripts/          thin entry points per stage, and exploration scripts until replaced;
                       counts/ holds the count scripts publication depends on (ADR 011);
                       hooks/pre-commit refuses data paths, installed by hand per clone (ADR 032)
@@ -194,7 +191,9 @@ three rounds and security auditing at two subagents total.
 **Order for a piece of work:** scout → counter → architect (if the design is missing) → Luka agrees
 the rule → verifier writes tests → main session writes code → verifier runs the gates → pr-reviewer →
 guardian → scribe → git-curator (on Luka's word) → repo-steward before "ready". A guardian BLOCK or a
-reviewer BLOCKER stops the commit. Agents never read the Chemlex test side, nor bh-hte-ood beyond its structure (ADR 041).
+reviewer BLOCKER stops the commit. **Nobody — me or an agent — opens a benchmark's outcome
+columns before the one pre-registered read** (what that forbids and allows: ADR 061; the read:
+ADR 059). Substrate keys and structures are read, and must be: that is how leakage is counted.
 
 **Provenance.** Split from a shared Glorius-group working tree; foundational commits by
 **Florian Boser** remain attributed in `git log`.

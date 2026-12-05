@@ -5,6 +5,321 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-05 — Second entry of the day: the review's BLOCKER, the retired lane, and the three holes closed in code
+
+**Context.** This is the evening's second piece of work, after the two reviews of the pruning diff came back.
+`pr-reviewer` found one BLOCKER and several SHOULDs. `data-guardian` returned a BLOCK that I had already fixed.
+I did a second round on the findings and decided the open questions myself. The entry above this one is the
+morning's pruning; I do not change it. **Nothing is staged and nothing is committed.**
+
+**Done.**
+
+*The BLOCKER.* ADR 054 listed three stale-input paths that I had left to my own discipline. The first read
+"never pass `--sources journals`". The review showed that this was written backwards and that the discipline
+was impossible. `scripts/positives.py::check_roster` raised unless every source that stage 3 mapped was among
+`--sources`. The cluster's roster does name `journals`:
+
+    sources: ['uspto_grants', 'uspto_applications', 'choriso', 'journals', 'pistachio', 'orderly']
+    records_in: 29,586,536   rows_out: 10,777,017
+
+Read from `derived/reactions/3_mapped.report.json` on Reaction. So the only stage 7a run that could start on
+the real root was the one ADR 054 forbids. The guard failed closed against the right command and open against
+the wrong one.
+
+Before deciding I counted what the journals lane is worth:
+`PYTHONPATH=src .venv/bin/python scratch/journals_roster_20261205/count_journals_only.py <root>` on Reaction.
+
+| | reactions | share |
+|---|---:|---:|
+| journals, distinct reactions | 746,563 | |
+| of those, held by no other source | 725,526 | |
+| stage-6 amide rows from that lane alone | 13,150 | 2.45 % of 537,731 |
+| stage-6 BH rows from that lane alone | 5,182 | 1.68 % of 307,677 |
+
+The decision is ADR 058. A retired lane is named, not omitted:
+- `--retired journals`. Its records are never read.
+- The reactions only it brought are dropped with a counted reason, reported as `stage6_rows_only_from_retired`.
+- A roster source that is neither read nor retired still stops the run.
+- A `--retired` name that stage 3 never mapped also stops the run.
+
+I rejected re-running stages 3 to 6 without journals. Stage 4 alone is a day of cluster work, and the scientific
+result is the same, because those rows are dropped either way.
+
+*The other two holes*, closed in code the same evening instead of being left to discipline:
+- S2c. `check_current` now refuses draws whose `score_set` values are not exactly
+  `score/sets.py::SCORED_SET_NAMES`. A draw of an older generation that also scored `validation` used to pass the
+  subset check; now it stops. No folder has to be renamed on the cluster first.
+- Config keys (ADR 060). `io/configkeys.py::KNOWN_KEYS` lists every key the code reads. The loader that owns a
+  file or block refuses any other key. The three cases ADR 054 named each have a test: a restored
+  `excluded_dois`, an old `subclasses` block under a role, and a removed feature section (`morgan`,
+  `morgan_centre`, `electron_withdrawing`). `configs/clean.yml`, `configs/paths/*.yml` and `learner_params` are
+  deliberately not listed, each for a reason written in the module.
+
+*The stage F guard was incomplete.* I wrote it this morning (ADR 056) to compare the distance. The review showed
+that a stage F re-run at another radius passed it: same schema, same 2,048-wide fixed-size list, every
+fingerprint different. Stage F now records the whole `FeatureConfig` as `features` in its report, and the guard
+compares the whole block field by field. Every report on the cluster records only `near_distance`, so every one
+is refused. That is right, because stage F is re-run anyway.
+
+*The pre-registration (ADR 059).* ADR 054 left this question open on purpose. ADR 008 item 6 pre-registers the
+Chemlex test statistic, and three things it names are gone: baselines B1 and B4 (deleted), the amine-subclass
+stratum (deleted with the config block) and the validation side it was measured on (gone with ADR 055).
+- The primary test stands unchanged and moves to the single Chemlex read: pooled within-amine Mann-Whitney over
+  acids, Owen's bootstrap on flat keys, success is an interval that excludes 0.5. It needs nothing that was
+  deleted, because its opponent is 0.5 by construction.
+- The secondary test against B1 and B4 is withdrawn, openly. Restoring them would mean four pieces of code whose
+  only purpose is one comparison.
+- In its place: random ranking (the plate's own control arm) and size-only ranking from the `n_heavy_atoms`
+  column that stage F already writes. The stratum becomes the heavy-atom decile, which is label-free.
+
+*The test-side rule (ADR 061).* `data-guardian` was right that the ADR 055 chemical-space measurement read
+Chemlex substrate structures, while CLAUDE.md §11 said agents never read the Chemlex test side. The rule as
+written forbade a measurement that another accepted record requires. It now says what it protects:
+- Forbidden before the one read: outcome columns, any statistic from them, and any decision informed by one.
+- Permitted, and in two places required: substrate keys, structures, fingerprints and the split's shape. That is
+  how leakage is counted and how a test substrate is kept off the plate.
+- The ADR 055 measurement is recorded as permitted.
+
+*Smaller things from the review*, all done:
+- `test_benchmarks` moved again, from `benchmarks/keys.py` to `io/paths.py` beside `benchmark_labels`, which reads
+  the same configs. It is renamed `class_test_benchmarks` -- not `test_benchmarks_of_class`, which pytest
+  collects as a test function the moment a test module imports it by name, as I found out. It now refuses an
+  answer it cannot derive: a missing folder, no YAML in it, a config without a `class` or `split` key, or a
+  `split` outside `{test, validation}`. Each of those used to read as "this class has no test set", and
+  `scripts/library.py` would then build the amide plate frame with no `test_substrate` rejection.
+- Four tests of `score/pairs.py::_check` had gone out with `pair_features`, while the guard they cover is live.
+  They are back.
+- `positives/width.py::p_width_from_config`, `declared_families` and `standardise/molecule.py::dropped_elements`
+  had no tests of their own. They do now, including the two written claims about `dropped_elements` that were
+  asserted nowhere.
+- A dead `spy_hash: str | None` is now `str`.
+- Stale docstring pointers to deleted code (stage E, `score_baselines.py`, the configs of stage S1) are corrected.
+- `positives/unlabeled.py` was 393 lines against the 300 of §5. Its settings are now in
+  `positives/unlabeled_config.py` (101 lines) beside a 304-line sampler. It is the same cut as
+  `score/pu_config.py` beside `score/pu.py`.
+
+*Decided, not done.* ADR 018's grid of widths below 2,048 bits stays withdrawn and is not re-measured. Every
+shipped config uses 2,048 bits, where the fold is the identity. The grid is needed only if a narrower width is
+ever proposed; then it is measured with the fixed script.
+
+*Two reserved open questions closed* (`docs/design/rebuild.md`, "Open questions"):
+- **The acid SMARTS stays as it is**, `[CX3:1](=O)[OX2H1,OX1-]`, with no carbon required on the acyl carbon.
+  The carbon is already required where it decides a positive: `formed_bond_smarts` is
+  `[#6][#6X3:1](=O)[#7:2]`, so a formamide, urea or carbamate fails the product check and is counted there
+  (774 of 133,778 positive pairs, 637 of them formamides). Adding `[#6]` to the role SMARTS would change
+  nothing about P and would only change which inventory bottles get the acid role, so a different plate frame
+  for no measured gain.
+- **Whether B1 counts documents or distinct pairs** is moot: B1 is deleted (ADR 054) and the comparison that
+  named it is withdrawn (ADR 059).
+
+CLAUDE.md is trimmed back under its own 200-line limit (199 lines, `wc -l CLAUDE.md`), and §10 names the new
+`io/configkeys.py`.
+
+*The second review, and three more fixes.* I sent the second round through `pr-reviewer` as well. No
+BLOCKER this time, and three things worth having:
+- `stage6_rows_only_from_retired` counted dropped **hashes**, while `stage6_rows` is a row count. One
+  `rsmi_hash` can carry several substrate pairs of one class (2,901 amide and 2,231 BH keys do), so the two
+  numbers would not have added up to the class's stage-6 row count, and ADR 058's 13,150 and 5,182 are rows.
+  Both are row counts now, with a test for a reaction that carries two pairs. This number goes into the
+  paper's provenance, so it had to be right before the cluster re-run.
+- `split: Test` still read as "not the test set". My docstring claimed otherwise. I made the claim true: only
+  `test` and `validation` are accepted, a third word stops the run.
+- Three of the eleven entries in `KNOWN_KEYS` (`pu`, `pu_score`, `benchmark.label_rule`) had **no call
+  site** -- a second copy of a key list that the dataclass next door already derives, free to drift. They are
+  gone, with the reason written beside the other deliberate absences, and a test now greps the package to
+  check that every listed kind is actually checked somewhere.
+
+Also: the label-flag check came out of `main` into `check_labels_flag` (80 lines was over §5's 50 for
+orchestration), `scripts/benchmark.py` checks its own config's keys too, and the function is renamed
+`class_test_benchmarks`.
+
+*The guardian's BLOCK, and a statistic I had not noticed.* I asked for the commit, so `data-guardian`
+audited the tree first, and it blocked -- this time not on the code but on my own new rule. ADR 061 said in
+one section that nothing before the single read opens an outcome column, and in the next that
+`scripts/benchmark.py` does; both cannot stand. Worse, it then found that `summary()` in that script was
+still **writing** two statistics of the Chemlex labels -- `positive_share_outside_test` and a
+`positive_share` for the top five conditions -- and printing the share on the terminal. Those were added as
+a *fix* on 2026-10-22, when Chemlex's own `both_unseen` split still looked like the line that mattered.
+Since ADR 055 the whole Chemlex table is our one test set, so a mean of any of its labels is a test-side
+outcome published early, and my own ADR 061 forbids it.
+
+Fixed, the minimal-code way: both fields deleted, the printed line carries only how much was built, and
+the `status` counter merges `all_zero` with `all_above_min` into `replicates_agree`, because the difference
+between those two *is* the direction of the outcome while what the stage has to report is how many
+reactions are usable. ADR 061 now defines "the test side" as the **whole benchmark table, not one of its
+splits**, and names `scripts/benchmark.py` as the single bounded exception: it may open the outcome columns,
+because without it there is no test set, and its report counts rows, reactions and labels and nothing about
+them. Its guardian's own words on the formulation: auditable now, with one question -- did a statistic get
+formed from an outcome column?
+
+I also did the advisory rather than defer it: `class_test_benchmarks` refuses a `.yaml` file under
+`configs/benchmarks/` (every config here ends in `.yml`, so such a file is read by nothing) and a benchmark
+whose `class` has no class config, because a misspelled class matches nothing and so reads as "no test set".
+
+The October shares of the retired validation layer (29.14 % and 32.8 %) stay in `docs/design/modeling.md`
+with a dated head note saying they are history and cannot be re-measured. Deleting them would rewrite a
+record (CLAUDE.md §8); the guardian agreed, on the condition that no code reads them, and none does.
+Second audit: **PASS**.
+
+**Result.** The gate, re-run after all of it:
+
+| check | result |
+|---|---|
+| `uv run ruff check .` | clean |
+| `uv run ruff format .` | clean |
+| `uv run mypy src` | clean, 56 source files |
+| every `scripts/*.py --help` | all 16 import and print their usage |
+| `uv run pytest` | 1,613 passed, 1 skipped |
+
+`git diff --stat` on the working tree: 141 files changed, 4,319 insertions, 16,337 deletions. The morning entry
+gives 138 files, 3,137 insertions and 16,129 deletions; the difference is this evening's work.
+
+**Interpretation.** The three reviews earned their keep. The BLOCKER is the lesson. I wrote a mitigation for a hole
+without checking that the mitigation could be carried out, and the guard I trusted pointed the wrong way. Of the
+three holes I left to discipline, one was unfollowable and one was already wrong. All three are now code. This is
+the second time today that I made a safety argument optional and the data-guardian or the reviewer had to find
+it. And the second review found the same shape of fault one level down: a docstring that claimed a refusal the
+code did not make, and a table of config keys three of whose entries nothing checked against. A guard is only
+as good as the test that proves it fires. The cost of the pre-registration change is real: after today the paper cannot answer "is this not just the
+amine class?" with a number. I recorded it as a loss in ADR 059, not as a simplification.
+
+**Next.**
+- Done after this entry: the working tree split into one-topic commits by `git-curator`, on my word and
+  with the `data-guardian` PASS above. Ten topics: the condition-family width; the metal-salt rule; the
+  anion rule; the pruning; the stage F guard; the retired lane; the config-key check; the benchmark
+  report; the fold-width fix; the docs.
+- The cluster re-run from stage 7a per class with `--retired journals`, then F, S2a x 8, S2b x 8, S2c.
+- Move the candidate-list stage out of `scratch/band_substrates_20261204/candidates.py` into `src/`, with tests
+  and a measured criterion for the band depth.
+- Implement the ADR 059 statistic, with its tests, before the Chemlex side is opened once.
+
+---
+
+## 2026-12-05 — The project pruned to data preparation, the spy method and the inventory; four ADRs; the anion rule
+
+**Context.** The goal is a method that ingests literature reactions and their condition subclass, runs the spy
+method, and for any laboratory predicts the best set of substrates to run. It has to be robust. So I decided
+to leave the models for now: data preparation, the spy method and the transfer to the inventory, as lean as
+possible. The repository carried a lot that this does not use. Everything below is in the working tree of
+`luka/rebuild-clean-slate`. **Nothing is committed.**
+
+**Done.**
+- Pruned the code. The full record is `scratch/prune_docs_20261205/CHANGELOG.md`; the 61 deleted files are in
+  `scratch/prune_docs_20261205/deleted.txt`. Removed: stage E, the S1 baselines, the naive arm and the size
+  control G, the second sampler, the extra benchmarks, the journals lane and `excluded_dois`. Stage F now
+  writes one fingerprint and the size.
+- Measured which test sets sit in the literature's chemical space: `scratch/chemspace_20261205/space.py`,
+  submitted by `run.sbatch`, cluster job 503389.
+- Brought `docs/design/rebuild.md` and `docs/design/modeling.md` in line with the code.
+- Wrote ADR 054 (the pruning), 055 (which test sets stay), 056 (the stage F guard), 057 (the anion rule).
+- Counted the anion cases on the real inventory before writing the rule:
+  `PYTHONPATH=src .venv/bin/python scratch/anion_rule_20261205/net_charge.py`, then `borne.py`, then `grid.py`
+  for the image. The rule is in `library/inventory.py`.
+- Had a reviewer look for stale inputs. It found four paths. I closed one in code (ADR 056) and left three to
+  my own discipline (ADR 054).
+
+**Result.**
+
+The size of the pruning (`git diff --stat` on the working tree, `uv run pytest`):
+
+| | value |
+|---|---:|
+| files changed | 125 |
+| lines deleted (about) | 16,000 |
+| lines added (about) | 1,900 |
+| files deleted | 61 |
+| source modules | 54 |
+| tests passing | 1,527 |
+
+Re-run after writing this entry: **1,527 passed, 1 skipped** in 151 s, and `git diff --stat` reads 138 files
+changed, 3,137 insertions and 16,129 deletions — more than the table, which was taken before today's ADRs and
+design-doc edits. The changelog's 1,509 is the count before the anion rule's 18 tests.
+
+Test sets against the literature positives P (Morgan r=2/2048, nearest-neighbour Tanimoto, control is 1,000
+random P substrates against the rest of P; `scratch/chemspace_20261205/space.py`, job 503389):
+
+| set | share already in P | share with NN >= 0.6 | P-vs-P control |
+|---|---:|---:|---:|
+| Chemlex acid | 59.6 % | 0.862 | 0.745 |
+| Chemlex amine | 26.7 % | 0.394 | 0.695 |
+| JACS.25, JnJ25 | 6-12 % | 0.18-0.24 | not measured |
+| AIChemEco | 96 % | not measured | not measured |
+
+Chemlex stays. JnJ25, JACS.25 and AIChemEco go. **Buchwald-Hartwig now has no test set.**
+
+The anion rule (`net_charge.py`, `borne.py`; 9,635 containers with a SMILES):
+
+| | value |
+|---|---:|
+| containers refused, any C or N atom negative | 101 |
+| containers refused, C and N charge summed per fragment (adopted) | 89 |
+| of the 89, feeding the amide frame | 15 |
+| compounds those 15 contributed | 5 |
+| compounds that lose the frame | 0 |
+| amide frame / BH frame | 1,067 / 933 |
+| covalently drawn metal-carbon bottles, none in a frame | 6 |
+
+Two mistakes found and corrected, one of them mine:
+
+1. **My `--benchmark-labels` defect.** My handling of the flag would have stopped BH from building positives
+   at all, since BH has no test set any more. Corrected: the flag is required for a
+   class with a test set and refused for one without, read from `configs/benchmarks/*.yml` by
+   `scripts/positives.py::test_benchmarks`. A class with no test set reports no leakage count, because a 0
+   would read as "checked, none found".
+2. **The fold-width transpose.** `scripts/counts/count_fold_width.py` folded a fingerprint with
+   `reshape(rows, width, -1).sum(axis=2)`, which sums adjacent buckets. RDKit folds by `hash % fpSize`, so the
+   right form is `reshape(rows, -1, width).sum(axis=1)`. Checked by hand: counts 3 at bucket 1 and 2 at
+   bucket 5, folded from 8 bits to 4, gave 3 at bucket 0 and 2 at bucket 2. The correct answer is 5 at
+   bucket 1. Every row below the source width was wrong. The 2,048-wide row is right. The script is fixed.
+   The sub-2,048 numbers of ADR 018 are withdrawn until re-measured. Nothing shipped depends on them.
+
+**data-guardian blocked the commit, and it was right.** Making `scripts/library.py --test` optional so that
+BH could run without a test set meant an amide run that forgot the flag put the **Chemlex test substrates into
+the plate frame**, with no rejection and no error. I would have weighed out the held-out test set. The second
+mistake of mine today from the same cause: I made a safety argument optional instead of asking the config
+whether it was needed. Fixed in the same way as the positives stage, with `benchmarks/keys.test_benchmarks` as
+the single answer to "does this class have a test set", and both reports now name it. Gate after the fix:
+**1,530 passed, 1 skipped**.
+
+A dead end of my own making. A test-fixing subagent deleted **16 tests** that had nothing to do with its task:
+the whole "stage U at full scale" section. That was eight draws, the ADR 017 gate per draw, the report
+sections, the size diagnostics, the output-refusal promises and the BH run. I found it by diffing the list of
+test function names against HEAD, and restored them. The agent's own account had not mentioned them.
+
+**Interpretation.** The pruning is large and it is not yet checked by anyone but me. The 16 deleted tests tell
+me the gate being green is not enough: a subagent can make a suite pass by removing what fails, so a
+subagent's account of its own deletions is checked, not trusted. The test-name diff against HEAD is now part
+of how I look at a pruning.
+
+The price of the test-set rule is real. BH is validated on a plate and nowhere else. Chemlex amines sit below
+the P-vs-P control (0.394 against 0.695), and I kept the set because the acid side sits above it. I record
+that here so it is not forgotten.
+
+ADR 008 item 6 pre-registers the Chemlex statistic against baselines B1 and B4. Both are deleted. I have
+**not** resolved that. A pre-registration is not reinterpreted quietly, so it needs its own ADR before the
+Chemlex test is read.
+
+Three stale-input paths stay open on purpose (ADR 054). Before the cluster re-run: never pass
+`--sources journals`; rename the orphaned `validation` draw folders; check by eye that no YAML holds a removed
+key.
+
+One slip caught by writing this up: both design docs, edited earlier today, still called the anion rule "not
+built" and quoted 101 of 10,212 bottles, because they were written before the rule was. Corrected the same
+evening in `rebuild.md` (the work-plan table) and `modeling.md` (the "not built" note and the open questions);
+the adopted count is 89 of the 9,635 containers that have a SMILES. A design doc that describes the code is
+only true until the next commit touches the code, which is the argument for doing both in one sitting.
+
+**Next.**
+- `pr-reviewer`, then `data-guardian`. Both running as I write this.
+- Decide ADR 008 item 6 in a new ADR.
+- One full cluster re-run from stage 7a. The stage F schema changed, so `features_sha256` changed, and F,
+  S2a x 8, S2b x 8 and S2c run again, per class. **Not started.**
+- The candidate-list stage, with a measured criterion for the band depth and an ADR. **Not started.**
+- Re-measure the fold-width grid with the fixed script.
+- Commit only when I ask.
+
+---
+
 ## 2026-12-04 — Conditions as families, the narrow BH flow retired, a guard on `provenance_auc`
 
 **Context.** The plate will run all 96 wells under one recipe. The model trains on positives pooled over every

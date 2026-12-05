@@ -5,8 +5,9 @@ Status: draft · 2026-10-01 · restructured 2026-10-09 (ADR 002)
 ## Goal
 
 Turn any literature reaction file into positives `P`: pairs of substrates per reaction class × condition
-family, every molecule in one consistent form, deduplicated across sources, with provenance. HTE sets
-(Chemlex; JnJ25 of bh-hte-ood, ADR 041) go through the same stages and become benchmark labels; they are never training data.
+family, every molecule in one consistent form, deduplicated across sources, with provenance. The one
+HTE set left is Chemlex (the amide test set, ADR 046); it goes through the same stages and becomes benchmark
+labels, never training data. Buchwald-Hartwig has no test set since 2026-12-05 (Stage 7b says why).
 The model side (unlabeled space `U`, features, models, plate design) starts from these tables.
 
 ## Principles
@@ -36,8 +37,15 @@ The model side (unlabeled space `U`, features, models, plate design) starts from
 5 classify     class YAMLs: formed bond → two substrates → roles; records dynamic bonds → 5_classified
 6 standardise  molecules, keys, condition key from the reagent side → 6_standardised
 7 outputs      positives (filters, families, dedup across sources, leakage counts)
-               benchmark labels (per-benchmark rule)
+               benchmark labels (Chemlex only, since 2026-12-05)
 ```
+
+**Sources today (2026-12-05).** Adapters on disk, `ADAPTERS` in `scripts/ingest.py`: `orderly`,
+`uspto_grants`, `uspto_applications`, `choriso`, `pistachio`, and `chemlex` for the test set. The
+journals lane (`ingest/journals.py`, `ingest/resolved.py`, `scripts/journals_manifest.py`) is gone,
+and so are the adapters of the two retired HTE sets (`bh_hte`, `aichemeco`). The open
+sources are ORD/ORDerly, USPTO, CHORISO, CJHIF and NiCOlit, and the licensed one is Pistachio
+(CLAUDE.md §9). CJHIF and NiCOlit have no adapter on disk yet; I do not describe them as built.
 
 | stage | code | config | output (under `derived/<source>/`) |
 |---|---|---|---|
@@ -49,7 +57,7 @@ The model side (unlabeled space `U`, features, models, plate design) starts from
 | 5 classify | `classify/engine.py`, `scripts/classify.py` | `classes/<class>.yml` | `5_classified` |
 | 6 standardise | `standardise/molecule.py`, `scripts/standardise.py` | `standardise.yml` | `6_standardised` |
 | 7 positives | `positives/build.py`, `scripts/positives.py` | `classes/<class>.yml` | `derived/positives/` (+ `private/`) |
-| 7 benchmark | `benchmarks/labels.py`, `scripts/benchmark.py` | `benchmarks/<name>.yml` | `derived/private/benchmarks/<name>/` (ADR 009) |
+| 7 benchmark | `benchmarks/labels.py`, `scripts/benchmark.py` (Chemlex only) | `benchmarks/chemlex.yml` | `derived/private/benchmarks/<name>/` (ADR 009) |
 
 `scripts/run_pipeline.py --source X --paths configs/paths/<machine>.yml` runs stages 1–6 for one
 source; mapping misses are written as shards for the cluster. Paths come from arguments or
@@ -125,6 +133,12 @@ acid–amine couplings in DMF, failures included; read in place from
 Checked 2026-10-09: 625 k ORDerly records build and write in 9.8 s, so adapters read whole files
 (Pistachio, 7.2 M, about 2 min).
 
+**Retired 2026-12-05: row 4 (`journals`) of the table below and the `journals` bullet further down.** I
+dropped the SI-gma journals because the extraction was unaudited and a reader cannot rebuild it. The
+code (`ingest/journals.py`, `ingest/resolved.py`, `scripts/journals_manifest.py`) and its tests are
+deleted. The agreement stays readable; do not build from it. The sources left are rows 1, 2, 3 (not
+read) and 5.
+
 **Literature sources with yields (agreed with Luka 2026-11-17; order revised 2026-11-18 after ADR 040).**
 For positives only the sources that carry a yield matter (counted 2026-11-16/17, `LAB_JOURNAL.md`).
 They are added from the smallest and simplest file to the largest, one at a time; the `licence`
@@ -174,7 +188,7 @@ Shared rule for text yields, one function `yield_from_text(text) -> float | None
   full files, map-stripped canonical reaction key): 0 of the 413,181 forward and 317,327 condition
   reactions with a yield in [20, 100] are missing from USPTO; ORDerly would only add a yield to
   3,339 USPTO reactions (0.8 %). The ORDerly adapter stays for the earlier stages and tests.
-- **journals** (counted and agreed with Luka 2026-11-18, `scratch/adapters_20261118/journals/`):
+- **journals** (**Retired 2026-12-05**, see the line above the table; counted and agreed with Luka 2026-11-18, `scratch/adapters_20261118/journals/`):
   43,833 `*.resolved.json` files in `acs/oprd_since_2000`, `acs/org_lett_since_2000`,
   `acs/jacs_since_2000` and the four `springer/nature_*` folders (15.4 GB); 893,539 records,
   698,185 with a yield in [20, 100] (Org. Lett. 630,908); without the 5 superseded copies the full
@@ -229,6 +243,8 @@ products right; each molecule is parsed and written as RDKit canonical SMILES (n
 is not standardisation), each side sorted. `rsmi_hash` = sha1 of that string, the mapping cache key.
 Unparsable molecule → rejected (`unparsable`). Output `record_id, rsmi, rsmi_hash`. To count first:
 USPTO `|f:|` groups (strip and count) and unparsable rows per source.
+
+**Note 2026-12-05.** The journals figure in the next paragraph (1.7 %) belongs to the retired lane.
 
 **At full scale (measured and agreed with Luka 2026-11-18; `scratch/rsmi_20261118/` (Claude) and
 `scratch/rsmi_20261118_gpt/` (codex), independent, same numbers).** On the first 200k rows of each
@@ -572,12 +588,33 @@ condition family:
 3. deduplicate after standardisation: reaction level (class, family, substrate `key_stereo`s, product)
    and pair level (class, family, `key_A`, `key_B`) with provenance (record_ids, number of sources,
    first year, max yield) — this removes CJHIF's re-merged CHORISO/ORD/USPTO rows;
-4. leakage counts against every benchmark (ADR 010): a substrate's `key_flat` in the benchmark, and the pair in
-   the benchmark (Chemlex `both_unseen` is defined by substrates);
+4. leakage counts against the class's test benchmark, if it has one (ADR 010): a substrate's `key_flat`
+   in the benchmark, and the pair in the benchmark (Chemlex `both_unseen` is defined by substrates).
+   **Live rule since 2026-12-05.** `--benchmark-labels` is required for a class that has a test set
+   and refused for one that has none. Which classes have one is read from `configs/benchmarks/*.yml`
+   (`class` and `split: test`) by `io.class_test_benchmarks`, not from the operator's word. That
+   function refuses an answer it cannot derive -- no `configs/benchmarks/` folder, no YAML in it, or
+   a config without a `class` or a `split` key -- because an empty list is acted on by two stages.
+   Today amide has one (Chemlex) and BH has none. A class with no test set reports
+   `benchmark_labels: []` and **no leakage count at all**: a 0 would read as "checked, none found".
+   `count_leakage(pairs, benchmark=None)` returns `{}`; an empty table that *was* given still raises;
 5. report which substrates the filters remove (e.g. share of acids with a second amide before and after),
    so a systematic loss is visible.
 
 ### Stage 7a at full scale (agreed with Luka 2026-11-27)
+
+**Retired 2026-12-05, parts of this agreement.** (a) Point 4 (`excluded_dois`, the `excluded_doi`
+filter reason, the `doi_removed` report key, `record_doi`, the eight DOIs in
+`configs/classes/buchwald_hartwig.yml`) and the ADR 041 point 5 it implements: the rule matched
+nothing once the journals went (it removed 0 records even before), and with the BH test set gone it
+protected nothing. A test now pins that a DOI is no longer a reason. (b) The "six sources" and the
+journals records in point 1 and in the expected numbers: the journals lane is gone. (c) The BH
+leakage against JnJ25 in point 7: BH has no test set. The live rule for leakage is item 4 of the list
+above. I have not re-measured the expected-numbers table without the journals lane; it needs the
+cluster re-run from stage 7a (the stage F schema changed, so everything after 7a runs again), which
+has not happened. Do not quote that table as current. (d) Point 1's roster: the cluster's stage 3
+report still names `journals`, so the run passes `--retired journals` and stage 7a drops the 13,150
+amide and 5,182 BH reactions that lane alone brought, counted in the report (ADR 058).
 
 Counted first by two independent agents on `reactions/6_standardised` joined to every source's
 records (`scratch/stage7a_counts_20261124/{claude/out,codex}`, reconciled in `reconcile.md`). Both
@@ -602,7 +639,7 @@ differ from the list above, these points supersede it.
    `yield_out_of_range`, `below_min_yield`, `no_yield`. **The `n_reactants == 2`
    filter (`extra_reactant`) is dropped:** it changes no count in either class.
 3. **BH gets `single_reactive_group: true`** (ADR 047 item 4).
-4. **DOI removal (ADR 041 point 5).** `positives.excluded_dois` in the class YAML lists the eight
+4. **DOI removal (ADR 041 point 5). Retired 2026-12-05, see the head of this section.** `positives.excluded_dois` in the class YAML lists the eight
    bh-hte-ood source papers (the JnJ25 entry is the Neves paper itself, `10.1038/s43588-026-01017-6`;
    crosswalk in `scratch/stage7a_counts_20261124/codex/memo.md`). A record is removed when its `source_document`, up to
    the first `|`, equals a listed DOI ignoring case. Only SI-gma journals carry DOIs there; patent and
@@ -619,7 +656,7 @@ differ from the list above, these points supersede it.
    rejects (2,988 rows) have no reliable key and are only counted.
 7. **Leakage is reported, never enforced** (ADR 010, `_count_leakage`): distinct substrates per role,
    pairs with one side, pairs with both sides, against the class's benchmark (amide Chemlex, BH
-   JnJ25 by flat key). Measured: JnJ25 shares 13 aryl halides and 4 amines with BH P, 0 pairs, so
+   JnJ25 by flat key; **BH part retired 2026-12-05**). Measured: JnJ25 shares 13 aryl halides and 4 amines with BH P, 0 pairs, so
    0 reactions; condition-level overlap is not measurable from structure and is reported as such.
    The 63 pairs BH P shares with the other seven bh-hte-ood papers are counted, not removed.
    These overlap numbers come from a structure-only JnJ25 key table built during the count; the
@@ -645,7 +682,31 @@ The P pair set equals the counters' set key by key. Against the scratch anchors 
 
 ## Stage 7b — benchmark labels
 
-`benchmarks/labels.py`, rule per benchmark in `configs/benchmarks/<name>.yml`. Benchmarks are never
+**Retired 2026-12-05: the JnJ25, JACS.25 and AIChemEco subsections and the validation-set section
+below.** My rule: a test set stays only if its data moves largely in the same chemical space as the
+literature corpus. I measured it as the nearest-neighbour Tanimoto (Morgan r=2, 2048 bits) of each
+set's substrates against P, calibrated by 1,000 random P substrates against the rest of P
+(`scratch/chemspace_20261205/`, cluster job 503389):
+
+| set | share already in P (exact) | share with NN >= 0.6 | P-vs-P control |
+|---|---|---|---|
+| Chemlex acid | 59.6 % | 0.862 | 0.745 |
+| Chemlex amine | 26.7 % | 0.394 | 0.695 |
+| JACS.25, JnJ25 | 6-12 % | 0.18-0.24 | - |
+| AIChemEco | 96 % already in P | - | - |
+
+Chemlex stays. JnJ25 and JACS.25 sit far from P. AIChemEco is 96 % in P already, so it measures
+nothing new. Their adapters (`ingest/bh_hte.py`, `ingest/aichemeco.py`), configs, `benchmarks/split.py`
+and `scripts/benchmark_split.py` are deleted.
+
+**Buchwald-Hartwig now has no test set.** What that costs: I cannot score a frozen BH model on held-out
+public data. BH is validated prospectively, on a plate, and nowhere else. The amide class keeps one
+test set, Chemlex (`configs/benchmarks/chemlex.yml`, `split: test`), read once on a frozen model
+(ADR 046); the library refuses its substrates.
+
+`benchmarks/labels.py`, rule per benchmark in `configs/benchmarks/<name>.yml` (today only
+`chemlex.yml`; `scripts/benchmark.py` raises, naming the config, unless `label_source ==
+"conversions"`). Benchmarks are never
 filtered for mapping quality. **Chemlex** (measured 2026-10-09 on the 515 HATU replicate groups:
 replicates that disagree are rarely near the cut-off; median gap 62 conversion points, in 70 of 101
 conflicting pairs one replicate is exactly 0 %):
@@ -668,9 +729,14 @@ rows and 28.3 % positive; reactions 7,898 instead of 7,923 because two amines wr
 one molecule now merge (a sulfonate and its acid; acarbose). Class amide_coupling: 9,383 rows →
 8,883 reactions → 8,735 labelled, 28.1 % positive; HATU + DIPEA + DMF 6,177, 30.9 %; both-unseen test
 1,942, 39.2 %. Chemlex's own `one_unseen` split treats acarbose as two amines (one train, one test):
-4 split conflicts. A noise ceiling as ROC-AUC is left for the baseline step.
+4 split conflicts. A noise ceiling as ROC-AUC was left for the baseline step; the baselines were dropped on 2026-12-05, so it is not planned.
 
 ### JnJ25 of bh-hte-ood (agreed with Luka 2026-11-27, ADR 041)
+
+**Retired 2026-12-05.** JnJ25 was the BH test set. Only 6-12 % of its substrates are already in P and
+0.18-0.24 have a near neighbour (NN >= 0.6), against the table above; it does not move in the
+literature's chemical space. The adapter, `configs/benchmarks/bh_hte.yml` and the label stage are
+deleted. Nothing below is built.
 
 Counted on structure only by two agents on 2026-11-18 (`scratch/bh_hte_structure_20261118/`):
 11,328 JnJ25 rows, no missing structure value, 110 aryl halides, 68 amines, 888 pairs with 4 to
@@ -708,6 +774,10 @@ Counted on structure only by two agents on 2026-11-18 (`scratch/bh_hte_structure
 
 ### JACS.25 of bh-hte-ood, the BH validation set (agreed with Luka 2026-11-27, ADR 046, ADR 049)
 
+**Retired 2026-12-05.** Same measurement as JnJ25 (6-12 % in P, NN >= 0.6 share 0.18-0.24). The
+validation layer of ADR 046 is gone for both classes; ADR 049 (its twelve shared aryl halides) no
+longer has a set to apply to. Adapter and `configs/benchmarks/jacs25.yml` deleted. Nothing below is built.
+
 **Counted first** by two agents, structure columns only (`scratch/jacs25_counts_20261127/`), and in
 agreement: the rows with `Source == "Merck 2025"` are 4,204, one per pair (357 aryl halides, 348
 amines), one condition set, no missing value, integer unique `Unnamed: 0`, no standardisation
@@ -733,6 +803,11 @@ and no pair is. With literature BH P: 35 aryl halides, 21 amines, 1 pair (report
    `rows_scored` and the positive share of the scored rows.
 
 ### AIChemEco, the amide validation set (agreed with Luka 2026-11-27, ADR 046)
+
+**Retired 2026-12-05.** 96 % of AIChemEco is already in P, so reading it tells me nothing the
+literature does not. Adapter (`ingest/aichemeco.py`) and `configs/benchmarks/aichemeco.yml` deleted;
+ADR 052 (its Chemlex-shared rows) no longer has a set to apply to. Nothing below is built, including the
+within-condition ROC-AUC of point 7.
 
 **Source, pinned.** Zhang et al., *Chem. Sci.* 2025, doi:10.1039/d5sc03364k. File
 `data/all_HTE_with_condition.csv` of GitHub `aichemeco/amide_coupling` at commit
@@ -801,6 +876,10 @@ download (its yield among it), before the overlap count; it is logged as the fir
 
 ### Validation sets, and what may be decided on them (ADR 046, 2026-11-24)
 
+**Retired 2026-12-05.** There is no validation set left, for either class. The list of five
+questions below therefore has nowhere to be decided; I have not re-assigned them. The part of ADR 046
+that is still live is the Chemlex test read: once, on a frozen model, logged in the journal.
+
 Each class has one validation set we may read as often as needed, and one test read once on a frozen
 model: amide AIChemEco → Chemlex, BH JACS.25 (`Merck 2025` in the bh-hte-ood CSV) → JnJ25. **This
 list is written before the first read; anything not on it is not decided on a validation set.**
@@ -842,6 +921,9 @@ Both reproduce the 2026-10-21 amide library exactly (529 acids, 538 amines). For
 | compounds that are JnJ25 substrates | 7 | 3 |
 | compounds that are JACS.25 substrates | 11 | 0 |
 
+(The two JnJ25 and JACS.25 rows are from the 2026-11-27 count; both sets are retired, so they are
+history, not inputs.)
+
 `bh-mol-v2` recovers no container the amide path refuses and refuses 235 it accepts, all
 `fragment_ambiguous`: the export writes acids as a carboxylate with a separate `[H+]`
 (`C(=O)[O-].[H+]`, 213 of the 235), and `bh-mol-v2` refuses a charged carboxylate by design
@@ -855,12 +937,16 @@ Both reproduce the 2026-10-21 amide library exactly (529 acids, 538 amines). For
    `classify/groups.py` (`single_site_role`), and both `positives.build.group_fails` and the library
    call it. Haloanilines (one halide and one NH) stay out as `both_roles`.
 3. **Test substrates are refused** (ADR 047 item 2): a compound whose flat InChIKey is a substrate of
-   the class's test set in the same role gets reason `test_substrate` (BH: JnJ25; amide: Chemlex).
-   The keys are read from the test label table, key columns only.
-4. **Validation substrates are flagged**, `in_validation` (BH: JACS.25; amide: AIChemEco), and kept.
+   the class's test set in the same role gets reason `test_substrate`. Only amide has a test set
+   (Chemlex); BH has none since 2026-12-05. The keys are read from the test label table, key columns
+   only. `scripts/library.py --test NAME` is therefore optional: omit it for a class with no test set
+   and the report says so. `library_table(inventory, rule, std, test_keys)` raises `ValueError` when
+   `test_keys` does not name exactly the class's roles.
+4. **Retired 2026-12-05:** validation substrates were flagged `in_validation` and kept. The column and
+   `--validation` are gone, because the validation sets are gone.
 5. **Overlap with literature P** is counted in the report and nothing is removed for it.
 
-The amide library of 2026-10-21 predates points 1–4 (it used the default policy already, but it does
+The amide library of 2026-10-21 predates points 1–3 (it used the default policy already, but it does
 not refuse Chemlex substrates); it is rebuilt with the same code.
 
 ## Work plan
@@ -880,12 +966,44 @@ entry; commit only when Luka asks.
 | 6 | `standardise/molecule.py`, `standardise/table.py`, `scripts/standardise.py` | done 2026-10-09 (1,376 reproduced; exploration scripts deleted) |
 | 7 | `benchmarks/labels.py`, `benchmarks/measurements.py`, `configs/benchmarks/chemlex.yml`, `scripts/benchmark.py` | done 2026-10-09 (8,735 / 28.1 %; old check 8,454 rows / 28.3 % reproduced; old script deleted) |
 | 8 | `positives/`, `io.write_table`, leakage counts | done for open sources 2026-10-09 (full ORDerly: 28,158 pairs, 1,177 HATU_DIPEA_DMF); the private run waits for Pistachio |
-| 9 | adapters uspto, choriso, journals (`read_journals`), pistachio; `yield_from_text`; `run_pipeline.py`; `configs/paths/cluster.yml`; sharded GPU mapping; BH via stage 6 | each adapter verified on a sample and its count; the positives per class compared with a re-runnable scratch count by InChIKey pair, every scratch-only pair with an `src` reject reason; grid of 20 scratch-only and 20 src-only pairs per class checked by hand |
-| 10 | bh-hte-ood adapter (JnJ25 only, ADR 041) + `configs/benchmarks/bh_hte.yml` + `classes/buchwald_hartwig.yml` | structure count first (no outcomes); replicate rule; authors' 10 % label; main test and both-substrates-unseen subset; training reactions of the eight source papers removed by DOI; overlap by InChIKey at substrate, pair and reaction level (HiTEA is no longer a separate test) |
+| 9 | adapters uspto, choriso, journals (`read_journals`; journals retired 2026-12-05), pistachio; `yield_from_text`; `run_pipeline.py`; `configs/paths/cluster.yml`; sharded GPU mapping; BH via stage 6 | each adapter verified on a sample and its count; the positives per class compared with a re-runnable scratch count by InChIKey pair, every scratch-only pair with an `src` reject reason; grid of 20 scratch-only and 20 src-only pairs per class checked by hand |
+| 10 | **Retired 2026-12-05** (BH has no test set; `excluded_dois` gone). Was: bh-hte-ood adapter (JnJ25 only, ADR 041) + `configs/benchmarks/bh_hte.yml` + `classes/buchwald_hartwig.yml` | structure count first (no outcomes); replicate rule; authors' 10 % label; main test and both-substrates-unseen subset; training reactions of the eight source papers removed by DOI; overlap by InChIKey at substrate, pair and reaction level (HiTEA is no longer a separate test) |
+
+**Still to come (2026-12-05; not done, not described as done).**
+
+| # | step | done when |
+|---|---|---|
+| 11 | the candidate-list stage: `scratch/band_substrates_20261204/candidates.py` (136 lines) moved into `src/` with tests; the hard-coded `RANKING` and cwd-relative paths dropped; `NEEDS_CHEMIST_REVIEW.csv` kept | tests green; the band depth N has a measured criterion and an ADR |
+| 12 | ~~the `anionic_substrate` library rule~~ **done 2026-12-05, ADR 057** | a container is refused when some fragment of its source SMILES carries a negative formal charge borne by its carbon and nitrogen in sum: 89 of 9,635 containers with a SMILES, 15 of them in the amide frame and none in BH's; **no compound loses either frame** (amide 1,067, BH 933). `PYTHONPATH=src .venv/bin/python scratch/anion_rule_20261205/borne.py` |
+| 13 | one full re-run from stage 7a on the cluster, per class | F, S2a x 8, S2b x 8 and S2c all run again, because the stage F schema changed and `features_sha256` with it; orphaned legacy draw folders renamed first; never `--sources journals` |
+| 14 | re-measure the fold-width numbers | `scripts/counts/count_fold_width.py` summed adjacent buckets until 2026-12-05 (fixed: `reshape(rows, -1, width).sum(axis=1)`); every row below 2,048 bits was wrong, so ADR 018's width grid must be re-measured before it is cited |
 
 ## Open questions
 
+**Reserved by Luka, still open (2026-12-05):** whether U's design is fair; the ORDerly leakage
+question (settled: all 489 ORD datasets are monthly USPTO grant blocks, 1976-2016).
+
+Two of that list were closed on the evening of 2026-12-05.
+
+- **The acid SMARTS stays as it is**, `[CX3:1](=O)[OX2H1,OX1-]`, without a required carbon on the
+  acyl carbon. The carbon is already required where it decides a positive: `formed_bond_smarts`
+  is `[#6][#6X3:1](=O)[#7:2]`, so a formamide, urea or carbamate fails the product check and is
+  counted there (774 of 133,778 positive pairs, 637 of them formamides, "Stage 6 at full scale").
+  Adding `[#6]` to the role SMARTS would change nothing about P and would only change which
+  inventory bottles get the acid role — a different plate frame for no measured gain. If the frame
+  is ever in question, the count comes first (CLAUDE.md §8).
+- **Whether B1 counts documents or distinct pairs** is moot: B1 was deleted with the baseline stack
+  (ADR 054), and the comparison that named it is withdrawn (ADR 059).
+
+The older list below dates from October and November. I have not checked each line against what was
+decided since; the ones I can tie to the code are marked.
+
 ### PAYN development experiment (2026-11-10)
+
+**Retired 2026-12-05.** Both experiments (ADR 033, ADR 034) are scratch work that read validation
+labels and score them with the evaluation package. The validation sets and the package
+(`src/platepu/evaluate/`) are deleted, and the pipeline has one model arm (`pair_hgb_spy`). The code
+stays in `scratch/payn_*` as a record only; no part of it is the plan now.
 
 ADR 034 adds two separately frozen development candidates: all-P regression and the same PAYN
 RN sets with regression weight 0.1. It reuses ADR033's private input snapshots, freezes new
@@ -903,12 +1021,16 @@ fitting; no test/HiTEA reads, no historical-output replacement. See ADR 033 for 
 - First plate class: amide/SNAr (open data suffices) or a cross-coupling (Pistachio needed early)?
 - Yield cut-off for positives (none, 10 or 20 %): chosen in step 8 from P sizes.
 - How exactly is Chemlex conversion computed (wavelength, denominator)? Check Zhong et al., Methods.
-- Cluster: RXNMapper environment, GPU and SLURM setup for the mapping shards.
-- Stage 4 runs ~150–280 reactions/s on one core (CGR via SDF): ~1–1.5 days for 20 M reactions, so it
-  needs sharding on the cluster too.
-- Allowed dynamic bonds for Buchwald–Hartwig: from counts in step 10 (literature positives, or the test set's structure only; ADR 041).
+- Answered, kept for the record: the cluster mapping setup and the sharding of stage 4 (both done,
+  see Mapping and Stage 4 above); allowed dynamic bonds for BH (`[2]`, `configs/classes/buchwald_hartwig.yml`);
+  the yield cut-off (`min_yield_pct: 20` in both class YAMLs).
 
 ## Narrow BH baseline (14 November 2026)
+
+**Retired 2026-12-05.** The narrow flow was already retired on 2026-12-04 (Stage 6, "BH through
+stage 6"). Its inputs were resolved-JSON artifacts, which is the journals lane, now deleted. What is
+still the plan: the BH molecule policy. It lives in `standardise/bh.py` and is read by
+`bh-mol-v2` (ADR 045), described in Stage 6. Nothing else below is built.
 
 Authorized implementation, synthetic validation only; no corpus, mapper, benchmark or server run.
 Amide stages, schemas and v2 identities remain unchanged. BH v1 covers intermolecular aryl/heteroaryl
