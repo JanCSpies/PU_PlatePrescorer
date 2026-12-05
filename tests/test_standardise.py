@@ -220,7 +220,7 @@ def test_dative_pd_nulls_the_condition_key_but_not_the_elements(
 
 def test_pd_dropped_as_a_counter_ion_still_shows_in_the_elements() -> None:
     """A config that lists [Pd] as a counter-ion empties the condition key; the elements keep Pd."""
-    drops_pd = StdConfig("test", {}, frozenset({"[Pd]"}))
+    drops_pd = StdConfig("test", {}, frozenset({"[Pd]"}), frozenset())
     assert condition_key(("[Pd]",), (), drops_pd) == ()
     assert molecule.reagent_elements("[Pd]") == ["Pd"]
 
@@ -247,3 +247,51 @@ def test_one_unparsable_reagent_makes_the_elements_null(config: StdConfig) -> No
     assert (
         condition_key(("[Pd]", "C(=O"), (), config) is None
     )  # the key's own null, unchanged
+
+
+# --- dropped_elements: what the standardiser threw away (the library's salt rule) ---------------
+# Tested only through the library's `metal_salt` rows until an independent review on 2026-12-05.
+# Its two written claims -- a metal also present in the kept molecule is not reported, and H appears
+# only when the source wrote it -- were asserted nowhere. Every SMILES below is an inventory case.
+
+
+def test_lead_acetate_reports_the_metal_it_lost() -> None:
+    """LargestFragmentChooser turns lead(II) acetate into acetic acid: the bottle is not the acid."""
+    assert molecule.dropped_elements("CC(=O)[O-].CC(=O)[O-].[Pb+2]", "CC(=O)O") == {
+        "Pb"
+    }
+
+
+def test_a_sodium_carboxylate_reports_sodium() -> None:
+    """Allowed or not is the caller's question (``StdConfig.droppable_elements``), not this one's."""
+    assert molecule.dropped_elements("CC(=O)[O-].[Na+]", "CC(=O)O") == {"Na"}
+
+
+def test_nothing_lost_is_an_empty_set() -> None:
+    assert molecule.dropped_elements("CC(=O)O", "CC(=O)O") == frozenset()
+
+
+def test_a_metal_also_present_in_the_kept_molecule_is_not_reported() -> None:
+    """n-BuLi with a lithium counter-ion drawn beside it: the kept fragment still holds Li.
+
+    Elements are compared as sets, so this is empty -- which is the documented behaviour and the
+    reason a covalently drawn organometallic needs a rule of its own (ADR 057 counted 6 such
+    containers, none of which reaches a plate frame).
+    """
+    assert molecule.dropped_elements("CCCC[Li].[Li+]", "CCCC[Li]") == frozenset()
+
+
+def test_hydrogen_appears_only_when_the_source_wrote_it() -> None:
+    """Implicit hydrogens are not atoms, so an ammonium salt's ``[H+]`` is reported and ethane's
+    hydrogens are not."""
+    assert "H" in molecule.dropped_elements("CC(=O)[O-].[NH4+].[H+]", "CC(=O)O")
+    assert molecule.dropped_elements("CC", "CC") == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("original", "kept"),
+    [("not a smiles", "CC(=O)O"), ("CC(=O)O", "not a smiles")],
+)
+def test_an_unparsable_smiles_on_either_side_raises(original: str, kept: str) -> None:
+    with pytest.raises(ValueError, match="unparsable SMILES"):
+        molecule.dropped_elements(original, kept)

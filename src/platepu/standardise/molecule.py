@@ -19,6 +19,7 @@ import yaml
 from rdkit import Chem, rdBase
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
+from platepu.io import check_known_keys
 from platepu.reactions.smiles import strip_atom_maps
 
 Role = Literal["substrate", "agent", "solvent"]
@@ -39,11 +40,15 @@ class StdConfig:
         std_version: Version written into every result; change it with the config.
         synonyms: Canonical agent/solvent SMILES → the canonical SMILES used instead.
         counter_ions: Canonical SMILES dropped from condition keys.
+        droppable_elements: Element symbols a fragment dropped from a substrate may contain.
+            Read by the library's salt rule (``dropped_elements``), by nothing in the reaction
+            path, so it is not part of what ``std_version`` versions.
     """
 
     std_version: str
     synonyms: Mapping[str, str]
     counter_ions: frozenset[str]
+    droppable_elements: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -71,11 +76,13 @@ class StdResult:
 def load_std_config(path: Path) -> StdConfig:
     """Read ``standardise.yml``; every SMILES in it must parse, else ValueError."""
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    check_known_keys(path, config, "standardise")
     synonyms = {_canonical(k): _canonical(v) for k, v in config["synonyms"].items()}
     return StdConfig(
         std_version=str(config["std_version"]),
         synonyms=synonyms,
         counter_ions=frozenset(_canonical(ion) for ion in config["counter_ions"]),
+        droppable_elements=frozenset(config["droppable_elements"]),
     )
 
 
@@ -168,10 +175,10 @@ def _reagent_elements(reagents: str) -> list[str] | None:
     fragment separator, and a ring bond may be written across one (``C1.[Pd]1`` is one molecule).
     A field that does not parse as a whole is None, which is what stage 7a fails closed on.
     """
-    mol = Chem.MolFromSmiles(reagents)
-    if mol is None:
+    try:
+        return sorted(_elements(reagents))
+    except ValueError:
         return None
-    return sorted({atom.GetSymbol() for atom in mol.GetAtoms()})
 
 
 def heavy_atom_count(smiles: str) -> int:
@@ -187,6 +194,33 @@ def heavy_atom_count(smiles: str) -> int:
     if mol is None:
         raise ValueError(f"unparsable SMILES: {smiles}")
     return int(mol.GetNumHeavyAtoms())
+
+
+def dropped_elements(original: str, kept: str) -> frozenset[str]:
+    """Element symbols the standardiser lost on the way from ``original`` to ``kept``.
+
+    The salt rule of the library (CLAUDE.md §6) asks what was thrown away: ``LargestFragmentChooser``
+    turns lead(II) acetate into acetic acid, so the bottle would enter the plate frame as a different
+    compound. Lead is in the answer here; sodium, for a sodium carboxylate, is too, and the caller's
+    allowlist (``StdConfig.droppable_elements``) decides which of them is acceptable.
+
+    Elements are compared as sets, not fragment by fragment, so a metal that is also part of the kept
+    molecule is not reported: that molecule is a covalent organometallic rather than a salt, and a
+    single-fragment organometallic is kept as written anyway. Implicit hydrogens are not atoms, so
+    ``H`` appears only when the source wrote it (``[H+]``).
+
+    Args:
+        original: The SMILES as the source gave it.
+        kept: The standardised SMILES of what survived.
+
+    Returns:
+        The element symbols of ``original`` that ``kept`` does not have; empty when nothing was lost.
+
+    Raises:
+        ValueError: either SMILES does not parse.
+    """
+    with rdBase.BlockLogs():
+        return frozenset(_elements(original) - _elements(kept))
 
 
 def in_family(condition: Iterable[str] | None, members: AbstractSet[str]) -> bool:
@@ -222,6 +256,14 @@ def _neutral_smiles(mol: Chem.Mol) -> str | None:
     if parsed is None:
         return None
     return str(Chem.MolToSmiles(_UNCHARGER.uncharge(parsed)))
+
+
+def _elements(smiles: str) -> set[str]:
+    """Distinct element symbols of one SMILES; ValueError when RDKit cannot read it."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError(f"unparsable SMILES: {smiles}")
+    return {atom.GetSymbol() for atom in mol.GetAtoms()}
 
 
 def _canonical(smiles: str) -> str:

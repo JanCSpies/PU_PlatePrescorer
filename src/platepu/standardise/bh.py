@@ -22,7 +22,9 @@ class BHStandardiser:
     """
 
     def __init__(self, version: str, counter_ions: Iterable[str] = ()):
-        self.config = StdConfig(version, {}, frozenset())
+        # No synonyms, no condition counter-ions, and no salt rule: this policy refuses a salt
+        # itself (``fragment_ambiguous``), so the library's allowlist never has to judge one.
+        self.config = StdConfig(version, {}, frozenset(), frozenset())
         self.counter_ions = frozenset(_allowlist_entry(ion) for ion in counter_ions)
         if version != "bh-mol-v2" and self.counter_ions:
             raise ValueError(f"{version} takes no counter-ion allowlist")
