@@ -1,0 +1,31 @@
+# The same run at one condition family (ADR 053), for Buchwald-Hartwig. The plate runs every well
+# under one recipe, so the model trains on the positives of that recipe rather than on the class.
+# Xantphos_Cs2CO3 carries 2,601 of the class's 18,385 positive pairs and a literature hit rate of
+# 0.8374 against a weighted mean of 0.8606, which is the just-below-average condition the record
+# asks for. Feasibility was measured before the decision: one real stage-U draw at this width passed
+# the ADR 017 gate at 0.5105 and 0.5135 (scratch/bh_condition_20261204/one_draw.py).
+# Every other setting is the class-width config's, unchanged, so width is the only difference.
+
+# Stage S2b, the final fit. Spy arm, PRIMARY block from 2026-11-02 (ADR 030) (docs/design/modeling.md "S2b"; ADR 028, ADR 029).
+# Every value here is hashed into every score row, by value and not by file (`config_sha256`).
+#
+# The spy arm is the PRIMARY method (ADR 014 item 1) and stays so whatever the naive arm scores. If
+# the naive arm wins, that is reported as "the choice of PU method changed the answer by X", not as
+# a substitution; Luka kept ADR 014 item 1 on 2026-11-02, before any validation read.
+model: pair_hgb_spy
+# `morgan_near` at the per-class distance of ADR 050 (amide 5, BH 4). It must agree with the S2a config named below, because the
+# reliable negatives it trains on were cut under that block, and the script refuses the pair if not.
+feature_block: morgan_near
+# One condition family, not the class (ADR 053): the width the model trains on.
+p_width: Xantphos_Cs2CO3
+unlabeled: unlabeled_literature_xantphos_k10
+# **The arm.** This names the S2a config whose <stem>.negatives.parquet supplies the negative class.
+# `null` here would be the naive arm instead.
+negatives: pu_spy_morgan_near_xantphos
+learner: HistGradientBoostingClassifier
+learner_params:
+  # Must match the S2a config's exactly, or the script refuses the pointer: a model fitted under
+  # different learner settings than the ones that chose its negatives is two experiments in one.
+  max_iter: 200
+  early_stopping: false
+seed: 20261102
