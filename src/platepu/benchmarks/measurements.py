@@ -2,10 +2,10 @@
 
 Roles come from the benchmark's own columns (``reactants[0]``, ``reactants[1]``), the class is checked
 with the role SMARTS on those molecules, and molecules are standardised exactly like the positives,
-so keys match. The mapping is used only as a check (``n_mapped_in_class``); it never removes a row.
+so keys match. The atom mapping plays no part here.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 
 import pandas as pd
 import pyarrow as pa
@@ -60,7 +60,6 @@ def reaction_labels(
     splits: pd.DataFrame,
     split_columns: Sequence[str],
     rule: LabelRule,
-    mapped_in_class: Collection[str],
 ) -> pd.DataFrame:
     """Label each in-class reaction (same substrates and condition) from its measurements.
 
@@ -69,7 +68,6 @@ def reaction_labels(
         splits: ``source_id``-keyed split labels of the benchmark (``record_id`` column).
         split_columns: Splits that must agree across one reaction's measurements.
         rule: The benchmark's label rule.
-        mapped_in_class: record_ids the mapping also put in this class (stage 5), for the check.
 
     A reaction whose measurements disagree on a split gets None for that split (unusable) and
     ``split_conflict = True``. Seen in Chemlex: acarbose written as two SMILES of one molecule was
@@ -81,7 +79,6 @@ def reaction_labels(
         how="left",
         validate="one_to_one",
     )
-    rows["mapped_in_class"] = rows["record_id"].isin(set(mapped_in_class))
     grouped = rows.groupby(REACTION, sort=False)
     conflict = grouped[list(split_columns)].nunique(dropna=False).gt(1)
     first = grouped.agg(
@@ -89,7 +86,6 @@ def reaction_labels(
         key_a_flat=("key_a_flat", "first"),
         substrate_b=("substrate_b", "first"),
         key_b_flat=("key_b_flat", "first"),
-        n_mapped_in_class=("mapped_in_class", "sum"),
         std_version=("std_version", "first"),  # one config per measurements() call
         **{column: (column, "first") for column in split_columns},
     )

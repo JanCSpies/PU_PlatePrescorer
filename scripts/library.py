@@ -25,7 +25,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from platepu.benchmarks.keys import KEY_COLUMNS, role_keys, role_keys_from
+from platepu.benchmarks.keys import role_keys, role_keys_from
 from platepu.classify.engine import ClassRule, load_class
 from platepu.io import (
     benchmark_labels,
@@ -38,6 +38,7 @@ from platepu.io import (
     write_table,
 )
 from platepu.library.inventory import library_table, read_inventory
+from platepu.library.pairs import FLAT_KEYS
 from platepu.standardise.molecule import StdConfig, load_std_config
 
 
@@ -47,7 +48,7 @@ def positives_per_role(
     """Library compounds per role that literature P (family ``all``) also holds; counted only."""
     positives = pq.read_table(
         root / "positives" / name / "positives.parquet",
-        columns=["family", *KEY_COLUMNS],
+        columns=["family", *FLAT_KEYS],
         filters=[("family", "==", "all")],
     ).to_pandas()
     seen = role_keys_from(positives, rule)
@@ -64,10 +65,17 @@ def report(
     args: argparse.Namespace,
     tables: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame],
     rule: ClassRule,
-    labels: dict[str, Path],
+    labels_path: Path | None,
 ) -> dict[str, object]:
-    """The report, built before anything is written so a failure leaves no half-updated output."""
+    """The report, built before anything is written so a failure leaves no half-updated output.
+
+    ``labels`` names the test set's label table by path and hash, and is empty for a class without
+    a test set: no substrate was refused, which is not the same as "checked and none found".
+    """
     inventory, compounds, rejected = tables
+    labels = {}
+    if labels_path is not None:
+        labels["test"] = {"path": str(labels_path), "sha256": sha256(labels_path)}
     return {
         "stage": "library",
         "class": args.name,
@@ -85,20 +93,18 @@ def report(
         # Named explicitly, so "this class has no test set" is a statement in the report and not
         # the absence of one (data-guardian, 2026-12-05).
         "test_benchmarks": class_test_benchmarks(args.name),
-        "labels": {
-            split: {"path": str(path), "sha256": sha256(path)}
-            for split, path in labels.items()
-        },
+        "labels": labels,
     }
 
 
-def expected_version(rule: ClassRule, std: StdConfig) -> str:
-    """The ``std_version`` the class's substrate policy writes (``substrate_policy``)."""
-    return rule.std_version or std.std_version
+def read_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
+    """The arguments, once ``--test`` agrees with the benchmark configs of the class.
 
-
-def main(argv: Sequence[str] | None = None) -> None:
-    """Read the inventory, keep compounds that fit one role of the class, write the library."""
+    Whether a class has a test set is read from ``configs/benchmarks/``, never taken from the
+    operator's word. ``--test`` was merely optional for one day, and an amide run that omitted it
+    put the Chemlex test substrates into the plate frame with no ``test_substrate`` rejection and
+    no error (data-guardian BLOCK, 2026-12-05).
+    """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name", help="class name, e.g. amide_coupling")
     parser.add_argument("inventory", type=Path)
@@ -115,10 +121,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         "class that has none, which since 2026-12-05 is Buchwald-Hartwig (ADR 055)",
     )
     args = parser.parse_args(argv)
-
-    # From the benchmark configs, never from the operator's word. `--test` was merely optional for
-    # one day, and an amide run that omitted it put the Chemlex test substrates into the plate frame
-    # with no `test_substrate` rejection and no error (data-guardian BLOCK, 2026-12-05).
     expected = class_test_benchmarks(args.name)
     if expected and not args.test:
         parser.error(
@@ -136,28 +138,38 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"class {args.name} has no test benchmark in configs/benchmarks/, so there are no test "
             f"substrates to refuse; drop --test {args.test}"
         )
+    return args
 
+
+def refused_substrates(
+    labels_path: Path | None, rule: ClassRule, std: StdConfig
+) -> dict[str, frozenset[str]]:
+    """The flat keys the space must refuse, per role; none for a class without a test set.
+
+    The keys must come from the standardisation this class's substrates are written under
+    (``substrate_policy``); ``role_keys`` refuses a label table of another one.
+    """
+    if labels_path is None:
+        return dict.fromkeys((rule.role_a, rule.role_b), frozenset())
+    return role_keys(labels_path, rule, rule.std_version or std.std_version)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Read the inventory, keep compounds that fit one role of the class, write the library."""
+    args = read_arguments(argv)
     start = time.perf_counter()
     class_path = Path(f"configs/classes/{args.name}.yml")
     rule, std = load_class(class_path), load_std_config(args.standardise)
-    # No test set means no substrate to refuse, and the report's empty `labels` says so rather
-    # than showing a count of 0 that a reader could mistake for "checked and none found".
-    labels = (
-        {"test": benchmark_labels(args.root, args.test, rule.name, "test")}
-        if args.test
-        else {}
+    labels_path = (
+        benchmark_labels(args.root, args.test, rule.name) if args.test else None
     )
-    version = expected_version(rule, std)
+
     inventory = read_inventory(args.inventory)
     compounds, rejected = library_table(
-        inventory,
-        rule,
-        std,
-        role_keys(labels["test"], rule, version)
-        if labels
-        else dict.fromkeys((rule.role_a, rule.role_b), frozenset()),
+        inventory, rule, std, refused_substrates(labels_path, rule, std)
     )
-    counts = report(args, (inventory, compounds, rejected), rule, labels)
+
+    counts = report(args, (inventory, compounds, rejected), rule, labels_path)
     out = space_path(args.root, args.name, args.space)
     for table, path in ((compounds, out), (rejected, rejected_path(out))):
         write_table(

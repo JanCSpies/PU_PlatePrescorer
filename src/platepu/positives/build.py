@@ -252,7 +252,7 @@ def _usable(yield_pct: pd.Series) -> pd.Series:
 def group_fails(rows: pd.DataFrame, rule: ClassRule) -> pd.Series:
     """Whether a row's substrates fail the single-group rule; each molecule is counted once.
 
-    The one place the rule lives: stage 7a filters with it and stage 7b counts with it.
+    The one place the rule lives: stage 7a filters with it and the one benchmark read selects its rows with it.
     """
     roles = {
         smiles: single_site_role(smiles, rule)

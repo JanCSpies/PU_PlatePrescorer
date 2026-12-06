@@ -20,18 +20,30 @@ FIXTURE = ROOT / "tests" / "data" / "mapped_12rows.parquet"
 
 @pytest.fixture(scope="module")
 def cleaned() -> tuple[dict[str, dict[str, object]], dict[str, str]]:
-    """Clean the fixture once: rows by record_id, and reject reasons by record_id."""
-    table, rejected = clean_table(
-        pq.read_table(FIXTURE), load_pipeline(ROOT / "configs" / "clean.yml")
-    )
-    rows = {row["record_id"]: row for row in table.to_pylist()}
-    return rows, dict(
+    """Clean the fixture once: rows and reject reasons, both looked up by the fixture's record_id.
+
+    Stage 4 knows a reaction by its ``rsmi_hash`` only (ADR 043), so the fixture's record ids are
+    translated here; ``chemlex:4`` and ``chemlex:5`` are one reaction and share a row.
+    """
+    mapped = pq.read_table(FIXTURE)
+    table, rejected = clean_table(mapped, load_pipeline(ROOT / "configs" / "clean.yml"))
+    by_hash = {row["rsmi_hash"]: row for row in table.to_pylist()}
+    reasons = dict(
         zip(
             rejected["record_id"].to_pylist(),
             rejected["reason"].to_pylist(),
             strict=True,
         )
     )
+    record_hash = dict(
+        zip(
+            mapped["record_id"].to_pylist(),
+            mapped["rsmi_hash"].to_pylist(),
+            strict=True,
+        )
+    )
+    rows = {rid: by_hash[h] for rid, h in record_hash.items() if h in by_hash}
+    return rows, {rid: reasons[h] for rid, h in record_hash.items() if h in reasons}
 
 
 def test_correct_amide_coupling_has_two_dynamic_bonds(
@@ -57,8 +69,9 @@ def test_reaction_without_product_is_rejected(cleaned: tuple[dict, dict]) -> Non
     assert rejected == {"orderly:267359": "no_product"}
 
 
-def test_output_keeps_the_key_and_the_licence(cleaned: tuple[dict, dict]) -> None:
-    """Every later stage needs record_id and licence; 11 of 12 rows go on."""
+def test_output_is_keyed_by_the_reaction_hash_alone(cleaned: tuple[dict, dict]) -> None:
+    """11 of 12 records go on; no record_id or licence below stage 3 (ADR 043)."""
     rows, _ = cleaned
     assert len(rows) == 11
-    assert all(row["licence"] == "open" for row in rows.values())
+    assert all("record_id" not in row and "licence" not in row for row in rows.values())
+    assert rows["chemlex:4"]["rsmi_hash"] == rows["chemlex:5"]["rsmi_hash"]

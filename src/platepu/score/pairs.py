@@ -1,16 +1,44 @@
-"""Pair rows for stage S: which grid pairs are unlabeled, and the matrix a pair model is fitted on."""
+"""Pair rows for stage S, in the order the stage uses them.
+
+Which positives are fitted (``positives_to_fit``), which grid pairs are unlabeled (``split_grid``),
+and the matrix a pair model is fitted on (``pair_matrix``). The key columns of a pair
+(``STEREO_KEYS``, ``FLAT_KEYS``) are defined once, in ``library.pairs``.
+"""
 
 import numpy as np
 import pandas as pd
 
 from platepu.features.blocks import block_matrix
+from platepu.features.substrate import SIZE
+from platepu.io import strictest_licence
+from platepu.library.pairs import FLAT_KEYS, STEREO_KEYS
+from platepu.positives.width import at_width
 
-PAIR_KEYS = ["key_a_stereo", "key_b_stereo", "key_a_flat", "key_b_flat"]
-FLAT_KEYS = ["key_a_flat", "key_b_flat"]
-# The two sides of a pair, in the order their fingerprints sit in the matrix.
-SIDES = ("key_a_stereo", "key_b_stereo")
 # Rows filled per step, so the temporary beside the matrix stays near 1 GB.
 ROWS_PER_CHUNK = 65_536
+
+
+def positives_to_fit(
+    tables: dict[str, pd.DataFrame], p_width: str
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """P of this run, one row per flat pair, and the two values every output row is stamped with.
+
+    One row per flat pair because the fingerprints do not see stereochemistry: two stereoisomers
+    of a pair in two folds would let a spy be scored by a model that saw its twin.
+
+    Returns:
+        The positives of the config's width, and ``std_version`` and ``licence``: the one
+        standardisation of the inputs, and the strictest licence of P and the space.
+    """
+    at_this_width = at_width(tables["positives"], p_width)
+    stamp = {
+        "std_version": one_std_version(tables),
+        # Before the pairs are reduced to one row each: the row dropped may be the stricter one.
+        "licence": strictest_licence(
+            [*at_this_width["licence"], *tables["space"]["licence"]]
+        ),
+    }
+    return at_this_width.drop_duplicates(FLAT_KEYS).reset_index(drop=True), stamp
 
 
 def split_grid(
@@ -63,6 +91,22 @@ def check_reported(positives: pd.DataFrame, reported: pd.DataFrame) -> None:
         )
 
 
+def positives_in_grid(positives: pd.DataFrame, grid: pd.DataFrame) -> np.ndarray:
+    """One flag per positive: its flat pair is a pair of the space's grid."""
+    return pd.MultiIndex.from_frame(positives[FLAT_KEYS]).isin(
+        pd.MultiIndex.from_frame(grid[FLAT_KEYS])
+    )
+
+
+def pair_heavy_atoms(unlabeled: pd.DataFrame, substrates: pd.DataFrame) -> np.ndarray:
+    """The summed heavy atoms of every unlabeled pair: the report checks the score against size."""
+    sizes = substrates.set_index("key_stereo")[SIZE]
+    pair_size = unlabeled["key_a_stereo"].map(sizes) + unlabeled["key_b_stereo"].map(
+        sizes
+    )
+    return pair_size.to_numpy(dtype=float)
+
+
 def pair_matrix(pairs: pd.DataFrame, substrates: pd.DataFrame) -> np.ndarray:
     """The fingerprint of side A then of side B, one float64 row per pair in the pairs' own order.
 
@@ -80,14 +124,15 @@ def pair_matrix(pairs: pd.DataFrame, substrates: pd.DataFrame) -> np.ndarray:
         raise ValueError(
             f"key_stereo repeated in the feature table: {repeated[:5]}; one row per substrate"
         )
-    for column in SIDES:
+    for column in STEREO_KEYS:
         missing = sorted(set(pairs[column]) - set(keys))
         if missing:
             raise ValueError(f"{column} not in the feature table: {missing[:5]}")
     if "std_version" in pairs.columns:
         one_std_version({"pairs": pairs, "features": substrates})
     row_of = pd.Series(np.arange(len(keys)), index=keys.to_numpy())
-    rows = [row_of.loc[pairs[column]].to_numpy() for column in SIDES]
+    # Side A first, then side B: the order their fingerprints sit in the matrix.
+    rows = [row_of.loc[pairs[column]].to_numpy() for column in STEREO_KEYS]
     counts = block_matrix(substrates, "morgan_near")
     width = counts.shape[1]
     matrix = np.empty((len(pairs), 2 * width), dtype=np.float64)

@@ -22,7 +22,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from platepu.io import file_identity
-from platepu.reactions.clean import clean_schema
+from platepu.reactions.clean import CLEAN_SCHEMA
 
 ROOT = Path(__file__).parents[1]
 AMIDE_YAML = ROOT / "configs" / "classes" / "amide_coupling.yml"
@@ -58,9 +58,9 @@ def _write_4_clean(
             "rsmi_hash": [key for key, _ in rows],
             "clean_rsmi": [rsmi for _, rsmi in rows],
         }
-        for name in clean_schema(("rsmi_hash",)).names[2:]:
+        for name in CLEAN_SCHEMA.names[2:]:
             columns[name] = [0] * len(rows)
-        table = pa.table(columns, schema=clean_schema(("rsmi_hash",)))
+        table = pa.table(columns, schema=CLEAN_SCHEMA)
         pq.write_table(table, folder / f"part-{task:05d}.parquet")
     _stage4_report(root, {"n_parts": 2, "rows_out": 4})
 
@@ -435,30 +435,6 @@ def test_orphan_report_is_deleted_before_the_retry_publishes_a_part(
     assert pq.read_table(_part(root, 0, ".rejected.parquet")).num_rows == 0
 
 
-@pytest.mark.parametrize("flag", [["--check"], ["--task", "0"]])
-def test_source_with_a_literature_flag_stops_and_writes_nothing(
-    tmp_path: Path, flag: list[str]
-) -> None:
-    """``classify.py orderly ROOT --check`` is a mistake (it would silently run source mode)."""
-    folder = tmp_path / "orderly"
-    folder.mkdir()
-    cleaned = pa.table(
-        {
-            "record_id": ["orderly:1"],
-            "licence": ["open"],
-            "clean_rsmi": [AMIDE_ONLY],
-            "n_reactants": [2],
-            "n_products": [1],
-            "n_dynamic_bonds": [2],
-        }
-    )
-    pq.write_table(cleaned, folder / "4_clean.parquet")
-    before = {path for path in tmp_path.rglob("*")}
-    with pytest.raises(SystemExit):
-        classify.main(["orderly", str(tmp_path), *flag, "--classes", str(AMIDE_YAML)])
-    assert {path for path in tmp_path.rglob("*")} == before
-
-
 def test_default_class_discovery_ignores_a_hidden_appledouble_file(
     root: Path,
     tmp_path_factory: pytest.TempPathFactory,
@@ -478,27 +454,3 @@ def test_default_class_discovery_ignores_a_hidden_appledouble_file(
         "amide_coupling.yml",
         "buchwald_hartwig.yml",
     ]
-
-
-# --- The old mode stays ------------------------------------------------------------------------
-
-
-def test_source_mode_still_writes_the_single_files(tmp_path: Path) -> None:
-    """``SOURCE ROOT``: record_id and licence layout, graph_status included, one 5_classified file."""
-    folder = tmp_path / "orderly"
-    folder.mkdir()
-    cleaned = pa.table(
-        {
-            "record_id": ["orderly:1"],
-            "licence": ["open"],
-            "clean_rsmi": [AMIDE_ONLY],
-            "n_reactants": [2],
-            "n_products": [1],
-            "n_dynamic_bonds": [2],
-        }
-    )
-    pq.write_table(cleaned, folder / "4_clean.parquet")
-    classify.main(["orderly", str(tmp_path), "--classes", str(AMIDE_YAML)])
-    table = pq.read_table(folder / "5_classified.parquet")
-    assert table["record_id"].to_pylist() == ["orderly:1"]
-    assert table["graph_status"].to_pylist() == ["confirmed"]

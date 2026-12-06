@@ -1,8 +1,13 @@
 """Stage 7b, benchmark: reaction-level test labels for one HTE benchmark (docs/design/rebuild.md).
 
-Reads the benchmark's ``1_records.parquet`` (roles from its own columns), its ``5_classified.parquet``
-(mapping check only) and the raw file (splits); writes ``<root>/private/benchmarks/<name>/labels.parquet`` and
-``labels.report.json``.
+Reads the benchmark's ``1_records.parquet`` (roles from its own columns) and the raw file (splits);
+writes ``<root>/private/benchmarks/<name>/labels.parquet`` and ``labels.report.json``. Its settings
+are ``configs/benchmarks/<name>.yml``, found by name like every other reader of that file finds it.
+
+Until 2026-12-06 it also read the benchmark's own ``5_classified.parquet`` to count how many
+measurements the atom mapping put in the class too (``n_mapped_in_class``). That count was the only
+consumer of a second, per-source way of running stages 3 to 6, and nobody acted on it, so the count
+and that mode are gone; the benchmark now needs stage 1 (ingest) only.
 
 It also writes the benchmark's substrates as a **space** (``io.space_path``, named after the
 benchmark; docs/design/modeling.md, "A space"): structures and keys only, no outcome column, so the
@@ -16,7 +21,7 @@ naming the config. Chemlex stays because it is the one-time held-out test of CLA
 because a reader must be able to rebuild its table from this repository (§8).
 
 Usage:
-    uv run python scripts/benchmark.py chemlex ROOT RAW_FILE [--config configs/benchmarks/chemlex.yml]
+    uv run python scripts/benchmark.py chemlex ROOT RAW_FILE
 """
 
 import argparse
@@ -95,14 +100,11 @@ def summary(labels: pd.DataFrame, measured: pd.DataFrame) -> dict[str, object]:
         "labelled_outside_test": len(labelled) - len(test),
         "both_unseen_test": len(test),
         "split_conflicts": int(labels["split_conflict"].sum()),
-        "reactions_not_all_mapped_in_class": int(
-            (labels["n_mapped_in_class"] < labels["n_measurements"]).sum()
-        ),
     }
 
 
 def build(
-    args: argparse.Namespace, config: dict[str, Any], rule: ClassRule
+    args: argparse.Namespace, config_path: Path, config: dict[str, Any], rule: ClassRule
 ) -> tuple[pd.DataFrame, dict[str, object]]:
     """The labels and the report counts of the one remaining benchmark, Chemlex (the test set).
 
@@ -117,19 +119,16 @@ def build(
     std = load_std_config(args.standardise)
     if config["label_source"] != "conversions":
         raise ValueError(
-            f"{args.config}: label_source must be 'conversions', not "
+            f"{config_path}: label_source must be 'conversions', not "
             f"{config['label_source']!r}; the authors' and any-well sources were removed with "
             f"the validation sets on 2026-12-05"
         )
     measured = measurements(records, rule, std)
-    classified = pq.read_table(folder / "5_classified.parquet").to_pandas()
-    mapped = classified.loc[classified["class"] == config["class"], "record_id"]
     labels = reaction_labels(
         measured,
         SPLITS[args.name](args.raw),
         config["reaction_splits"],
-        load_label_rule(args.config),
-        set(mapped),
+        load_label_rule(config_path),
     )
     return labels, summary(labels, measured)
 
@@ -173,21 +172,26 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("name", choices=sorted(SPLITS))
     parser.add_argument("root", type=Path, help="output root, e.g. Datasets/derived")
     parser.add_argument("raw", type=Path, help="the benchmark's raw file")
-    parser.add_argument("--config", type=Path)
     parser.add_argument(
         "--standardise", type=Path, default=Path("configs/standardise.yml")
     )
     args = parser.parse_args(argv)
 
     start = time.perf_counter()
-    args.config = args.config or Path(f"configs/benchmarks/{args.name}.yml")
-    config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    config_path = Path(f"configs/benchmarks/{args.name}.yml")
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     # Stage B owns this file; a stale key here would sit unread until some later stage happened to
     # look at the same config (ADR 060).
-    check_known_keys(args.config, config, "benchmark")
+    check_known_keys(config_path, config, "benchmark")
+    if config["name"] != args.name:
+        # Every other reader finds this file by its name; a copy under another name would be
+        # read here as one benchmark and there as another.
+        raise ValueError(
+            f"{config_path} says name: {config['name']!r}; it must be {args.name!r}"
+        )
     class_path = Path(f"configs/classes/{config['class']}.yml")
     rule = load_class(class_path)
-    labels, counts = build(args, config, rule)
+    labels, counts = build(args, config_path, config, rule)
     labels = labels.assign(licence=config["licence"])
     out = args.root / "private" / "benchmarks" / args.name
     table = pa.Table.from_pandas(labels, preserve_index=False)
@@ -196,7 +200,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     counts["table_sha256"] = sha256(out / "labels.parquet")
     report = {"stage": "benchmark", "benchmark": args.name, "class": config["class"]}
     report |= counts | {"seconds": round(time.perf_counter() - start, 1)}
-    configs = [args.config, class_path, args.standardise]
+    configs = [config_path, class_path, args.standardise]
     write_report(out / "labels.report.json", report, configs=configs)
     write_space(
         labels, rule, space_path(args.root, rule.name, args.name), args.root, configs

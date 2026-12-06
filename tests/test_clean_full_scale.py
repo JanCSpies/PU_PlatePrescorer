@@ -58,10 +58,8 @@ def _parts(root: Path) -> Path:
 
 
 def test_hash_only_layout_needs_no_record_id_or_licence() -> None:
-    """ids=("rsmi_hash",): the output has no record_id/licence; the reject carries the hash."""
-    table, rejected = clean_table(
-        _mapped_table(), load_pipeline(PIPELINE), ids=("rsmi_hash",)
-    )
+    """The output has no record_id/licence; the reject carries the hash."""
+    table, rejected = clean_table(_mapped_table(), load_pipeline(PIPELINE))
     assert table.column_names[0] == "rsmi_hash"
     assert "record_id" not in table.column_names
     assert "licence" not in table.column_names
@@ -72,33 +70,16 @@ def test_hash_only_layout_needs_no_record_id_or_licence() -> None:
     ]
 
 
-def test_identity_columns_come_first_in_the_given_order() -> None:
-    """ids are kept in the given order, before the computed columns."""
-    table, _ = clean_table(
-        pq.read_table(FIXTURE),
-        load_pipeline(PIPELINE),
-        ids=("licence", "rsmi_hash"),
-    )
-    assert table.column_names[:3] == ["licence", "rsmi_hash", "clean_rsmi"]
-
-
-def test_first_id_is_the_reject_key() -> None:
-    """With the default ids the reject key stays record_id, as before."""
-    _, rejected = clean_table(pq.read_table(FIXTURE), load_pipeline(PIPELINE))
-    assert rejected["record_id"].to_pylist() == ["orderly:267359"]
-
-
-@pytest.mark.parametrize("ids", [("record_id", "licence", "rsmi_hash"), ("rsmi_hash",)])
-def test_null_mapped_rsmi_stops_clean_table(ids: tuple[str, ...]) -> None:
+def test_null_mapped_rsmi_stops_clean_table() -> None:
     """Stage 3 holds no failed mapping, so a null mapped_rsmi is an error, not a reason."""
-    mapped = pq.read_table(FIXTURE) if len(ids) == 3 else _mapped_table()
+    mapped = _mapped_table()
     broken = mapped.set_column(
         mapped.schema.get_field_index("mapped_rsmi"),
         "mapped_rsmi",
         pa.array([None] + mapped["mapped_rsmi"].to_pylist()[1:], pa.string()),
     )
     with pytest.raises(ValueError, match="mapped_rsmi"):
-        clean_table(broken, load_pipeline(PIPELINE), ids=ids)
+        clean_table(broken, load_pipeline(PIPELINE))
 
 
 def test_task_cleans_its_slice_and_writes_three_files(tmp_path: Path) -> None:
@@ -245,18 +226,6 @@ def test_check_fails_when_a_hash_appears_twice(tmp_path: Path) -> None:
         )
     with pytest.raises(ValueError):
         main(["--reactions", str(tmp_path), "--check"])
-
-
-def test_per_source_mode_is_unchanged(tmp_path: Path) -> None:
-    """clean.main([SOURCE, ROOT]) still writes 4_clean.parquet in the source folder."""
-    folder = tmp_path / "orderly"
-    folder.mkdir()
-    pq.write_table(pq.read_table(FIXTURE), folder / "3_mapped.parquet")
-    main(["orderly", str(tmp_path), "--pipeline", str(PIPELINE)])
-    assert pq.read_table(folder / "4_clean.parquet").num_rows == 11
-    assert pq.read_table(folder / "4_clean.rejected.parquet")[
-        "record_id"
-    ].to_pylist() == ["orderly:267359"]
 
 
 # Review fixes agreed 2026-11-19: the part report is the "task done" marker, written last, and

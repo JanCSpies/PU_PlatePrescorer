@@ -1,7 +1,8 @@
 """Mapping, step 2: map one shard with RXNMapper and add it to the cache as a new part file.
 
 ``<cache>/todo/shard-NNNNN.parquet`` becomes ``<cache>/part-NNNNN.parquet``; the shard is removed
-afterwards, so a rerun maps only what is left. On the cluster, run one array task per shard.
+afterwards, so a rerun maps only what is left. On the cluster, run one array task per shard. A task
+killed between the two steps is finished by its retry, which removes the shard without mapping again.
 
 Usage:
     uv run python scripts/map_shard.py SHARD --paths configs/paths/local.yml
@@ -33,16 +34,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     paths = load_paths(args.paths)
     start = time.perf_counter()
     shard = pq.read_table(args.shard).to_pylist()
+    part = args.shard.parent.parent / args.shard.name.replace("shard-", "part-")
+    if part.exists():
+        _finish_or_refuse(args.shard, [row["rsmi_hash"] for row in shard], part)
+        return
     mapper = rxnmapper(paths.rxnmapper_python, paths.mapper_batch_size)
     table = map_reactions([(row["rsmi_hash"], row["rsmi"]) for row in shard], mapper)
-    part = args.shard.parent.parent / args.shard.name.replace("shard-", "part-")
-    # map_missing.py numbers shards after the highest part; this check still guards a shard made by
-    # hand or by an older run, which would otherwise replace a part and lose every mapping in it.
-    if part.exists():
-        raise FileExistsError(
-            f"{part} already holds mappings from an earlier run; "
-            "number this run's shards after the highest existing part instead of overwriting"
-        )
     failed = table["mapped_rsmi"].null_count
     # rxnutils reports an environment failure -- out of memory, a token limit, a tokenizer error --
     # the same way it reports a reaction it cannot map: the input back, confidence 0. Caching those
@@ -66,6 +63,30 @@ def main(argv: Sequence[str] | None = None) -> None:
     args.shard.unlink()
     seconds = time.perf_counter() - start
     print(f"{part.name}: {table.num_rows:,} mapped, {failed:,} failed, {seconds:.0f} s")
+
+
+def _finish_or_refuse(shard: Path, shard_hashes: list[str], part: Path) -> None:
+    """Deal with a part that already has this shard's number, before any mapping is paid for.
+
+    Two different things leave a part and its shard side by side. A task killed after the part
+    was renamed into place but before the shard was removed: the part then holds exactly the
+    shard's reactions, the work is done, and only the shard is removed. Without this the retry
+    refused for ever, and so did map_missing.py, which will not queue while a shard waits. Or a
+    shard made by hand or by an older run that reuses a number: the part holds other reactions,
+    and writing over it would lose every mapping in it. (map_missing.py numbers shards after the
+    highest part, so its own shards never do this.)
+
+    Raises:
+        FileExistsError: if the part holds other reactions than the shard.
+    """
+    part_hashes = pq.read_table(part, columns=["rsmi_hash"])["rsmi_hash"].to_pylist()
+    if sorted(part_hashes) != sorted(shard_hashes):
+        raise FileExistsError(
+            f"{part} already holds mappings from an earlier run; "
+            "number this run's shards after the highest existing part instead of overwriting"
+        )
+    shard.unlink()
+    print(f"{part.name}: already mapped by an earlier task; removed {shard.name}")
 
 
 if __name__ == "__main__":

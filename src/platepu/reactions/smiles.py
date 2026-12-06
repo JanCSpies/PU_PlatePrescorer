@@ -91,7 +91,7 @@ def _canonical_all(smiles: Sequence[str], cache: Cache) -> list[str] | None:
     out = []
     for one in smiles:
         if one not in cache:
-            cache[one] = _canonical(one)
+            cache[one] = canonical_smiles(one)
         canonical = cache[one]
         if canonical is None:
             return None
@@ -99,11 +99,16 @@ def _canonical_all(smiles: Sequence[str], cache: Cache) -> list[str] | None:
     return out
 
 
-def _canonical(smiles: str) -> str | None:
+def canonical_smiles(smiles: str) -> str | None:
     """RDKit canonical SMILES without atom-map numbers; None if RDKit cannot read it.
 
-    Unparsable molecules are counted as rejects, so RDKit's log is blocked while parsing, not logged
-    one line per row.
+    The one place a molecule is written "as given, but comparable": no charge, salt or stereo is
+    changed (that is standardisation, stage 6). Stage 2 builds the reaction string from it, and the
+    BH policy compares a salt's fragments with its counter-ion list through it, so ``[Cl-]`` from a
+    stockroom and ``[Cl-:90]`` from a mapped reaction are the same chloride.
+
+    An unreadable molecule is the caller's reject or error, so RDKit's log is blocked while
+    parsing, not written one line per row.
     """
     with rdBase.BlockLogs():
         mol = Chem.MolFromSmiles(smiles)

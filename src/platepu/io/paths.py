@@ -41,10 +41,10 @@ def source_dir(root: Path, source: str) -> Path:
 
 
 BENCHMARK_CONFIGS = Path("configs/benchmarks")
-# The splits a benchmark config may declare. A third word is refused rather than read as "not the
-# test set": `split: Test` would otherwise make a class look as if it had no test set, and two
-# stages act on that answer (``class_test_benchmarks``).
-SPLITS = frozenset({"test", "validation"})
+# The one split a benchmark config may declare. Any other word is refused rather than read as "not
+# the test set": `split: Test` would otherwise make a class look as if it had no test set, and two
+# stages act on that answer (``class_test_benchmarks``). The validation layer left on 2026-12-05.
+SPLITS = frozenset({"test"})
 
 
 def class_test_benchmarks(class_name: str) -> list[str]:
@@ -108,27 +108,26 @@ def class_test_benchmarks(class_name: str) -> list[str]:
     return found
 
 
-def benchmark_labels(root: Path, benchmark: str, class_name: str, split: str) -> Path:
-    """The label table of ``benchmark``, once its YAML says ``class_name`` and ``split``.
+def benchmark_labels(root: Path, benchmark: str, class_name: str) -> Path:
+    """The label table of ``benchmark``, once its YAML says it is the test set of ``class_name``.
 
-    The set is named rather than given as a path, so a test set cannot be passed where a validation
-    set is meant: ``configs/benchmarks/<benchmark>.yml`` (relative to the working folder, as every
-    stage script reads ``configs/``) must agree on both.
+    The set is named rather than given as a path, so no other table can be passed in its place:
+    ``configs/benchmarks/<benchmark>.yml`` (relative to the working folder, as every stage script
+    reads ``configs/``) must agree.
 
     Raises:
         ValueError: The name is not a plain benchmark name (a path could point the YAML check and
-            the table at two different sets), or the benchmark belongs to another class or is not
-            a ``split`` set.
+            the table at two different sets), or the benchmark is not the test set of the class.
     """
     if not re.fullmatch(r"[a-z0-9_]+", benchmark):
         raise ValueError(f"not a benchmark name: {benchmark!r}")
     config_path = Path(f"configs/benchmarks/{benchmark}.yml")
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     check_known_keys(config_path, config, "benchmark")
-    if config["class"] != class_name or config.get("split") != split:
+    if config["class"] != class_name or config.get("split") != "test":
         raise ValueError(
             f"{benchmark} is a {config.get('split')!r} set of {config['class']}, "
-            f"not the {split} set of {class_name}"
+            f"not the test set of {class_name}"
         )
     return root / "private" / "benchmarks" / benchmark / "labels.parquet"
 
@@ -144,8 +143,49 @@ def space_path(root: Path, class_name: str, space: str) -> Path:
     Raises:
         ValueError: ``space`` is not a plain name. A path could point two stages at two tables.
     """
-    if not re.fullmatch(r"[a-z0-9_]+", space):
+    return (
+        root / "private" / "spaces" / class_name / f"{_plain(space, 'space')}.parquet"
+    )
+
+
+def _plain(name: str, what: str) -> str:
+    """``name``, once it is a plain name and not a path that could point two stages apart."""
+    if not re.fullmatch(r"[a-z0-9_]+", name):
         raise ValueError(
-            f"not a space name: {space!r}; use lower-case letters, digits and underscores"
+            f"not a {what} name: {name!r}; use lower-case letters, digits and underscores"
         )
-    return root / "private" / "spaces" / class_name / f"{space}.parquet"
+    return name
+
+
+def positives_path(root: Path, class_name: str) -> Path:
+    """Stage 7a's positives of one class; ``reported_path`` is the table written beside it."""
+    return root / "positives" / class_name / "positives.parquet"
+
+
+def reported_path(root: Path, class_name: str) -> Path:
+    """Every pair anybody reported for the class, positive or not (stage 7a)."""
+    return root / "positives" / class_name / "reported.parquet"
+
+
+def features_path(root: Path, class_name: str, space: str) -> Path:
+    """The stage F table of one space."""
+    name = _plain(space, "space")
+    return root / "private" / "features" / class_name / f"{name}.parquet"
+
+
+def scores_path(root: Path, class_name: str, space: str, stem: str) -> Path:
+    """The stage S table of one space under the model config ``<stem>.yml``."""
+    folder = root / "private" / "scores" / class_name / _plain(space, "space")
+    return folder / f"{_plain(stem, 'model config')}.parquet"
+
+
+def plates_path(root: Path, class_name: str, space: str, stem: str) -> Path:
+    """The plates picked from the stage S table of the same space and model config."""
+    folder = root / "private" / "plates" / class_name / _plain(space, "space")
+    return folder / f"{_plain(stem, 'model config')}.parquet"
+
+
+def evaluation_path(root: Path, benchmark: str, stem: str) -> Path:
+    """The panel of the one read of a benchmark under one model config (ADR 064)."""
+    folder = root / "private" / "evaluation" / _plain(benchmark, "benchmark")
+    return folder / f"{_plain(stem, 'model config')}.parquet"

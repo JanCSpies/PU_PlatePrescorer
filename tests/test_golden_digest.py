@@ -24,6 +24,7 @@ from standardise import main as standardise_stage
 
 from platepu.io import table_digest
 from platepu.reactions.mapping import CACHE_SCHEMA
+from platepu.standardise.molecule import load_std_config
 
 DATA = Path(__file__).parent / "data"
 
@@ -114,8 +115,8 @@ def test_a_stage_table_whose_key_repeats_stops_the_run_with_its_path(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "root"
-    _table(root, "orderly/4_clean.parquet", pa.table({"record_id": ["a", "a"]}))
-    with pytest.raises(SystemExit, match="orderly/4_clean.parquet.*not unique"):
+    _table(root, "orderly/2_rsmi.parquet", pa.table({"record_id": ["a", "a"]}))
+    with pytest.raises(SystemExit, match="orderly/2_rsmi.parquet.*not unique"):
         golden_digest.main([str(root), str(tmp_path / "golden.json")])
     assert not (tmp_path / "golden.json").exists()
 
@@ -124,8 +125,8 @@ def test_a_rejected_table_without_a_usable_key_stops_the_run(tmp_path: Path) -> 
     """Listing it would hide what a proof must show: which rows left, and why."""
     root = tmp_path / "root"
     repeats = pa.table({"record_id": ["a", "a"], "reason": ["x", "y"]})
-    _table(root, "orderly/5_classified.rejected.parquet", repeats)
-    with pytest.raises(SystemExit, match="5_classified.rejected.parquet"):
+    _table(root, "orderly/2_rsmi.rejected.parquet", repeats)
+    with pytest.raises(SystemExit, match="2_rsmi.rejected.parquet"):
         golden_digest.main([str(root), str(tmp_path / "golden.json")])
     assert not (tmp_path / "golden.json").exists()
 
@@ -275,14 +276,28 @@ def _stages_one_to_seven(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for stage in (clean_stage, classify_stage, standardise_stage):
         stage(["--reactions", str(root), "--task", "0"])
         stage(["--reactions", str(root), "--check"])
-    placeholder = root.parent / f"{root.name}_no_benchmark.parquet"
+    # Stage 7a finds the amide class's test benchmark itself: an invented label table of one pair
+    # that no reaction of the sample has, standardised as the sample is.
+    labels = root / "private" / "benchmarks" / "chemlex" / "labels.parquet"
+    labels.parent.mkdir(parents=True)
     pq.write_table(
-        pa.table({"key_a_flat": ["NONE"], "key_b_flat": ["NONE"]}), placeholder
+        pa.table(
+            {
+                "key_a_flat": ["NONE"],
+                "key_b_flat": ["NONE"],
+                "std_version": [
+                    load_std_config(Path("configs/standardise.yml")).std_version
+                ],
+            }
+        ),
+        labels,
     )
-    positives_stage(
-        ["amide_coupling", str(root), "--sources", "orderly"]
-        + ["--benchmark-labels", str(placeholder)]
-    )
+    positives_stage(["amide_coupling", str(root), "--sources", "orderly"])
+    # The digest refuses to read a benchmark's table (ADR 032), so the placeholder goes once read.
+    labels.unlink()
+    labels.parent.rmdir()
+    labels.parent.parent.rmdir()
+    labels.parent.parent.parent.rmdir()
 
 
 def test_stages_one_to_seven_give_a_document_a_second_run_reproduces(
@@ -321,8 +336,8 @@ def test_a_cache_miss_stops_stage_three_and_nothing_maps(
     part = root / "cache" / "rxnmapper-test" / "part-00000.parquet"
     pq.write_table(pq.read_table(part).slice(1), part)
     with pytest.raises(ValueError, match="not mapped yet"):
-        mapped_stage(["orderly", "--paths", str(_paths_file(root))])
-    assert not (root / "orderly" / "3_mapped.parquet").exists()
+        mapped_stage(["--reactions", "orderly", "--paths", str(_paths_file(root))])
+    assert not (root / "reactions" / "3_mapped.parquet").exists()
     assert not list(root.rglob("shard-*.parquet"))
 
 

@@ -20,8 +20,8 @@ from platepu.classify.matching import (
 from platepu.io import REJECTED_SCHEMA
 
 __all__ = [
+    "CLASSIFIED_SCHEMA",
     "ClassRule",
-    "classified_schema",
     "classify_table",
     "fits_roles",
     "load_class",
@@ -32,21 +32,21 @@ __all__ = [
 NOT_CHECKED = "not_checked"
 
 
-def classified_schema(ids: Sequence[str]) -> pa.Schema:
-    """The stage-5 schema with the given identity columns first."""
-    return pa.schema(
-        [
-            *((name, pa.string()) for name in ids),
-            ("class", pa.string()),
-            ("substrate_a", pa.string()),
-            ("substrate_b", pa.string()),
-            ("n_reactants", pa.int64()),
-            ("n_products", pa.int64()),
-            ("n_dynamic_bonds", pa.int64()),
-            ("clean_rsmi", pa.string()),
-            ("graph_status", pa.string()),
-        ]
-    )
+# Stage 5's output, one row per (reaction, class match). The reaction's hash is its only identity
+# below stage 3 (ADR 043).
+CLASSIFIED_SCHEMA = pa.schema(
+    [
+        ("rsmi_hash", pa.string()),
+        ("class", pa.string()),
+        ("substrate_a", pa.string()),
+        ("substrate_b", pa.string()),
+        ("n_reactants", pa.int64()),
+        ("n_products", pa.int64()),
+        ("n_dynamic_bonds", pa.int64()),
+        ("clean_rsmi", pa.string()),
+        ("graph_status", pa.string()),
+    ]
+)
 
 
 def fits_roles(substrate_a: str, substrate_b: str, rule: ClassRule) -> bool:
@@ -66,33 +66,30 @@ def fits_roles(substrate_a: str, substrate_b: str, rule: ClassRule) -> bool:
 
 
 def classify_table(
-    cleaned: pa.Table,
-    rules: Sequence[ClassRule],
-    ids: Sequence[str] = ("record_id", "licence"),
+    cleaned: pa.Table, rules: Sequence[ClassRule]
 ) -> tuple[pa.Table, pa.Table]:
     """Stage 5: one row per (reaction, class match).
 
     Rejects, with the first reason that applies: ``unparsable`` (a molecule RDKit cannot read),
     ``no_formed_bond`` (no bond between atoms of two reactant molecules; includes one-substrate and
     intramolecular reactions), ``no_class`` (a formed bond no class fits). ``graph_status`` is
-    recorded for classes with a product check and never rejects a row.
+    recorded for classes with a product check and never rejects a row. A rejected row is named by
+    its ``rsmi_hash``, written in the ``record_id`` column every rejected table has.
 
     Args:
         cleaned: The stage-4 table.
         rules: The classes.
-        ids: Identity columns kept; the first is the reject key.
     """
-    schema = classified_schema(ids)
     rule_by_name = {rule.name: rule for rule in rules}
     rows, rejected = [], []
     for row in cleaned.to_pylist():
         reason, matches = classify_reaction(row["clean_rsmi"], rules)
         if reason:
-            rejected.append({"record_id": row[ids[0]], "reason": reason})
+            rejected.append({"record_id": row["rsmi_hash"], "reason": reason})
         for name, substrate_a, substrate_b in matches:
             rows.append(
                 {
-                    **{key: row[key] for key in schema.names if key in row},
+                    **{key: row[key] for key in CLASSIFIED_SCHEMA.names if key in row},
                     "class": name,
                     "substrate_a": substrate_a,
                     "substrate_b": substrate_b,
@@ -102,7 +99,7 @@ def classify_table(
                 }
             )
     return (
-        pa.Table.from_pylist(rows, schema=schema),
+        pa.Table.from_pylist(rows, schema=CLASSIFIED_SCHEMA),
         pa.Table.from_pylist(rejected, schema=REJECTED_SCHEMA),
     )
 

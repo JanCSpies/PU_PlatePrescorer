@@ -27,7 +27,15 @@ from platepu.features.substrate import (
     load_feature_config,
     substrate_table,
 )
-from platepu.io import read_table, sha256, space_path, write_report, write_table
+from platepu.io import (
+    features_path,
+    positives_path,
+    read_table,
+    sha256,
+    space_path,
+    write_report,
+    write_table,
+)
 from platepu.library.pairs import PAIR_STRUCTURE_COLUMNS, SPACE_COLUMNS
 
 
@@ -59,13 +67,11 @@ def by_input(table: pd.DataFrame) -> dict[str, object]:
 
 
 def overlaps(table: pd.DataFrame) -> dict[str, dict[str, int]]:
-    """Per role: keys seen in two inputs."""
+    """Per role: how many substrates of the space the literature's positives also hold."""
     report = {}
     for role, rows in table.groupby("role"):
-        report[str(role)] = {
-            f"{first}_{second}": int((rows[f"in_{first}"] & rows[f"in_{second}"]).sum())
-            for first, second in (("positives", "space"),)
-        }
+        in_both = rows["in_positives"] & rows["in_space"]
+        report[str(role)] = {"positives_space": int(in_both.sum())}
     return report
 
 
@@ -122,7 +128,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     rule = load_class(class_path)
     config = load_feature_config(config_path, args.name)
     paths = {
-        "positives": args.root / "positives" / args.name / "positives.parquet",
+        "positives": positives_path(args.root, args.name),
         "space": space_path(args.root, args.name, args.space),
     }
     # Structure columns only, by name: a table put in the positives' place by mistake cannot hand
@@ -130,7 +136,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     positives = read_table(paths["positives"], PAIR_STRUCTURE_COLUMNS, "the positives")
     space = read_table(paths["space"], SPACE_COLUMNS, f"the space {args.space!r}")
     table = substrate_table(positives, space, rule, config)
-    out = args.root / "private" / "features" / args.name / f"{args.space}.parquet"
+    out = features_path(args.root, args.name, args.space)
     # Named explicitly: a fingerprint column left out here is written as a variable-length list and
     # its configured width is never enforced (this happened to `morgan_near` until 2026-11-03).
     widths = {"morgan_near": config.near_bits}
@@ -143,6 +149,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # instead of being fitted on (ADR 056).
     report["inputs_sha256"] = {name: sha256(path) for name, path in paths.items()}
     report["class_config_sha256"] = sha256(class_path)
+    report["table_sha256"] = sha256(out)
     write_report(out.with_suffix(".report.json"), report, [class_path, config_path])
     print(f"{args.name} {args.space}: {len(table):,} substrates -> {out}")
 

@@ -1,6 +1,9 @@
 """Tests for scripts/plate.py: three plates (model, random, popular) of one ranked space, with a report.
 
-Written 2026-12-06 from the script docstring. The tree is invented: 4 acids (``a1``..``a4``) and 5
+Written 2026-12-06 from the script docstring; since the second audit the score report must record the
+hashes of the positives, the known pairs and the model config file, and ``fitted_run`` refuses any of
+the four files that is not the one it describes (the positives are written before the scores, so
+their hash is the one recorded). The tree is invented: 4 acids (``a1``..``a4``) and 5
 amines (``n1``..``n5``), a 4 x 5 grid of 20 pairs. Two pairs are known, (a1, n1) and (a2, n2); the
 other 18 are ranked with score ``10 * acid + amine`` (a1 = 1, n1 = 1), all different. The plate is
 the 2 x 3 one of ``PLATE_YAML`` (the shipped plate is 8 x 12 and does not fit), patched in as
@@ -41,7 +44,7 @@ import pandas as pd
 import plate as plate_script
 import pytest
 
-from platepu.io import rejected_path, report_path
+from platepu.io import rejected_path, report_path, sha256
 
 CLASS = "amide_coupling"
 STEM = "pu_spy_test"
@@ -96,8 +99,11 @@ def write_positives(root: Path, extra: pd.DataFrame | None = None) -> Path:
     return path
 
 
-def write_scores(root: Path) -> Path:
-    """The stage S table, its rejected table and a report that vouches for the table's bytes."""
+def write_scores(root: Path, model_config: Path) -> Path:
+    """The stage S table, its rejected table and the report stage S writes: the hash of the table,
+    of the known pairs, of the positives as they are now and of the model config file.
+
+    Call it after ``write_positives``: the report records the positives it finds."""
     grid = [(f"a{i}", f"n{j}") for i in range(1, 5) for j in range(1, 6)]
     ranked = [pair for pair in grid if pair not in KNOWN]
     scores = pair_frame(ranked).assign(
@@ -109,8 +115,12 @@ def write_scores(root: Path) -> Path:
     pair_frame(list(KNOWN)).assign(reason=list(KNOWN.values())).to_parquet(
         rejected_path(path)
     )
+    positives = root / "positives" / CLASS / "positives.parquet"
     report = {
-        "table_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "table_sha256": sha256(path),
+        "known_sha256": sha256(rejected_path(path)),
+        "config_sha256": sha256(model_config),
+        "inputs_sha256": {"positives": sha256(positives)},
         "p_width": "all",
     }
     report_path(path).write_text(json.dumps(report), encoding="utf-8")
@@ -126,8 +136,8 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     model_config = tmp_path / f"{STEM}.yml"
     model_config.write_text("seed: 7\n", encoding="utf-8")
     root = tmp_path / "derived"
-    write_scores(root)
     write_positives(root)
+    write_scores(root, model_config)
     return root, model_config
 
 
@@ -339,8 +349,8 @@ def test_a_flat_pair_repeated_in_the_positives_is_counted_once(
     model_config = tmp_path / f"{STEM}.yml"
     model_config.write_text("seed: 7\n", encoding="utf-8")
     root = tmp_path / "derived"
-    write_scores(root)
     write_positives(root, positive_rows([("a1", "n1")] * 3, "all"))
+    write_scores(root, model_config)
     wells = pd.read_parquet(run(root, model_config))
     popular = wells[wells["arm"] == "popular"]
     assert set(popular["key_a_stereo"]) == {"a2", "a3"}
@@ -360,6 +370,72 @@ def test_a_score_table_whose_bytes_differ_from_its_report_is_refused(
     root, model_config = setup
     scores = root / "private" / "scores" / CLASS / "library" / f"{STEM}.parquet"
     pd.read_parquet(scores).assign(score=0.0).to_parquet(scores)
+    with pytest.raises(ValueError, match="re-run stage S"):
+        run(root, model_config)
+    assert not (root / "private" / "plates").exists()
+
+
+# --- the four files must be the ones of one stage S run -------------------------------------------
+
+
+def test_a_positives_table_changed_after_stage_s_is_refused(
+    setup: tuple[Path, Path],
+) -> None:
+    """Popularity would be counted on positives the model was not fitted on."""
+    root, model_config = setup
+    write_path = root / "positives" / CLASS / "positives.parquet"
+    extra = positive_rows([("a4", "n5")], "all")
+    pd.concat([pd.read_parquet(write_path), extra]).to_parquet(write_path)
+    with pytest.raises(ValueError, match="positives") as raised:
+        run(root, model_config)
+    assert "re-run stage S" in str(raised.value)
+    assert not (root / "private" / "plates").exists()
+
+
+def test_a_known_table_changed_after_stage_s_is_refused(
+    setup: tuple[Path, Path],
+) -> None:
+    """A known pair dropped from the rejected table would be put on a plate as if unlabeled."""
+    root, model_config = setup
+    scores = root / "private" / "scores" / CLASS / "library" / f"{STEM}.parquet"
+    known = rejected_path(scores)
+    pd.read_parquet(known).iloc[:1].to_parquet(known)
+    with pytest.raises(ValueError, match="recorded as its known") as raised:
+        run(root, model_config)
+    assert "re-run stage S" in str(raised.value)
+    assert not (root / "private" / "plates").exists()
+
+
+def test_a_model_config_changed_after_stage_s_is_refused(
+    setup: tuple[Path, Path],
+) -> None:
+    root, model_config = setup
+    model_config.write_text("seed: 8\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="recorded as its config") as raised:
+        run(root, model_config)
+    assert "re-run stage S" in str(raised.value)
+    assert not (root / "private" / "plates").exists()
+
+
+@pytest.mark.parametrize("field", ["known_sha256", "config_sha256", "inputs_sha256"])
+def test_a_score_report_that_never_recorded_a_hash_is_refused(
+    setup: tuple[Path, Path], field: str
+) -> None:
+    """A report written before stage S recorded the field proves nothing about that file."""
+    root, model_config = setup
+    scores = root / "private" / "scores" / CLASS / "library" / f"{STEM}.parquet"
+    report = json.loads(report_path(scores).read_text(encoding="utf-8"))
+    del report[field]
+    report_path(scores).write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="re-run stage S"):
+        run(root, model_config)
+    assert not (root / "private" / "plates").exists()
+
+
+def test_a_score_table_without_a_report_is_refused(setup: tuple[Path, Path]) -> None:
+    root, model_config = setup
+    scores = root / "private" / "scores" / CLASS / "library" / f"{STEM}.parquet"
+    report_path(scores).unlink()
     with pytest.raises(ValueError, match="re-run stage S"):
         run(root, model_config)
     assert not (root / "private" / "plates").exists()

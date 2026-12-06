@@ -11,50 +11,20 @@ Two questions are asked of a ranking of measured pairs.
 
 The uncertainty of the first is Owen's pigeonhole bootstrap: role-A keys and role-B keys are
 resampled independently, and a pair is weighted by the product of its two multiplicities. Nothing
-here opens a file; the script that calls it is the one place that reads an outcome.
+here opens a file; the script that calls it is the one place that reads an outcome, and the settings
+of the read are loaded in ``benchmarks/config.py``.
 """
 
-from dataclasses import dataclass, fields
-from pathlib import Path
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-import yaml
 
-A, B = "key_a_flat", "key_b_flat"
-
-
-@dataclass(frozen=True)
-class ReadRule:
-    """What the one read computes, fixed in ``configs/benchmarks/<name>.yml`` before it happens.
-
-    Attributes:
-        condition_family: The condition family of the class whose measured rows are read.
-        k: How many pairs a selection holds: one plate.
-        n_draws: Bootstrap draws, and random selections of ``k``.
-        seed: For the bootstrap, the random selections and the shuffled reference.
-    """
-
-    condition_family: str
-    k: int
-    n_draws: int
-    seed: int
-
-
-def load_read_rule(path: Path) -> ReadRule:
-    """Read the ``read`` block of a benchmark YAML; it must hold exactly the ``ReadRule`` keys."""
-    block = yaml.safe_load(path.read_text(encoding="utf-8")).get("read")
-    wanted = {field.name for field in fields(ReadRule)}
-    if not isinstance(block, dict) or set(block) != wanted:
-        raise ValueError(f"{path}: read must hold exactly the keys {sorted(wanted)}")
-    numbers = [block[key] for key in ("k", "n_draws", "seed")]
-    if any(isinstance(value, bool) or not isinstance(value, int) for value in numbers):
-        raise ValueError(
-            f"{path}: read.k, read.n_draws and read.seed must be whole numbers"
-        )
-    return ReadRule(
-        str(block["condition_family"]), block["k"], block["n_draws"], block["seed"]
-    )
+# The four key columns of a pair, as ``library.pairs`` names them; this package sits beside the
+# library and may not import it. A statistic compares flat pairs, because the model's input does
+# not see stereochemistry; the stereo keys are needed once, to join a measured row to its score.
+A_FLAT, B_FLAT = "key_a_flat", "key_b_flat"
+STEREO_KEYS = ["key_a_stereo", "key_b_stereo"]
 
 
 @dataclass(frozen=True)
@@ -86,18 +56,18 @@ def group_wins(panel: pd.DataFrame, score: str) -> list[GroupWins]:
     Raises:
         ValueError: a flat pair is repeated, a label is missing or a score is not finite.
     """
-    if panel.duplicated([A, B]).any():
+    if panel.duplicated([A_FLAT, B_FLAT]).any():
         raise ValueError("the panel repeats a flat pair; one row per pair")
     if panel["label"].isna().any() or not np.isfinite(panel[score]).all():
         raise ValueError(f"the panel has a missing label or a non-finite {score}")
     groups = []
-    for b_key, rows in panel.groupby(B, sort=True):
+    for b_key, rows in panel.groupby(B_FLAT, sort=True):
         is_positive = rows["label"].to_numpy(dtype=bool)
         if is_positive.all() or not is_positive.any():
             continue
         values = rows[score].to_numpy(dtype=float)
         gap = values[is_positive][:, None] - values[~is_positive][None, :]
-        keys = rows[A].to_numpy()
+        keys = rows[A_FLAT].to_numpy()
         groups.append(
             GroupWins(
                 str(b_key),
@@ -139,7 +109,7 @@ def pigeonhole_interval(
     Each draw resamples the panel's role-A keys and its role-B keys with replacement, each as often
     as there are distinct keys. A draw that leaves no comparison is counted and left out.
     """
-    a_keys, b_keys = np.sort(panel[A].unique()), np.sort(panel[B].unique())
+    a_keys, b_keys = np.sort(panel[A_FLAT].unique()), np.sort(panel[B_FLAT].unique())
     rng = np.random.default_rng(seed)
     draws = []
     for _ in range(n_draws):
@@ -189,7 +159,7 @@ def same_stratum(
     Raises:
         ValueError: a role-A substrate of the panel has no stratum.
     """
-    labels = panel[A].map(stratum)
+    labels = panel[A_FLAT].map(stratum)
     if labels.isna().any():
         raise ValueError("a role-A substrate of the panel has no stratum")
     groups = [
@@ -209,7 +179,9 @@ def top_k_hits(panel: pd.DataFrame, score: str, k: int) -> int:
     """
     if len(panel) < k:
         raise ValueError(f"the panel has {len(panel)} pairs, fewer than k = {k}")
-    picked = panel.sort_values([score, A, B], ascending=[False, True, True]).head(k)
+    picked = panel.sort_values(
+        [score, A_FLAT, B_FLAT], ascending=[False, True, True]
+    ).head(k)
     return int(picked["label"].sum())
 
 
@@ -239,9 +211,6 @@ def random_hits(
     }
 
 
-STEREO = ["key_a_stereo", "key_b_stereo"]
-
-
 def blind_panel(
     measured: pd.DataFrame, scores: pd.DataFrame
 ) -> tuple[pd.DataFrame, dict[str, int]]:
@@ -255,9 +224,17 @@ def blind_panel(
         The panel (``key_a_flat``, ``key_b_flat``, ``score``: the mean over the pair's stereo rows)
         and the funnel: measured rows, rows the model ranked, rows it did not (a known pair, or a
         substrate outside the space), flat pairs.
+
+    Raises:
+        ValueError: the score table holds a stereo pair twice. The join would then return one
+            measured row twice, and the funnel would report more ranked rows than measured ones.
     """
-    ranked = measured.merge(scores[[*STEREO, "score"]], on=STEREO, how="inner")
-    panel = ranked.groupby([A, B], sort=True)["score"].mean().reset_index()
+    if scores.duplicated(STEREO_KEYS).any():
+        raise ValueError("the score table repeats a stereo pair; one row per pair")
+    ranked = measured.merge(
+        scores[[*STEREO_KEYS, "score"]], on=STEREO_KEYS, how="inner"
+    )
+    panel = ranked.groupby([A_FLAT, B_FLAT], sort=True)["score"].mean().reset_index()
     funnel = {
         "measured_rows": len(measured),
         "ranked_rows": len(ranked),
@@ -278,10 +255,10 @@ def attach_labels(
         panel: The blind panel.
         labelled: The same measured rows with their nullable boolean ``label``.
     """
-    per_pair = labelled.groupby([A, B])["label"].agg(
+    per_pair = labelled.groupby([A_FLAT, B_FLAT])["label"].agg(
         unlabelled=lambda values: values.isna().any(), kinds="nunique", label="first"
     )
     usable = per_pair[~per_pair["unlabelled"] & (per_pair["kinds"] == 1)]
-    out = panel.merge(usable[["label"]].reset_index(), on=[A, B], how="inner")
+    out = panel.merge(usable[["label"]].reset_index(), on=[A_FLAT, B_FLAT], how="inner")
     out["label"] = out["label"].astype(bool)
     return out, {"evaluable": len(out), "no_usable_label": len(panel) - len(out)}

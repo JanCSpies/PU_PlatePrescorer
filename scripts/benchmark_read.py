@@ -10,22 +10,20 @@ Usage:
 """
 
 import argparse
-import json
 from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import yaml
 
+from platepu.benchmarks.config import ReadRule, load_read_rule
 from platepu.benchmarks.statistic import (
-    STEREO,
-    A,
-    B,
-    ReadRule,
+    A_FLAT,
+    B_FLAT,
     attach_labels,
     blind_panel,
-    load_read_rule,
     random_hits,
     same_stratum,
     top_k_hits,
@@ -35,12 +33,17 @@ from platepu.classify.engine import load_class
 from platepu.features.substrate import SIZE
 from platepu.io import (
     benchmark_labels,
+    evaluation_path,
+    features_path,
     read_table,
     report_path,
+    scores_path,
     sha256,
+    vouched_report,
     write_report,
     write_table,
 )
+from platepu.library.pairs import PAIR_KEYS
 from platepu.positives.build import load_positives_config
 from platepu.standardise.molecule import (
     condition_from_text,
@@ -48,19 +51,88 @@ from platepu.standardise.molecule import (
     load_std_config,
 )
 
-KEYS = [*STEREO, A, B]
 STANDARDISE = Path("configs/standardise.yml")
 
 
-def frozen_scores(root: Path, class_name: str, space: str, stem: str) -> Path:
-    """The stage S table of the benchmark's space, once its report vouches for these bytes."""
-    path = root / "private" / "scores" / class_name / space / f"{stem}.parquet"
-    report = json.loads(report_path(path).read_text(encoding="utf-8"))
-    if report.get("table_sha256") != sha256(path):
+def read_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
+    """The benchmark, the data root and the model config whose ranking is read."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("name", help="the benchmark; its space has the same name")
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--config", type=Path, required=True, help="the model config")
+    return parser.parse_args(argv)
+
+
+def first_read_path(
+    args: argparse.Namespace, rule: ReadRule, config_path: Path
+) -> Path:
+    """Where this read's panel goes, once this is the first read for a model config it names.
+
+    Raises:
+        ValueError: the model config is not one the benchmark is read for, or the panel or the
+            report of this read exists.
+    """
+    if args.config.stem not in rule.configs:
         raise ValueError(
-            f"{path} is not the table its report describes; re-run stage S before the read"
+            f"{args.config.stem} is not one of the model configs this benchmark is read for "
+            f"({list(rule.configs)}, {config_path}): any other read is a second look"
+        )
+    out = evaluation_path(args.root, args.name, args.config.stem)
+    # The panel counts as the read: it is written just before the labels are opened, so a run that
+    # died between the two must not be able to open them a second time unnoticed.
+    if out.exists() or report_path(out).exists():
+        raise ValueError(
+            f"{out} or its report exists: this benchmark was read for this model already, and "
+            "it is read once (ADR 059). A run that died after the panel was written is a read too"
+        )
+    return out
+
+
+def frozen_scores(root: Path, class_name: str, space: str, config: Path) -> Path:
+    """The stage S table of the benchmark's space, once it is the one this model config wrote.
+
+    Raises:
+        ValueError: the table is not the one its report describes, or the report is of another
+            class, space or model config.
+    """
+    path = scores_path(root, class_name, space, config.stem)
+    report = vouched_report(path, "stage S")
+    wanted = {"class": class_name, "space": space, "config_sha256": sha256(config)}
+    differing = sorted(key for key in wanted if report.get(key) != wanted[key])
+    if differing:
+        raise ValueError(
+            f"{path} was not written by this run: {differing} differ; re-run stage S"
         )
     return path
+
+
+def substrate_sizes(root: Path, class_name: str, space: str) -> pd.Series:
+    """The heavy-atom count of every substrate of the space, by flat key, from the stage F table."""
+    features = features_path(root, class_name, space)
+    substrates = read_table(features, ["key_flat", SIZE], "the stage F table")
+    return substrates.drop_duplicates("key_flat").set_index("key_flat")[SIZE]
+
+
+def measured_rows(labels_path: Path, members: frozenset[str]) -> pd.DataFrame:
+    """The benchmark's rows measured under the registered condition family: keys only, no label."""
+    rows = read_table(labels_path, [*PAIR_KEYS, "condition"], "the benchmark's keys")
+    in_condition = [
+        in_family(condition_from_text(text), members) for text in rows["condition"]
+    ]
+    return rows[in_condition]
+
+
+def read_labels(labels_path: Path, measured: pd.DataFrame) -> pd.DataFrame:
+    """The one read: the ``label`` column, opened here and nowhere else in this script.
+
+    Only the rows of the registered condition family are loaded. The filter is handed to the
+    reader, so the outcomes measured under any other condition are never opened.
+    """
+    return pq.read_table(
+        labels_path,
+        columns=[*PAIR_KEYS, "condition", "label"],
+        filters=[("condition", "in", sorted(set(measured["condition"])))],
+    ).to_pandas()
 
 
 def with_references(
@@ -73,10 +145,10 @@ def with_references(
     one minus the value.
     """
     shuffled = panel["score"].sample(frac=1.0, random_state=seed).to_numpy()
-    size_a, size_b = panel[A].map(sizes), panel[B].map(sizes)
+    size_a, size_b = panel[A_FLAT].map(sizes), panel[B_FLAT].map(sizes)
     if size_a.isna().any() or size_b.isna().any():
         raise ValueError("a panel substrate has no size in the stage F table")
-    acids = panel.drop_duplicates(A).set_index(A)[[]].join(sizes.rename(SIZE))
+    acids = panel.drop_duplicates(A_FLAT).set_index(A_FLAT)[[]].join(sizes.rename(SIZE))
     decile = pd.qcut(acids[SIZE], 10, labels=False, duplicates="drop")
     return panel.assign(random=shuffled, size_only=-(size_a + size_b)), decile
 
@@ -107,48 +179,31 @@ def statistics(
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Build the blind panel, write it, read the labels once, write the report."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("name", help="the benchmark; its space has the same name")
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--config", type=Path, required=True, help="the model config")
-    args = parser.parse_args(argv)
-
+    args = read_arguments(argv)
     config_path = Path(f"configs/benchmarks/{args.name}.yml")
     rule = load_read_rule(config_path)
     class_name = yaml.safe_load(config_path.read_text(encoding="utf-8"))["class"]
     class_path = Path(f"configs/classes/{class_name}.yml")
+    # Read for its checks only: a faulty class config stops the read before anything is opened.
     load_class(class_path)
     families = load_positives_config(class_path, load_std_config(STANDARDISE)).families
     members = families[rule.condition_family]
-    out = (
-        args.root / "private" / "evaluation" / args.name / f"{args.config.stem}.parquet"
-    )
-    # The panel counts as the read: it is written just before the labels are opened, so a run that
-    # died between the two must not be able to open them a second time unnoticed.
-    if out.exists() or report_path(out).exists():
-        raise ValueError(
-            f"{out} or its report exists: this benchmark was read for this model already, and "
-            "it is read once (ADR 059). A run that died after the panel was written is a read too"
-        )
-    labels_path = benchmark_labels(args.root, args.name, class_name, "test")
-    scores_path = frozen_scores(args.root, class_name, args.name, args.config.stem)
-    scores = read_table(scores_path, [*KEYS, "score"], "the stage S table")
-    features = args.root / "private" / "features" / class_name / f"{args.name}.parquet"
-    substrates = read_table(features, ["key_flat", SIZE], "the stage F table")
-    sizes = substrates.drop_duplicates("key_flat").set_index("key_flat")[SIZE]
+    out = first_read_path(args, rule, config_path)
 
-    rows = read_table(labels_path, [*KEYS, "condition"], "the benchmark's keys")
-    in_condition = [
-        in_family(condition_from_text(text), members) for text in rows["condition"]
-    ]
-    measured = rows[in_condition]
+    # Everything the panel needs, read without a label: the frozen scores, the sizes, the keys.
+    labels_path = benchmark_labels(args.root, args.name, class_name)
+    scored = frozen_scores(args.root, class_name, args.name, args.config)
+    scores = read_table(scored, [*PAIR_KEYS, "score"], "the stage S table")
+    sizes = substrate_sizes(args.root, class_name, args.name)
+    measured = measured_rows(labels_path, members)
+
+    # The panel is fixed and on disk before any outcome is opened.
     panel, funnel = blind_panel(measured, scores)
     panel, decile = with_references(panel, sizes, rule.seed)
     write_table(pa.Table.from_pandas(panel, preserve_index=False), out, root=args.root)
 
-    # The one read. Everything above was fixed without it, and the panel is already on disk.
-    labelled = read_table(labels_path, [*KEYS, "condition", "label"], "the labels")
-    labelled, usable = attach_labels(panel, labelled[in_condition])
+    # The one read: only now is an outcome opened.
+    labelled, usable = attach_labels(panel, read_labels(labels_path, measured))
     report = {
         "stage": "benchmark_read",
         "benchmark": args.name,
@@ -157,7 +212,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "condition_family": rule.condition_family,
         "inputs_sha256": {
             "labels": sha256(labels_path),
-            "scores": sha256(scores_path),
+            "scores": sha256(scored),
             "panel": sha256(out),
         },
         "funnel": funnel | usable,

@@ -18,8 +18,6 @@ import pyarrow.parquet as pq
 PRIVATE_SOURCES = frozenset({"pistachio", "chemlex"})
 # Licence values, strictest first. Merged rows take the strictest of their inputs.
 LICENCE_PRECEDENCE = ("internal", "licensed", "noncommercial", "open")
-# The licence value of sources that came with an open licence; a provenance label only (ADR 040).
-OPEN_LICENCE = "open"
 # Rejected rows of stages 2-5: the record and why it left the stage.
 REJECTED_SCHEMA = pa.schema([("record_id", pa.string()), ("reason", pa.string())])
 

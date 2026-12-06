@@ -13,12 +13,12 @@ import pandas as pd
 import pytest
 
 from platepu.score.plate import (
+    A_STEREO,
+    B_STEREO,
     WELL_COLUMNS,
-    A,
-    B,
     arm_summary,
-    grid_pairs,
     load_plate_config,
+    pair_utilities,
     pick_model,
     pick_random,
     plate_wells,
@@ -41,8 +41,8 @@ def pair_rows(
     """The columns of a stage S table (and of its rejected table) the plate step reads."""
     rows = pd.DataFrame(
         {
-            A: [a for a, _ in pairs],
-            B: [b for _, b in pairs],
+            A_STEREO: [a for a, _ in pairs],
+            B_STEREO: [b for _, b in pairs],
             "key_a_flat": [a.lower() for a, _ in pairs],
             "key_b_flat": [b.lower() for _, b in pairs],
             "substrate_a": "CC(=O)O",
@@ -114,21 +114,21 @@ def test_a_plate_of_27_rows_is_refused_because_rows_are_lettered(
         load_plate_config(write_yaml(tmp_path, "n_a: 27\nn_b: 12\nseed: 1\n"))
 
 
-# --- grid_pairs ---------------------------------------------------------------------------------
+# --- pair_utilities ---------------------------------------------------------------------------------
 
 
 def test_utility_is_the_percentile_rank_and_ties_share_their_mean_rank() -> None:
     """Scores 10, 20, 20, 30, 40 rank 1, 2.5, 2.5, 4, 5 of 5: utility 0.2, 0.5, 0.5, 0.8, 1.0."""
     scores, known = grid_2x3()
-    pairs = grid_pairs(scores, known)
+    pairs = pair_utilities(scores, known)
     ranked = pairs[pairs["known_reason"].isna()]
     assert ranked["utility"].tolist() == pytest.approx([0.2, 0.5, 0.5, 0.8, 1.0])
 
 
 def test_a_known_pair_has_utility_zero_and_carries_its_reason() -> None:
     scores, known = grid_2x3()
-    pairs = grid_pairs(scores, known)
-    known_row = pairs[(pairs[A] == "a2") & (pairs[B] == "b2")].iloc[0]
+    pairs = pair_utilities(scores, known)
+    known_row = pairs[(pairs[A_STEREO] == "a2") & (pairs[B_STEREO] == "b2")].iloc[0]
     assert known_row["utility"] == 0.0
     assert known_row["known_reason"] == "pair_in_p"
     assert len(pairs) == 6
@@ -138,13 +138,13 @@ def test_a_pair_in_the_scores_and_in_the_known_pairs_is_refused() -> None:
     scores, known = grid_2x3()
     twice = pair_rows([("a1", "b1")]).assign(reason="pair_reported")
     with pytest.raises(ValueError, match="twice in one"):
-        grid_pairs(scores, pd.concat([known, twice], ignore_index=True))
+        pair_utilities(scores, pd.concat([known, twice], ignore_index=True))
 
 
 def test_a_pair_repeated_in_the_scores_is_refused() -> None:
     scores, known = grid_2x3()
     with pytest.raises(ValueError, match="twice in one"):
-        grid_pairs(pd.concat([scores, scores.iloc[[0]]], ignore_index=True), known)
+        pair_utilities(pd.concat([scores, scores.iloc[[0]]], ignore_index=True), known)
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
@@ -152,14 +152,14 @@ def test_a_score_that_is_not_finite_is_refused(bad: float) -> None:
     scores, known = grid_2x3()
     scores.loc[0, "score"] = bad
     with pytest.raises(ValueError, match="not a finite number"):
-        grid_pairs(scores, known)
+        pair_utilities(scores, known)
 
 
 def test_an_incomplete_grid_is_refused() -> None:
     """Five of the six pairs of a 2 x 3 grid: (a2, b3) is missing."""
     scores, known = grid_2x3()
     with pytest.raises(ValueError, match="not a full grid"):
-        grid_pairs(scores.iloc[:4], known)
+        pair_utilities(scores.iloc[:4], known)
 
 
 # --- utility_matrix -----------------------------------------------------------------------------
@@ -171,10 +171,10 @@ def test_two_stereoisomers_of_one_flat_key_leave_one_bottle_the_first_in_key_ord
     """a1S is listed first in the table, but a1R sorts first: a1R stays and a1S goes."""
     a_keys = ["a1S", "a1R", "a2"]
     rows = pd.DataFrame(
-        [(a, b) for a in a_keys for b in ["b1", "b2"]], columns=[A, B]
+        [(a, b) for a in a_keys for b in ["b1", "b2"]], columns=[A_STEREO, B_STEREO]
     ).assign(
-        key_a_flat=lambda t: t[A].str[:2],
-        key_b_flat=lambda t: t[B],
+        key_a_flat=lambda t: t[A_STEREO].str[:2],
+        key_b_flat=lambda t: t[B_STEREO],
         utility=lambda t: np.arange(len(t), dtype=float),
     )
     matrix = utility_matrix(rows)
@@ -186,8 +186,8 @@ def test_two_stereoisomers_of_one_flat_key_leave_one_bottle_the_first_in_key_ord
 def test_rows_and_columns_of_the_matrix_are_sorted_by_key() -> None:
     pairs = pd.DataFrame(
         [("a2", "b2", 0.4), ("a2", "b1", 0.3), ("a1", "b2", 0.2), ("a1", "b1", 0.1)],
-        columns=[A, B, "utility"],
-    ).assign(key_a_flat=lambda t: t[A], key_b_flat=lambda t: t[B])
+        columns=[A_STEREO, B_STEREO, "utility"],
+    ).assign(key_a_flat=lambda t: t[A_STEREO], key_b_flat=lambda t: t[B_STEREO])
     matrix = utility_matrix(pairs)
     assert list(matrix.index) == ["a1", "a2"]
     assert list(matrix.columns) == ["b1", "b2"]
@@ -317,7 +317,7 @@ def positives_of(pairs: list[tuple[str, str]]) -> pd.DataFrame:
 
 
 def score_of(table: pd.DataFrame, a_key: str, b_key: str) -> float:
-    row = table[(table[A] == a_key) & (table[B] == b_key)]
+    row = table[(table[A_STEREO] == a_key) & (table[B_STEREO] == b_key)]
     return float(row["score"].iloc[0])
 
 
@@ -399,7 +399,7 @@ def popular_plate(with_known_ranked: bool) -> tuple[list[str], list[str]]:
     scores, known = popular_space(with_known_ranked)
     positives = positives_of([("a1", "b1"), ("a1", "b2"), ("a2", "b1")])
     ranking = popularity_scores(scores, positives)
-    return pick_model(utility_matrix(grid_pairs(ranking, known)), 1, 2)
+    return pick_model(utility_matrix(pair_utilities(ranking, known)), 1, 2)
 
 
 def test_the_popular_plate_avoids_a_known_pair_on_the_most_used_bottles() -> None:
@@ -423,19 +423,19 @@ def test_the_same_popular_space_without_the_known_pair_picks_the_most_used_bottl
 
 
 def space_3x3() -> pd.DataFrame:
-    """A 3 x 3 grid of ranked pairs with (a3, b3) known, as ``grid_pairs`` makes it."""
+    """A 3 x 3 grid of ranked pairs with (a3, b3) known, as ``pair_utilities`` makes it."""
     every = [(a, b) for a in ("a1", "a2", "a3") for b in ("b1", "b2", "b3")]
     ranked = [pair for pair in every if pair != ("a3", "b3")]
     scores = pair_rows(ranked, [float(i) for i in range(len(ranked))])
     known = pair_rows([("a3", "b3")]).assign(reason="pair_reported")
-    return grid_pairs(scores, known)
+    return pair_utilities(scores, known)
 
 
 def test_wells_are_lettered_by_role_a_and_numbered_by_role_b() -> None:
     """Plate a1, a3 by b2, b3: row A is a1, row B is a3; column 1 is b2, column 2 is b3."""
     wells = plate_wells(space_3x3(), "model", ["a1", "a3"], ["b2", "b3"])
     assert wells["well"].tolist() == ["A1", "A2", "B1", "B2"]
-    assert list(zip(wells[A], wells[B], strict=True)) == [
+    assert list(zip(wells[A_STEREO], wells[B_STEREO], strict=True)) == [
         ("a1", "b2"),
         ("a1", "b3"),
         ("a3", "b2"),
@@ -460,7 +460,9 @@ def test_a_known_well_has_a_null_score_and_its_reason() -> None:
 def test_column_10_comes_after_column_2_not_after_column_1() -> None:
     """Columns sort as numbers: a text sort would put A10 before A2."""
     every = [(a, f"b{j:02d}") for a in ("a1", "a2") for j in range(1, 11)]
-    pairs = grid_pairs(pair_rows(every, [float(i) for i in range(20)]), pair_rows([]))
+    pairs = pair_utilities(
+        pair_rows(every, [float(i) for i in range(20)]), pair_rows([])
+    )
     b_keys = [f"b{j:02d}" for j in range(1, 11)]
     wells = plate_wells(pairs, "model", ["a1"], b_keys)
     assert wells["well"].tolist() == [f"A{n}" for n in range(1, 11)]
@@ -477,7 +479,7 @@ def test_the_arm_summary_counts_known_wells_and_ranks_only_the_unlabeled_ones() 
         [10.0, 20.0, 30.0, 40.0, 50.0],
     )
     known = pair_rows([("a2", "b2")]).assign(reason="pair_in_p")
-    pairs = grid_pairs(scores, known)
+    pairs = pair_utilities(scores, known)
     wells = plate_wells(pairs, "model", ["a1", "a2"], ["b1", "b2"])
     summary = arm_summary(wells, pairs)
     assert summary["wells"] == 4

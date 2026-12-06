@@ -7,8 +7,17 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
-PACKAGES = ("platepu", "rdkit", "reaction-utils", "pandas", "pyarrow")
+PACKAGES = (
+    "platepu",
+    "rdkit",
+    "reaction-utils",
+    "pandas",
+    "pyarrow",
+    "numpy",
+    "scikit-learn",
+)
 
 
 def write_report(
@@ -35,6 +44,55 @@ def write_report(
 def sha256(path: Path) -> str:
     """Hash of a file's bytes, so a report says exactly which config and which inputs produced it."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def vouched_report(path: Path, stage: str) -> dict[str, Any]:
+    """The report beside a table, once it vouches for the table's bytes.
+
+    Every stage after the features hands its table to the next one, and the report is what says
+    which run wrote it. A table replaced, or a run that died between table and report, leaves the
+    two disagreeing; reading on would mix two runs without a word.
+
+    Args:
+        path: The table.
+        stage: The stage that writes it, for the message: what to re-run.
+
+    Raises:
+        ValueError: the table or its report is missing or unreadable, or the report's
+            ``table_sha256`` is not the hash of the table.
+    """
+    report_file = path.with_suffix(".report.json")
+    try:
+        report: dict[str, Any] = json.loads(report_file.read_text(encoding="utf-8"))
+        recorded, actual = report["table_sha256"], sha256(path)
+    except (OSError, json.JSONDecodeError, TypeError, KeyError) as error:
+        raise ValueError(
+            f"{path} has no report that vouches for it ({error!r}); re-run {stage}"
+        ) from error
+    if recorded != actual:
+        raise ValueError(
+            f"{path} is not the table its report describes; re-run {stage}"
+        )
+    return report
+
+
+def check_same_inputs(
+    report: Mapping[str, Any], inputs: Mapping[str, Path], stage: str
+) -> None:
+    """Refuse files that are not the ones an earlier stage recorded in ``inputs_sha256``.
+
+    Raises:
+        ValueError: a file's hash is missing from the report or differs from it.
+    """
+    recorded = report.get("inputs_sha256", {})
+    differing = sorted(
+        name for name, path in inputs.items() if recorded.get(name) != sha256(path)
+    )
+    if differing:
+        raise ValueError(
+            f"{differing} changed since {stage} ran, or {stage} never recorded them: "
+            f"{ {name: str(inputs[name]) for name in differing} }; re-run {stage}"
+        )
 
 
 def git_commit() -> str | None:

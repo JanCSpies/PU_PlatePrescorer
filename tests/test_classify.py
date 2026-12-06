@@ -85,13 +85,20 @@ def test_class_file_is_read_with_reacting_atoms() -> None:
 def test_table_rows_and_reject_reasons() -> None:
     """RXNMapper output: Chemlex-layout amide couplings match, the Suzuki coupling does not."""
     pipeline = load_pipeline(ROOT / "configs" / "clean.yml")
-    cleaned, _ = clean_table(
-        pq.read_table(ROOT / "tests" / "data" / "mapped_12rows.parquet"), pipeline
+    mapped = pq.read_table(ROOT / "tests" / "data" / "mapped_12rows.parquet")
+    # Stages 4 and 5 know a reaction by its hash only (ADR 043); the fixture's record ids name it.
+    hash_of = dict(
+        zip(
+            mapped["record_id"].to_pylist(),
+            mapped["rsmi_hash"].to_pylist(),
+            strict=True,
+        )
     )
+    cleaned, _ = clean_table(mapped, pipeline)
     table, rejected = classify_table(cleaned, [AMIDE])
-    rows = {row["record_id"]: row for row in table.to_pylist()}
-    assert rows["chemlex:0"]["substrate_a"] == "O=C(O)CCCc1ccccc1"
-    assert rows["chemlex:0"]["class"] == "amide_coupling"
+    rows = {row["rsmi_hash"]: row for row in table.to_pylist()}
+    assert rows[hash_of["chemlex:0"]]["substrate_a"] == "O=C(O)CCCc1ccccc1"
+    assert rows[hash_of["chemlex:0"]]["class"] == "amide_coupling"
     reasons = dict(
         zip(
             rejected["record_id"].to_pylist(),
@@ -99,19 +106,18 @@ def test_table_rows_and_reject_reasons() -> None:
             strict=True,
         )
     )
-    assert reasons["orderly:669992"] == "no_class"  # Suzuki
+    assert reasons[hash_of["orderly:669992"]] == "no_class"  # Suzuki
     # Mis-mapped (N bonded to the ketone, not the carboxyl C): not this class from the mapping.
     # Benchmarks take their roles from their own columns instead (decided 2026-10-09).
-    assert reasons["chemlex:6"] == "no_class"
+    assert reasons[hash_of["chemlex:6"]] == "no_class"
     assert isinstance(table, pa.Table)
 
 
 def _cleaned(*rows: tuple[str, str]) -> pa.Table:
-    """A stage-4 table of ``(record_id, clean_rsmi)`` rows with the other columns filled in."""
+    """A stage-4 table of ``(rsmi_hash, clean_rsmi)`` rows with the other columns filled in."""
     return pa.table(
         {
-            "record_id": [record_id for record_id, _ in rows],
-            "licence": ["open"] * len(rows),
+            "rsmi_hash": [rsmi_hash for rsmi_hash, _ in rows],
             "clean_rsmi": [rsmi for _, rsmi in rows],
             "n_reactants": [2] * len(rows),
             "n_products": [1] * len(rows),
@@ -122,20 +128,18 @@ def _cleaned(*rows: tuple[str, str]) -> pa.Table:
 
 def test_lactam_is_rejected_as_no_formed_bond() -> None:
     """A bond formed inside one molecule is no formed bond between two substrates."""
-    _, rejected = classify_table(_cleaned(("orderly:1", LACTAM)), [AMIDE])
-    assert rejected.to_pylist() == [
-        {"record_id": "orderly:1", "reason": "no_formed_bond"}
-    ]
+    _, rejected = classify_table(_cleaned(("hash-1", LACTAM)), [AMIDE])
+    assert rejected.to_pylist() == [{"record_id": "hash-1", "reason": "no_formed_bond"}]
 
 
 def test_unparsable_molecule_is_rejected_with_reason() -> None:
     """CLAUDE.md §6: a molecule RDKit cannot read is a rejected row with a reason, not a crash."""
     broken = "[CH3:1][C:2](=[O:3])O.[NH2:4]c1ccc>>[CH3:1][C:2](=[O:3])[NH:4]c1ccc"
     table, rejected = classify_table(
-        _cleaned(("orderly:1", broken), ("orderly:2", ACID_AMINE)), [AMIDE]
+        _cleaned(("hash-1", broken), ("hash-2", ACID_AMINE)), [AMIDE]
     )
-    assert rejected.to_pylist() == [{"record_id": "orderly:1", "reason": "unparsable"}]
-    assert table["record_id"].to_pylist() == ["orderly:2"]
+    assert rejected.to_pylist() == [{"record_id": "hash-1", "reason": "unparsable"}]
+    assert table["rsmi_hash"].to_pylist() == ["hash-2"]
 
 
 @pytest.mark.parametrize(

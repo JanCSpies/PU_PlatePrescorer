@@ -1,8 +1,12 @@
 """Substrates and pairs of a space (docs/design/modeling.md, "A space").
 
-A space is a table of substrates, one row per ``(role, key_stereo)``. ``library_pairs`` turns it
+A space is a table of substrates, one row per ``(role, key_stereo)``. ``space_grid`` turns it
 into the grid every pair model ranks; ``space_of_pairs`` goes the other way and reads a space off
 a table of pairs, which is how an HTE data set becomes one.
+
+A pair is named by four columns, defined here once for every later stage. The **stereo** keys tell
+two stereoisomers apart and identify a row; the **flat** keys do not, and are what "the same pair"
+means wherever stereochemistry is invisible (the fingerprints, the leakage rule, the statistics).
 """
 
 import numpy as np
@@ -11,6 +15,9 @@ import pandas as pd
 from platepu.classify.engine import ClassRule
 from platepu.classify.groups import single_site_role
 
+STEREO_KEYS = ["key_a_stereo", "key_b_stereo"]
+FLAT_KEYS = ["key_a_flat", "key_b_flat"]
+PAIR_KEYS = [*STEREO_KEYS, *FLAT_KEYS]
 SPACE_COLUMNS = ["role", "key_stereo", "key_flat", "smiles", "std_version", "licence"]
 # What `pair_substrates` reads off a pair table: keys and structures, nothing that was measured.
 # A reader that asks for exactly these can never open an outcome column (ADR 061).
@@ -35,8 +42,8 @@ RENAMED = {
 }
 
 
-def library_pairs(library: pd.DataFrame, role_a: str, role_b: str) -> pd.DataFrame:
-    """All role-A x role-B pairs of ``library``, once each, in the table's own order.
+def space_grid(space: pd.DataFrame, role_a: str, role_b: str) -> pd.DataFrame:
+    """The grid of a space: all its role-A x role-B pairs, once each, in the table's own order.
 
     Nothing is subtracted here. Which pairs are already known is stage S's question
     (``score.pairs.split_grid``), and which pairs go on a plate is a plate rule.
@@ -46,17 +53,17 @@ def library_pairs(library: pd.DataFrame, role_a: str, role_b: str) -> pd.DataFra
             silently fall out of the cross product. Or a ``key_stereo`` repeats within a role,
             which would repeat every pair it is in.
     """
-    other = sorted(set(library["role"]) - {role_a, role_b})
+    other = sorted(set(space["role"]) - {role_a, role_b})
     if other:
         raise ValueError(f"library roles {other} are not {role_a!r} or {role_b!r}")
-    repeated = library.loc[library.duplicated(["role", "key_stereo"]), "key_stereo"]
+    repeated = space.loc[space.duplicated(["role", "key_stereo"]), "key_stereo"]
     if not repeated.empty:
         raise ValueError(
             f"library key_stereo repeated within a role: {sorted(set(repeated))[:5]}; "
             f"each pair must appear once"
         )
-    a = library.loc[library["role"] == role_a, SIDE].add_suffix("_a")
-    b = library.loc[library["role"] == role_b, SIDE].add_suffix("_b")
+    a = space.loc[space["role"] == role_a, SIDE].add_suffix("_a")
+    b = space.loc[space["role"] == role_b, SIDE].add_suffix("_b")
     return a.merge(b, how="cross").rename(columns=RENAMED).reset_index(drop=True)
 
 

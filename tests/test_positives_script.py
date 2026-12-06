@@ -5,7 +5,10 @@ Rule agreed with Luka on 2026-11-27 (rebuild.md, "Stage 7a at full scale"): the 
 class, joins each given source's ``2_rsmi`` (record_id, rsmi_hash, licence) and ``1_records``
 (record_id, source, yield_pct, year, source_document), and writes only
 ``ROOT/positives/<class>/``. No private folder (ADR 040). Rows are synthetic: three amide hashes and
-one Buchwald-Hartwig hash, two sources.
+one Buchwald-Hartwig hash, two sources. Since 2026-12-06 the test benchmark's label table is found by
+the script itself (``configs/benchmarks/`` names it, ``ROOT/private/benchmarks/<name>/labels.parquet``
+holds it): ``_benchmark`` writes an invented one with the key columns and ``std_version`` only, and
+only literature sources (``platepu.ingest.LITERATURE_SOURCES``) may be read.
 
 - h-ab    A + B   orderly:1 (80 %), uspto:1 (30 %)        -> positive, 2 records
 - h-ef    E + F   orderly:2 (5 %)                          -> known negative
@@ -21,7 +24,10 @@ import pandas as pd
 import pytest
 from positives import main as positives
 
+from platepu.ingest import LITERATURE_SOURCES
+from platepu.io import sha256
 from platepu.positives.build import load_positives_config
+from platepu.positives.join import check_roster
 from platepu.standardise.molecule import load_std_config, standardize
 
 ROOT = Path(__file__).parents[1]
@@ -91,7 +97,7 @@ RECORDS = {
         ("orderly:3", "h-cd", 75.0, 2012, "US20010000041A1"),
         ("orderly:4", "h-bh", 80.0, 2013, NEVES),
     ],
-    "uspto": [("uspto:1", "h-ab", 30.0, 2005, "US20050000001A1")],
+    "uspto_grants": [("uspto:1", "h-ab", 30.0, 2005, "US20050000001A1")],
 }
 
 
@@ -117,10 +123,12 @@ def _build(
     root: Path,
     parts: list[list[dict[str, Any]]] = STAGE6_PARTS,
     records: dict[str, list[tuple[Any, ...]]] = RECORDS,
-    roster: list[str] | None = ["uspto"],  # noqa: B006
+    roster: list[str] | None = ["uspto_grants"],  # noqa: B006
 ) -> None:
-    """Stage-6 parts (plus a rejected table that must be ignored), both sources, and the stage-3
-    report whose ``sources`` is the roster every run must cover (None writes no report)."""
+    """Stage-6 parts (plus a rejected table that must be ignored), both sources, the stage-3
+    report whose ``sources`` is the roster every run must cover (None writes no report), and the
+    Chemlex label table of the pair A + F (read only by a class that has a test benchmark)."""
+    _benchmark(root, A, F)
     folder = root / "reactions" / "6_standardised"
     folder.mkdir(parents=True)
     if roster is not None:
@@ -129,6 +137,11 @@ def _build(
         )
     for task, rows in enumerate(parts):
         pd.DataFrame(rows).to_parquet(folder / f"part-{task:05d}.parquet")
+    # What ``standardise.py --check`` leaves behind: the list of parts it approved.
+    approved = [f"part-{task:05d}.parquet" for task in range(len(parts))]
+    (root / "reactions" / "6_standardised.report.json").write_text(
+        json.dumps({"parts": approved})
+    )
     pd.DataFrame(
         {"rsmi_hash": ["h-junk"], "reason": ["substrate_a_no_inchikey"]}
     ).to_parquet(folder / "part-00000.rejected.parquet")
@@ -136,12 +149,15 @@ def _build(
         _write_source(root, source, rows)
 
 
-def _benchmark(root: Path, a: str, b: str) -> Path:
-    path = root / "benchmark.parquet"
+def _benchmark(root: Path, a: str, b: str, std_version: str = STD.std_version) -> Path:
+    """The invented Chemlex label table of one pair, where the script looks for it."""
+    path = root / "private" / "benchmarks" / "chemlex" / "labels.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(
         {
             "key_a_flat": [standardize(a, "substrate", STD).key_flat],
             "key_b_flat": [standardize(b, "substrate", STD).key_flat],
+            "std_version": [std_version],
         }
     ).to_parquet(path)
     return path
@@ -150,15 +166,13 @@ def _benchmark(root: Path, a: str, b: str) -> Path:
 def _run(
     root: Path,
     name: str,
-    benchmark: Path | None,
     *sources: str,
     retired: tuple[str, ...] = (),
 ) -> Path:
-    """Run the script; ``benchmark`` is None for a class with no test set (BH since 2026-12-05)."""
+    """Run the script; the benchmark labels are never passed, the script finds them itself."""
     positives(
-        [name, str(root), "--sources", *(sources or ("orderly", "uspto"))]
+        [name, str(root), "--sources", *(sources or ("orderly", "uspto_grants"))]
         + (["--retired", *retired] if retired else [])
-        + (["--benchmark-labels", str(benchmark)] if benchmark else [])
     )
     return root / "positives" / name
 
@@ -170,7 +184,7 @@ def _report(out: Path) -> dict[str, Any]:
 @pytest.fixture
 def amide_out(tmp_path: Path) -> Path:
     _build(tmp_path)
-    return _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, F))
+    return _run(tmp_path, "amide_coupling")
 
 
 def test_amide_run_writes_the_four_files_and_no_private_folder(amide_out: Path) -> None:
@@ -181,7 +195,11 @@ def test_amide_run_writes_the_four_files_and_no_private_folder(amide_out: Path) 
         "reported.parquet",
         "positives.report.json",
     }
-    assert not (amide_out.parents[1] / "private").exists()
+    # The invented label table is the only file under private/: the script wrote nothing there.
+    private = amide_out.parents[1] / "private"
+    assert [path.name for path in private.rglob("*") if path.is_file()] == [
+        "labels.parquet"
+    ]
 
 
 def test_amide_run_counts_match_rows_times_records(amide_out: Path) -> None:
@@ -260,7 +278,7 @@ def test_bh_run_keeps_a_record_whose_source_document_is_a_doi(tmp_path: Path) ->
     protected nothing. The record is a plain positive now, and this pins that on purpose.
     """
     _build(tmp_path)
-    out = _run(tmp_path, "buchwald_hartwig", None)
+    out = _run(tmp_path, "buchwald_hartwig")
     report = _report(out)
     assert (report["rows_in"], report["stage6_rows"]) == (1, 1)
     assert report["rejected"] == {}
@@ -281,10 +299,10 @@ def test_bh_dihalide_counts_in_substrates_removed_by_groups(tmp_path: Path) -> N
     ]
     records = {
         "orderly": [("orderly:9", "h-di", 80.0, 2014, "US20010000099A1")],
-        "uspto": [("uspto:9", "h-di", 80.0, 2014, "US20140000099A1")],
+        "uspto_grants": [("uspto:9", "h-di", 80.0, 2014, "US20140000099A1")],
     }
     _build(tmp_path, parts, records)
-    report = _report(_run(tmp_path, "buchwald_hartwig", None))
+    report = _report(_run(tmp_path, "buchwald_hartwig"))
     assert report["rejected"] == {"multiple_groups": 2}  # two records, one pair
     assert report["rejected_pairs"] == {"multiple_groups": 1}
     assert report["substrates_removed_by_groups"] == {"a": 1, "b": 0}
@@ -294,52 +312,116 @@ def test_stage6_hash_without_a_record_fails_loudly(tmp_path: Path) -> None:
     """Every stage-6 row came from some source: a hash with no record means a source is missing."""
     _build(tmp_path)
     with pytest.raises(ValueError, match="rsmi_hash|record|source"):
-        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B), "uspto")
+        _run(tmp_path, "amide_coupling", "uspto_grants")
     assert not (tmp_path / "positives").exists()
 
 
-def test_amide_run_without_benchmark_labels_writes_nothing(tmp_path: Path) -> None:
-    """Without --benchmark-labels the report said leak 0 and 0 when no overlap was ever checked.
+def test_amide_run_without_its_label_table_writes_nothing(tmp_path: Path) -> None:
+    """The amide class has a test benchmark (Chemlex, ``configs/benchmarks/chemlex.yml``) but its
+    label table is not on disk: the overlap cannot be counted, so no file is written.
 
-    The amide class has a test benchmark (Chemlex, ``configs/benchmarks/chemlex.yml``), so the run
-    must stop before any file is written. Which classes have one is read from those configs and not
-    from the operator's word, so forgetting the labels cannot look like "no overlap".
+    Which classes have a test set is read from those configs and not from the operator's word, so a
+    missing table cannot look like "no overlap".
     """
     _build(tmp_path)
-    with pytest.raises((ValueError, SystemExit)):
-        positives(["amide_coupling", str(tmp_path), "--sources", "orderly", "uspto"])
+    (tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet").unlink()
+    with pytest.raises(FileNotFoundError):
+        _run(tmp_path, "amide_coupling")
     assert not (tmp_path / "positives").exists()
 
 
-def test_bh_run_with_benchmark_labels_writes_nothing(tmp_path: Path) -> None:
-    """Buchwald-Hartwig has no test benchmark, so labels for it count an overlap with nothing.
-
-    The guard works both ways round on purpose: a label table passed to a class that has no test
-    set is either the wrong class or a test set that left the pipeline, and both must be said out
-    loud rather than counted.
-    """
+def test_the_benchmark_labels_flag_is_gone(tmp_path: Path) -> None:
+    """A table handed in by hand could be any table; the script resolves the labels itself."""
     _build(tmp_path)
-    with pytest.raises((ValueError, SystemExit)):
-        _run(tmp_path, "buchwald_hartwig", _benchmark(tmp_path, A, B))
+    with pytest.raises(SystemExit):
+        positives(
+            ["amide_coupling", str(tmp_path), "--sources", "orderly", "uspto_grants"]
+            + ["--benchmark-labels", str(tmp_path / "private" / "x.parquet")]
+        )
     assert not (tmp_path / "positives").exists()
+
+
+def test_a_label_table_of_another_standardisation_is_refused(tmp_path: Path) -> None:
+    """Keys of another std_version would not match any pair, and the overlap would read as 0."""
+    _build(tmp_path)
+    _benchmark(tmp_path, A, F, std_version="some_other_version")
+    with pytest.raises(ValueError, match="some_other_version"):
+        _run(tmp_path, "amide_coupling")
+    assert not (tmp_path / "positives").exists()
+
+
+def test_an_empty_label_table_is_refused(tmp_path: Path) -> None:
+    _build(tmp_path)
+    path = tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet"
+    pd.read_parquet(path).iloc[:0].to_parquet(path)
+    with pytest.raises(ValueError, match="empty"):
+        _run(tmp_path, "amide_coupling")
+    assert not (tmp_path / "positives").exists()
+
+
+def test_a_label_table_without_a_substrate_key_is_refused(tmp_path: Path) -> None:
+    _build(tmp_path)
+    path = tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet"
+    pd.read_parquet(path).drop(columns=["key_b_flat"]).to_parquet(path)
+    with pytest.raises(ValueError, match="key_b_flat"):
+        _run(tmp_path, "amide_coupling")
+    assert not (tmp_path / "positives").exists()
+
+
+def test_a_label_table_with_a_null_key_is_refused(tmp_path: Path) -> None:
+    _build(tmp_path)
+    path = tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet"
+    pd.read_parquet(path).assign(key_b_flat=[None]).to_parquet(path)
+    with pytest.raises(ValueError, match="missing substrate keys"):
+        _run(tmp_path, "amide_coupling")
+    assert not (tmp_path / "positives").exists()
+
+
+def test_bh_has_no_test_benchmark_so_no_label_table_is_read(tmp_path: Path) -> None:
+    """Buchwald-Hartwig has none since 2026-12-05: its run needs no table, and a broken one
+    lying in the root is not looked at."""
+    _build(tmp_path)
+    (tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet").write_bytes(
+        b"x"
+    )
+    out = _run(tmp_path, "buchwald_hartwig")
+    assert (out / "positives.parquet").exists()
 
 
 def test_bh_report_names_no_benchmark_and_counts_no_overlap(tmp_path: Path) -> None:
-    """A class with no test set reports an empty ``benchmark_labels`` and no leakage count at all.
+    """A class with no test set reports an empty ``test_benchmarks`` and no leakage count at all.
 
     A 0 would read as "checked, none found". The absence of the keys, next to the empty list of
-    label tables, is what says the overlap was never checked -- the same choice the library stage
-    makes with its empty ``labels``.
+    test benchmarks, is what says the overlap was never checked -- the same choice the library
+    stage makes with its empty ``labels``.
     """
     _build(tmp_path)
-    report = _report(_run(tmp_path, "buchwald_hartwig", None))
-    assert report["benchmark_labels"] == []
+    report = _report(_run(tmp_path, "buchwald_hartwig"))
+    assert report["test_benchmarks"] == []
     assert not {
         "leak_substrates_a",
         "leak_substrates_b",
         "leak_pairs_one_side",
         "leak_pairs_both_sides",
     } & set(report)
+
+
+def test_the_report_names_the_test_benchmark_and_no_longer_the_label_files(
+    amide_out: Path,
+) -> None:
+    report = _report(amide_out)
+    assert report["test_benchmarks"] == ["chemlex"]
+    assert "benchmark_labels" not in report
+
+
+def test_the_report_vouches_for_the_positives_and_the_reported_table(
+    amide_out: Path,
+) -> None:
+    """Stage S reads both tables and trusts these two hashes to say they are one run's."""
+    report = _report(amide_out)
+    assert report["table_sha256"] == sha256(amide_out / "positives.parquet")
+    assert report["reported_sha256"] == sha256(amide_out / "reported.parquet")
+    assert report["table_sha256"] != report["reported_sha256"]
 
 
 def test_report_counts_distinct_records_and_pairs_not_rows(tmp_path: Path) -> None:
@@ -351,9 +433,9 @@ def test_report_counts_distinct_records_and_pairs_not_rows(tmp_path: Path) -> No
             _stage6_row("h-two", "amide_coupling", E, F, dyn=4),
         ]
     ]
-    records = {"uspto": [("uspto:5", "h-two", 80.0, 2005, "US20050000005A1")]}
+    records = {"uspto_grants": [("uspto:5", "h-two", 80.0, 2005, "US20050000005A1")]}
     _build(tmp_path, parts, records)
-    out = _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B), "uspto")
+    out = _run(tmp_path, "amide_coupling", "uspto_grants")
     report = _report(out)
     assert report["rows_in"] == 2
     assert report["rejected"] == {"dynamic_bonds": 1}
@@ -374,22 +456,22 @@ def test_record_of_a_selected_hash_missing_from_1_records_fails_loudly(
     )
     pd.concat([rsmi, extra]).to_parquet(folder / "2_rsmi.parquet")
     with pytest.raises(ValueError, match="1_records"):
-        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B))
+        _run(tmp_path, "amide_coupling")
     assert not (tmp_path / "positives").exists()
 
 
 def test_a_roster_source_missing_from_sources_fails_loudly(tmp_path: Path) -> None:
     """3_mapped.report.json lists uspto and chemlex; running orderly + uspto leaves chemlex out."""
-    _build(tmp_path, roster=["uspto", "chemlex"])
+    _build(tmp_path, roster=["uspto_grants", "chemlex"])
     with pytest.raises(ValueError, match="chemlex"):
-        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B))
+        _run(tmp_path, "amide_coupling")
     assert not (tmp_path / "positives").exists()
 
 
 def test_extra_sources_beyond_the_roster_are_allowed(tmp_path: Path) -> None:
     """The roster is uspto; orderly is an extra source, and the run is fine."""
-    _build(tmp_path, roster=["uspto"])
-    _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B))
+    _build(tmp_path, roster=["uspto_grants"])
+    _run(tmp_path, "amide_coupling")
 
 
 def test_a_benchmark_named_as_a_source_is_refused(tmp_path: Path) -> None:
@@ -399,24 +481,55 @@ def test_a_benchmark_named_as_a_source_is_refused(tmp_path: Path) -> None:
     would join wherever a hash coincides and hand a measured outcome to P (found 2026-12-06).
     """
     _build(tmp_path)
-    with pytest.raises(ValueError, match="benchmark is never a source"):
-        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B), "uspto", "chemlex")
+    with pytest.raises(ValueError, match="not literature sources"):
+        _run(tmp_path, "amide_coupling", "uspto_grants", "chemlex")
+    assert not (tmp_path / "positives").exists()
+
+
+@pytest.mark.parametrize("name", ["chemlex", "journals", "bh_hte", "orderlly", "uspto"])
+def test_a_source_outside_the_literature_roster_is_refused(
+    tmp_path: Path, name: str
+) -> None:
+    """A benchmark, a retired lane, a deleted adapter and a typo are all refused by name, even
+    when stage 3's roster lists them."""
+    _build(tmp_path, roster=["uspto_grants", name])
+    with pytest.raises(ValueError, match=name):
+        _run(tmp_path, "amide_coupling", "uspto_grants", name)
+    assert not (tmp_path / "positives").exists()
+
+
+def test_every_literature_source_is_accepted_by_the_roster_check(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "reactions").mkdir()
+    (tmp_path / "reactions" / "3_mapped.report.json").write_text(
+        json.dumps({"sources": sorted(LITERATURE_SOURCES)})
+    )
+    check_roster(tmp_path, sorted(LITERATURE_SOURCES))
+
+
+def test_a_retired_lane_still_on_disk_cannot_be_read_as_a_source(
+    tmp_path: Path,
+) -> None:
+    """``journals`` has records on a root mapped before 2026-12-05; naming it as a source is refused
+    where naming it as retired is the one honest way."""
+    _retired_root(tmp_path)
+    with pytest.raises(ValueError, match="journals"):
+        _run(tmp_path, "amide_coupling", "orderly", "uspto_grants", "journals")
     assert not (tmp_path / "positives").exists()
 
 
 def test_missing_stage3_report_fails_loudly(tmp_path: Path) -> None:
     _build(tmp_path, roster=None)
     with pytest.raises((ValueError, FileNotFoundError)):
-        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B))
+        _run(tmp_path, "amide_coupling")
     assert not (tmp_path / "positives").exists()
 
 
 def test_a_source_with_no_rows_does_not_crash(tmp_path: Path) -> None:
     """A source folder whose 2_rsmi and 1_records have zero rows adds nothing and breaks nothing."""
-    _build(tmp_path)
-    empty = (
-        tmp_path / "uspto_empty"
-    )  # not "chemlex": a private source lives under private/
+    _build(tmp_path, roster=["uspto_grants", "uspto_applications"])
+    empty = tmp_path / "uspto_applications"
     empty.mkdir()
     pd.DataFrame({"record_id": [], "rsmi_hash": [], "licence": []}).to_parquet(
         empty / "2_rsmi.parquet"
@@ -433,10 +546,9 @@ def test_a_source_with_no_rows_does_not_crash(tmp_path: Path) -> None:
     out = _run(
         tmp_path,
         "amide_coupling",
-        _benchmark(tmp_path, A, B),
         "orderly",
-        "uspto",
-        "uspto_empty",
+        "uspto_grants",
+        "uspto_applications",
     )
     assert _report(out)["rows_in"] == 4
 
@@ -457,15 +569,15 @@ def test_declared_family_with_no_pairs_is_reported_as_zero(tmp_path: Path) -> No
     Training on an empty selection is the hazard, and ``positives/width.at_width`` refuses that.
     """
     _build(tmp_path, STAGE6_NO_FAMILY)
-    out = _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, F))
+    out = _run(tmp_path, "amide_coupling")
     assert _report(out)["pairs_per_family"] == {"all": 1, HATU_FAMILY: 0}
 
 
 def test_positives_accepts_a_configured_family_with_pairs(tmp_path: Path) -> None:
     parts = [[_in_hatu_family(_stage6_row("h-ab", "amide_coupling", A, B))]]
-    records = {"uspto": [("uspto:1", "h-ab", 80.0, 2005, "US20050000001A1")]}
+    records = {"uspto_grants": [("uspto:1", "h-ab", 80.0, 2005, "US20050000001A1")]}
     _build(tmp_path, parts, records)
-    out = _run(tmp_path, "amide_coupling", _benchmark(tmp_path, C, D), "uspto")
+    out = _run(tmp_path, "amide_coupling", "uspto_grants")
     assert _report(out)["pairs_per_family"] == {"all": 1, HATU_FAMILY: 1}
 
 
@@ -479,9 +591,8 @@ def test_report_names_the_class_test_benchmarks_even_when_there_are_none(
     benchmarks are named too: an empty list for BH (data-guardian, 2026-12-05).
     """
     _build(tmp_path)
-    report = _report(_run(tmp_path, "buchwald_hartwig", None))
+    report = _report(_run(tmp_path, "buchwald_hartwig"))
     assert report["test_benchmarks"] == []
-    assert report["benchmark_labels"] == []
 
 
 # --- a retired source lane (ADR 058) ------------------------------------------------------------
@@ -491,7 +602,7 @@ def test_report_names_the_class_test_benchmarks_even_when_there_are_none(
 # reactions came from journals alone, 13,150 of them carry the amide class in stage 6 (2.45 %) and
 # 5,182 the BH class (1.68 %). Those are the rows these cases stand for.
 
-RETIRED_ROSTER = ["uspto", "journals"]
+RETIRED_ROSTER = ["uspto_grants", "journals"]
 # One reaction only the retired lane brought, in the amide class's declared family and at a yield
 # that would make it a positive: if its records were read, the run's pair count would rise.
 STAGE6_WITH_RETIRED = [
@@ -521,9 +632,8 @@ def test_a_retired_lane_may_be_left_out_of_sources_when_it_is_named(
     out = _run(
         tmp_path,
         "amide_coupling",
-        _benchmark(tmp_path, A, F),
         "orderly",
-        "uspto",
+        "uspto_grants",
         retired=("journals",),
     )
     assert (out / "positives.parquet").exists()
@@ -537,9 +647,8 @@ def test_a_reaction_only_the_retired_lane_brought_is_dropped_and_counted(
     out = _run(
         tmp_path,
         "amide_coupling",
-        _benchmark(tmp_path, A, F),
         "orderly",
-        "uspto",
+        "uspto_grants",
         retired=("journals",),
     )
     report = _report(out)
@@ -561,9 +670,8 @@ def test_a_retired_lane_leaves_no_record_in_the_counts(tmp_path: Path) -> None:
     out = _run(
         tmp_path,
         "amide_coupling",
-        _benchmark(tmp_path, A, F),
         "orderly",
-        "uspto",
+        "uspto_grants",
         retired=("journals",),
     )
     assert _report(out)["records_in"] == 4  # three orderly amide rows + one uspto
@@ -585,9 +693,8 @@ def test_a_hash_in_no_source_at_all_still_fails_loudly(tmp_path: Path) -> None:
         _run(
             tmp_path,
             "amide_coupling",
-            _benchmark(tmp_path, A, F),
             "orderly",
-            "uspto",
+            "uspto_grants",
             retired=("journals",),
         )
     assert not (tmp_path / "positives").exists()
@@ -599,10 +706,9 @@ def test_a_source_given_as_both_read_and_retired_stops(tmp_path: Path) -> None:
         _run(
             tmp_path,
             "amide_coupling",
-            _benchmark(tmp_path, A, F),
             "orderly",
-            "uspto",
-            retired=("uspto",),
+            "uspto_grants",
+            retired=("uspto_grants",),
         )
     assert not (tmp_path / "positives").exists()
 
@@ -614,9 +720,8 @@ def test_retiring_a_source_stage_3_never_mapped_stops(tmp_path: Path) -> None:
         _run(
             tmp_path,
             "amide_coupling",
-            _benchmark(tmp_path, A, F),
             "orderly",
-            "uspto",
+            "uspto_grants",
             retired=("journal",),
         )
     assert not (tmp_path / "positives").exists()
@@ -627,7 +732,7 @@ def test_leaving_a_roster_source_out_without_retiring_it_names_the_remedy(
 ) -> None:
     _retired_root(tmp_path)
     with pytest.raises(ValueError, match="--retired"):
-        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, F), "orderly", "uspto")
+        _run(tmp_path, "amide_coupling", "orderly", "uspto_grants")
     assert not (tmp_path / "positives").exists()
 
 
@@ -663,9 +768,8 @@ def test_two_rows_of_one_retired_reaction_are_counted_as_two_rows(
     out = _run(
         tmp_path,
         "amide_coupling",
-        _benchmark(tmp_path, A, F),
         "orderly",
-        "uspto",
+        "uspto_grants",
         retired=("journals",),
     )
     report = _report(out)
@@ -673,3 +777,46 @@ def test_two_rows_of_one_retired_reaction_are_counted_as_two_rows(
     # Kept plus dropped is the class's whole stage-6 row count, which is what makes the report
     # reconcilable (CLAUDE.md §6).
     assert report["stage6_rows"] + report["stage6_rows_only_from_retired"] == 5
+
+
+# --- Stage 6 must be complete (2026-12-06) -------------------------------------------------------
+# Stage 6 runs as one task per part. The stage read "whatever parts are there", so a task that
+# never ran, or a part deleted later, gave fewer positives and no message.
+
+
+def test_missing_stage_6_part_is_an_error_that_names_the_part(tmp_path: Path) -> None:
+    """part-00001 was approved by the check and is gone: refused by name, nothing written."""
+    _build(tmp_path)
+    (tmp_path / "reactions" / "6_standardised" / "part-00001.parquet").unlink()
+    with pytest.raises(ValueError, match=r"missing parts \['part-00001.parquet'\]"):
+        _run(tmp_path, "amide_coupling")
+    assert not (tmp_path / "positives").exists()
+
+
+def test_stage_6_part_the_check_never_saw_is_refused(tmp_path: Path) -> None:
+    """A part written after the check was approved by nobody."""
+    _build(tmp_path)
+    folder = tmp_path / "reactions" / "6_standardised"
+    (folder / "part-00007.parquet").write_bytes(
+        (folder / "part-00000.parquet").read_bytes()
+    )
+    with pytest.raises(ValueError, match=r"never saw \['part-00007.parquet'\]"):
+        _run(tmp_path, "amide_coupling")
+
+
+def test_stage_6_without_its_check_report_is_refused(tmp_path: Path) -> None:
+    """The tasks ran but ``standardise.py --check`` did not: nobody knows the parts are complete."""
+    _build(tmp_path)
+    (tmp_path / "reactions" / "6_standardised.report.json").unlink()
+    with pytest.raises(ValueError, match="standardise.py --check"):
+        _run(tmp_path, "amide_coupling")
+
+
+def test_check_report_from_before_the_part_list_is_refused(tmp_path: Path) -> None:
+    """A report written before 2026-12-06 lists no parts; the check has to be run again."""
+    _build(tmp_path)
+    (tmp_path / "reactions" / "6_standardised.report.json").write_text(
+        json.dumps({"n_parts": 2, "rows_out": 3})
+    )
+    with pytest.raises(ValueError, match="lists no parts"):
+        _run(tmp_path, "amide_coupling")

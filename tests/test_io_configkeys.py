@@ -104,6 +104,27 @@ def test_an_unknown_key_in_the_positives_block_stops(tmp_path: Path) -> None:
         load_positives_config(path, load_std_config(STD_YAML))
 
 
+def test_a_roles_key_in_a_benchmark_config_stops(tmp_path: Path) -> None:
+    """``roles: [acid, amine]`` was read by nothing: the class names its roles, and a benchmark's
+    first and second reactant columns play them. Left in the file it looked like a choice."""
+    config = yaml.safe_load(
+        (CONFIGS / "benchmarks" / "chemlex.yml").read_text(encoding="utf-8")
+    )
+    config["roles"] = ["acid", "amine"]
+    path = tmp_path / "chemlex.yml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="roles"):
+        check_known_keys(path, config, "benchmark")
+
+
+def test_the_shipped_chemlex_config_passes_the_benchmark_check() -> None:
+    path = CONFIGS / "benchmarks" / "chemlex.yml"
+    check_known_keys(
+        path, yaml.safe_load(path.read_text(encoding="utf-8")), "benchmark"
+    )
+    assert "roles" not in KNOWN_KEYS["benchmark"]
+
+
 def test_an_unknown_key_in_standardise_stops(tmp_path: Path) -> None:
     path = edited(STD_YAML, tmp_path / "std.yml", {"droppable_element": ["Na"]})
     with pytest.raises(ValueError, match="droppable_element"):

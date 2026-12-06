@@ -6,20 +6,17 @@ number can be counted by hand); no benchmark row is used. A comparison is one (p
 pair of measured pairs that share the amine.
 """
 
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
 
 from platepu.benchmarks.statistic import (
-    STEREO,
-    A,
-    B,
+    A_FLAT,
+    B_FLAT,
+    STEREO_KEYS,
     attach_labels,
     blind_panel,
     group_wins,
-    load_read_rule,
     pigeonhole_interval,
     pooled_auc,
     random_hits,
@@ -28,12 +25,10 @@ from platepu.benchmarks.statistic import (
     within_amine,
 )
 
-CHEMLEX_YAML = Path(__file__).parents[1] / "configs" / "benchmarks" / "chemlex.yml"
-
 
 def panel_of(rows: list[tuple[str, str, float, bool]]) -> pd.DataFrame:
     """A panel of (acid, amine, score, positive) rows."""
-    return pd.DataFrame(rows, columns=[A, B, "score", "label"])
+    return pd.DataFrame(rows, columns=[A_FLAT, B_FLAT, "score", "label"])
 
 
 def worked_panel() -> pd.DataFrame:
@@ -317,8 +312,8 @@ def ranked_rows() -> pd.DataFrame:
 
 def test_only_measured_pairs_the_model_ranked_are_kept() -> None:
     panel, _ = blind_panel(measured_rows(), ranked_rows())
-    assert panel[A].tolist() == ["a1", "a2"]
-    assert "a3" not in set(panel[A])
+    assert panel[A_FLAT].tolist() == ["a1", "a2"]
+    assert "a3" not in set(panel[A_FLAT])
 
 
 def test_two_stereo_rows_of_one_flat_pair_become_one_row_with_their_mean_score() -> (
@@ -326,7 +321,7 @@ def test_two_stereo_rows_of_one_flat_pair_become_one_row_with_their_mean_score()
 ):
     panel, _ = blind_panel(measured_rows(), ranked_rows())
     assert panel["score"].tolist() == [3.0, 1.0]  # (2 + 4) / 2 for a1; a2 as it is
-    assert list(panel.columns) == [A, B, "score"]
+    assert list(panel.columns) == [A_FLAT, B_FLAT, "score"]
 
 
 def test_the_funnel_adds_up() -> None:
@@ -340,15 +335,23 @@ def test_the_funnel_adds_up() -> None:
     assert funnel["ranked_rows"] + funnel["not_ranked_rows"] == funnel["measured_rows"]
 
 
+def test_a_score_table_that_repeats_a_stereo_pair_is_refused() -> None:
+    """(a2, b1) twice in the scores would join its one measured row twice: 4 ranked rows of 4
+    measured where 3 were ranked, and a funnel that no longer adds up."""
+    scores = pd.concat([ranked_rows(), ranked_rows().iloc[[2]]], ignore_index=True)
+    with pytest.raises(ValueError, match="repeats a stereo pair"):
+        blind_panel(measured_rows(), scores)
+
+
 def labelled_rows() -> pd.DataFrame:
     """Stereo rows with labels. a1: R true, S false (disagree). a2: true (kept). a3: no label.
     a4: two rows, both true (kept)."""
     return pd.DataFrame(
         {
-            STEREO[0]: ["a1R", "a1S", "a2", "a3", "a4R", "a4S"],
-            STEREO[1]: ["b1"] * 6,
-            A: ["a1", "a1", "a2", "a3", "a4", "a4"],
-            B: ["b1"] * 6,
+            STEREO_KEYS[0]: ["a1R", "a1S", "a2", "a3", "a4R", "a4S"],
+            STEREO_KEYS[1]: ["b1"] * 6,
+            A_FLAT: ["a1", "a1", "a2", "a3", "a4", "a4"],
+            B_FLAT: ["b1"] * 6,
             "label": pd.array([True, False, True, None, True, True], dtype="boolean"),
         }
     )
@@ -358,41 +361,14 @@ def test_a_pair_whose_stereo_rows_disagree_or_has_no_label_is_dropped_and_counte
     None
 ):
     panel = pd.DataFrame(
-        {A: ["a1", "a2", "a3", "a4"], B: ["b1"] * 4, "score": [1.0, 2.0, 3.0, 4.0]}
+        {
+            A_FLAT: ["a1", "a2", "a3", "a4"],
+            B_FLAT: ["b1"] * 4,
+            "score": [1.0, 2.0, 3.0, 4.0],
+        }
     )
     kept, usable = attach_labels(panel, labelled_rows())
-    assert kept[A].tolist() == ["a2", "a4"]
+    assert kept[A_FLAT].tolist() == ["a2", "a4"]
     assert kept["label"].tolist() == [True, True]
     assert kept["label"].dtype == bool
     assert usable == {"evaluable": 2, "no_usable_label": 2}
-
-
-# --- load_read_rule -----------------------------------------------------------------------------
-
-
-def test_the_shipped_chemlex_config_holds_the_read_rule_of_adr_064() -> None:
-    rule = load_read_rule(CHEMLEX_YAML)
-    assert (rule.condition_family, rule.k, rule.n_draws, rule.seed) == (
-        "HATU_DIPEA_DMF",
-        96,
-        2000,
-        20261022,
-    )
-
-
-def write_block(tmp_path: Path, lines: str) -> Path:
-    path = tmp_path / "bench.yml"
-    path.write_text("read:\n" + lines, encoding="utf-8")
-    return path
-
-
-def test_a_read_block_with_a_missing_key_is_refused(tmp_path: Path) -> None:
-    path = write_block(tmp_path, "  condition_family: X\n  k: 96\n  n_draws: 10\n")
-    with pytest.raises(ValueError, match="read must hold exactly"):
-        load_read_rule(path)
-
-
-def test_a_read_block_with_an_extra_key_is_refused(tmp_path: Path) -> None:
-    lines = "  condition_family: X\n  k: 96\n  n_draws: 10\n  seed: 1\n  top: 5\n"
-    with pytest.raises(ValueError, match="read must hold exactly"):
-        load_read_rule(write_block(tmp_path, lines))

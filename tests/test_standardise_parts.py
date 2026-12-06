@@ -22,7 +22,7 @@ import pyarrow.parquet as pq
 import pytest
 import standardise
 
-from platepu.classify.engine import classified_schema
+from platepu.classify.engine import CLASSIFIED_SCHEMA
 
 ROOT = Path(__file__).parents[1]
 AMIDE_YAML = ROOT / "configs" / "classes" / "amide_coupling.yml"
@@ -80,7 +80,7 @@ def _write_5_classified(root: Path, part_rows: Any = PART_ROWS) -> None:
             values = (key, name, a, b, 2, 1, 2, rsmi, status)
             for column, value in zip(COLUMNS, values, strict=True):
                 columns[column].append(value)
-        table = pa.table(columns, schema=classified_schema(("rsmi_hash",)))
+        table = pa.table(columns, schema=CLASSIFIED_SCHEMA)
         pq.write_table(table, folder / f"part-{task:05d}.parquet")
     n_rows = sum(len(rows) for rows in part_rows)
     report = {"n_parts": len(part_rows), "rows_out": n_rows}
@@ -231,18 +231,16 @@ def test_every_row_carries_the_std_version_of_its_class(root: Path) -> None:
     assert {r["std_version"] for r in _rows(root, 1).values()} == {"bh-mol-v2"}
 
 
+@pytest.mark.parametrize("version", ["bh-mol-v9", "bh-mol-v1"])
 def test_unknown_std_version_in_a_class_yaml_stops_the_task(
-    root: Path, tmp_path_factory: pytest.TempPathFactory
+    root: Path, tmp_path_factory: pytest.TempPathFactory, version: str
 ) -> None:
-    """No guessing: a BH YAML naming ``bh-mol-v9`` raises, and no output part appears."""
+    """No guessing: a BH YAML naming a version nothing implements raises, and no output part
+    appears. ``bh-mol-v1`` is such a version since its branch was removed on 2026-12-06."""
     odd = tmp_path_factory.mktemp("classes") / "buchwald_hartwig.yml"
-    odd.write_text(
-        BH_YAML.read_text()
-        .replace("bh-mol-v2", "bh-mol-v9")
-        .replace("bh-mol-v1", "bh-mol-v9")
-    )
-    assert "bh-mol-v9" in odd.read_text()
-    with pytest.raises(ValueError, match="bh-mol-v9"):
+    odd.write_text(BH_YAML.read_text().replace("bh-mol-v2", version))
+    assert version in odd.read_text()
+    with pytest.raises(ValueError, match=version):
         _task(root, 1, AMIDE_YAML, odd)
     assert not _part(root, 1).exists()
 
@@ -262,6 +260,15 @@ def test_check_passes_and_sums_rows_in_out_and_rejected(root: Path) -> None:
         "product_fragment_ambiguous": 1,
     }
     assert report["rows_in"] == report["rows_out"] + sum(report["rejected"].values())
+
+
+def test_check_report_lists_the_parts_it_approved(root: Path) -> None:
+    """Stage 7a compares the folder with this list, so a part lost later is named, not missed."""
+    _task(root, 0)
+    _task(root, 1)
+    _check(root)
+    report = json.loads((root / "reactions" / "6_standardised.report.json").read_text())
+    assert report["parts"] == ["part-00000.parquet", "part-00001.parquet"]
 
 
 def test_check_fails_when_a_part_is_missing(root: Path) -> None:

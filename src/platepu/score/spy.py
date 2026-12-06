@@ -123,10 +123,12 @@ def run_spy(
         else np.ones(n_positives, dtype=bool)
     )
     spy = pick_spies(candidate, config.spy_fraction, config.seed)
-    hidden = is_positive.copy()
-    hidden[:n_positives] = ~spy
+    # What the first model is told: a spy is hidden, so it is labelled like an unlabeled pair.
+    labelled_positive = is_positive.copy()
+    labelled_positive[:n_positives] = ~spy
+    target = labelled_positive.astype(int)
     out_of_fold = out_of_fold_scores(
-        features, hidden.astype(int), config.n_folds, config.learner_params, config.seed
+        features, target, config.n_folds, config.learner_params, config.seed
     )
     threshold = spy_threshold(out_of_fold[:n_positives][spy], config.spy_recall)
     reliable_negative = out_of_fold[n_positives:] < threshold

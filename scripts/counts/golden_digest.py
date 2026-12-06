@@ -11,8 +11,10 @@ by its bytes and never opened: the open cache holds Chemlex mappings, an accepte
 and a digest never runs on the test side (ADR 032).
 
 The baseline, stages 1 to 7 on the open sample, from the repository root. No Chemlex input, so no
-benchmark stage; no inventory, so no library. ``positives.py`` requires benchmark labels and refuses an
-empty table, so it gets one made-up row: its overlap counts mean nothing here and reach no table. A cache
+benchmark stage; no inventory, so no library. ``positives.py`` finds the amide class's test benchmark
+by name and refuses a missing or empty key table, so one made-up row is put where it looks and removed
+again before the digest, which refuses a root with a benchmark folder: the overlap counts mean nothing
+here and reach no table. The digest covers stages 1 to 7a only. A cache
 miss stops ``mapped.py`` ("not mapped yet"), and nothing here starts a mapper; ``rxnmapper_python`` is
 asked for its version only, which names the cache folder:
 
@@ -20,14 +22,16 @@ asked for its version only, which names the cache folder:
     mkdir -p "$D/dev" && mkdir "$G" && mkdir -p "$R/cache/rxnmapper-0.4.3"
     cp -c "$D"/derived_samples/cache/rxnmapper-0.4.3/part-*.parquet "$R/cache/rxnmapper-0.4.3/"
     printf 'root: %s\nrxnmapper_python: ~/University/Phd/envs/rxnmapper/bin/python\nmapper_batch_size: 16\n' "$R" > "$G/paths.yml"
-    uv run python -c "import sys, pyarrow as pa, pyarrow.parquet as pq; pq.write_table(pa.table({'key_a_flat': ['NONE'], 'key_b_flat': ['NONE']}), sys.argv[1])" "$G/no_benchmark.parquet"
     uv run python scripts/ingest.py orderly "$D/samples_2k/orderly_condition.parquet" "$R"
     uv run python scripts/rsmi.py orderly "$R"
     uv run python scripts/mapped.py --reactions orderly --paths "$G/paths.yml"
     uv run python scripts/clean.py --reactions "$R" --task 0 && uv run python scripts/clean.py --reactions "$R" --check
     uv run python scripts/classify.py --reactions "$R" --task 0 && uv run python scripts/classify.py --reactions "$R" --check
     uv run python scripts/standardise.py --reactions "$R" --task 0 && uv run python scripts/standardise.py --reactions "$R" --check
-    uv run python scripts/positives.py amide_coupling "$R" --sources orderly --benchmark-labels "$G/no_benchmark.parquet"
+    B="$R/private/benchmarks/chemlex"; mkdir -p "$B"
+    uv run python -c "import sys, pyarrow as pa, pyarrow.parquet as pq; pq.write_table(pa.table({'key_a_flat': ['NONE'], 'key_b_flat': ['NONE'], 'std_version': ['2']}), sys.argv[1])" "$B/labels.parquet"
+    uv run python scripts/positives.py amide_coupling "$R" --sources orderly
+    rm "$B/labels.parquet" && rmdir "$B" "$R/private/benchmarks" "$R/private"
     uv run python scripts/counts/golden_digest.py "$R" "$G/golden.json"
 
 Usage:
@@ -51,11 +55,6 @@ PAIR = ["key_a_stereo", "key_b_stereo"]
 KEYS = {
     "1_records.parquet": RECORD,
     "2_rsmi.parquet": RECORD,
-    "3_mapped.parquet": RECORD,
-    "4_clean.parquet": RECORD,
-    # One reaction can match a class through several role pairs (classify/engine.py).
-    "5_classified.parquet": [*RECORD, "class", "substrate_a", "substrate_b"],
-    "6_standardised.parquet": [*RECORD, "class", *PAIR],
     "positives.parquet": ["class", "family", *PAIR],
     "reported.parquet": PAIR,
     # One row per distinct record, reaction and reason (rebuild.md, Stage 7a): a record can fail on
@@ -72,6 +71,7 @@ LITERATURE_KEYS = {
     "reactions/*/part-*.rejected.parquet": RECORD,
     "reactions/3_mapped.parquet": HASH,
     "reactions/4_clean/part-*.parquet": HASH,
+    # One reaction can match a class through several role pairs (classify/engine.py).
     "reactions/5_classified/part-*.parquet": [
         *HASH,
         "class",

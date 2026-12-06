@@ -8,13 +8,13 @@ from one global config: Buchwald–Hartwig keeps charges and connected graphs (`
 045), amide couplings take the largest organic fragment and neutralise it.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 
 import pyarrow as pa
 
 from platepu.classify.matching import ClassRule
 from platepu.ingest.record import reaction_fields
-from platepu.standardise.bh import BHStandardiser
+from platepu.standardise.bh import BH_VERSION, BHStandardiser
 from platepu.standardise.molecule import (
     StdConfig,
     StdResult,
@@ -29,42 +29,37 @@ ROLES = ("substrate_a", "substrate_b", "product")
 Policy = Callable[[str], StdResult]
 
 
-def standardised_schema(ids: Sequence[str]) -> pa.Schema:
-    """The stage-6 schema with the given identity columns first."""
-    return pa.schema(
-        [
-            *((name, pa.string()) for name in ids),
-            ("class", pa.string()),
-            ("substrate_a", pa.string()),
-            ("key_a_stereo", pa.string()),
-            ("key_a_flat", pa.string()),
-            ("substrate_b", pa.string()),
-            ("key_b_stereo", pa.string()),
-            ("key_b_flat", pa.string()),
-            ("product", pa.string()),
-            ("key_product_stereo", pa.string()),
-            ("condition_key", pa.list_(pa.string())),
-            ("reagent_elements", pa.list_(pa.string())),
-            ("n_reactants", pa.int64()),
-            ("n_products", pa.int64()),
-            ("n_dynamic_bonds", pa.int64()),
-            ("clean_rsmi", pa.string()),
-            ("graph_status", pa.string()),
-            ("std_version", pa.string()),
-        ]
-    )
+# Stage 6's output. The reaction's hash is its only identity below stage 3 (ADR 043).
+STANDARDISED_SCHEMA = pa.schema(
+    [
+        ("rsmi_hash", pa.string()),
+        ("class", pa.string()),
+        ("substrate_a", pa.string()),
+        ("key_a_stereo", pa.string()),
+        ("key_a_flat", pa.string()),
+        ("substrate_b", pa.string()),
+        ("key_b_stereo", pa.string()),
+        ("key_b_flat", pa.string()),
+        ("product", pa.string()),
+        ("key_product_stereo", pa.string()),
+        ("condition_key", pa.list_(pa.string())),
+        ("reagent_elements", pa.list_(pa.string())),
+        ("n_reactants", pa.int64()),
+        ("n_products", pa.int64()),
+        ("n_dynamic_bonds", pa.int64()),
+        ("clean_rsmi", pa.string()),
+        ("graph_status", pa.string()),
+        ("std_version", pa.string()),
+    ]
+)
 
-
-def rejected_schema(id_name: str) -> pa.Schema:
-    """The stage-6 rejected table: which row failed, in which class, and which molecules of it.
-
-    The class is a column because stage 5 writes one row per (reaction, class match): without it
-    two rejects of the same reaction under two classes are indistinguishable, and the histogram in
-    the report cannot be read per class.
-    """
-    return pa.schema(
-        [(id_name, pa.string()), ("class", pa.string()), ("reason", pa.string())]
-    )
+# Stage 6's rejected table: which reaction failed, in which class, and which molecules of it. The
+# class is a column because stage 5 writes one row per (reaction, class match): without it two
+# rejects of the same reaction under two classes are indistinguishable, and the histogram in the
+# report cannot be read per class.
+STANDARDISED_REJECTED_SCHEMA = pa.schema(
+    [("rsmi_hash", pa.string()), ("class", pa.string()), ("reason", pa.string())]
+)
 
 
 def substrate_policy(rule: ClassRule, config: StdConfig) -> Policy:
@@ -78,19 +73,15 @@ def substrate_policy(rule: ClassRule, config: StdConfig) -> Policy:
     # The named policies are tested first: were the default tested first, a class and
     # configs/standardise.yml sharing a version string would silently take the default policy,
     # with its largest-fragment fallback and blanket neutralisation, under the class's name.
-    if version in ("bh-mol-v1", "bh-mol-v2"):
-        standardiser = BHStandardiser(version, rule.counter_ions)
-        return standardiser.transform
+    if version == BH_VERSION:
+        return BHStandardiser(rule.counter_ions).transform
     if not version or version == config.std_version:
         return lambda smiles: standardize(smiles, "substrate", config)
     raise ValueError(f"{rule.name}: no standardiser for std_version {version}")
 
 
 def standardise_table(
-    classified: pa.Table,
-    config: StdConfig,
-    rules: Mapping[str, ClassRule],
-    ids: Sequence[str] = ("record_id", "licence"),
+    classified: pa.Table, config: StdConfig, rules: Mapping[str, ClassRule]
 ) -> tuple[pa.Table, pa.Table]:
     """Standardise each classified reaction; return the table and the rejected rows.
 
@@ -106,18 +97,18 @@ def standardise_table(
     policies = {name: substrate_policy(rule, config) for name, rule in rules.items()}
     rows, rejected = [], []
     for row in classified.to_pylist():
-        identity = {name: row[name] for name in ids}
+        identity = {"rsmi_hash": row["rsmi_hash"]}
         name = row["class"]
         if name not in policies:
             raise ValueError(f"{identity}: no class rule for {name}")
         molecules, reason = _standardise_molecules(row, policies[name])
         if reason is not None:
-            rejected.append({ids[0]: row[ids[0]], "class": name, "reason": reason})
+            rejected.append({**identity, "class": name, "reason": reason})
             continue
         rows.append({**identity, **row_values(row, molecules, config)})
     return (
-        pa.Table.from_pylist(rows, schema=standardised_schema(ids)),
-        pa.Table.from_pylist(rejected, schema=rejected_schema(ids[0])),
+        pa.Table.from_pylist(rows, schema=STANDARDISED_SCHEMA),
+        pa.Table.from_pylist(rejected, schema=STANDARDISED_REJECTED_SCHEMA),
     )
 
 

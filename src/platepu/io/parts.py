@@ -1,14 +1,17 @@
-"""Safeguards of a stage that runs as one SLURM task per part (stages 4 and 5, ADR 043)."""
+"""Safeguards of a stage that runs as one SLURM task per part (stages 4 to 6, ADR 043)."""
 
 import contextlib
 import fcntl
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+
+from platepu.io.report import sha256
 
 PART_GLOB = "part-[0-9][0-9][0-9][0-9][0-9].parquet"
 
@@ -68,6 +71,54 @@ def file_identity(path: Path) -> dict[str, int]:
     stat = path.stat()
     rows = pq.ParquetFile(path).metadata.num_rows
     return {"rows": rows, "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def input_state(
+    source: Path, config_paths: Sequence[Path]
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Identity of a task's input part and the content hash of its configs.
+
+    A task takes this before it reads and again before it writes: if the two differ, the input or
+    a config changed while the task ran, and its report would name inputs the results did not
+    come from.
+    """
+    return file_identity(source), {str(path): sha256(path) for path in config_paths}
+
+
+def checked_parts(folder: Path, check_command: str) -> list[Path]:
+    """The parts of an earlier stage, after comparing them with the report its ``--check`` wrote.
+
+    A stage that reads parts has no other way to know they are all there: a part that is missing,
+    or was written again after the check, would otherwise only show as fewer rows.
+
+    Args:
+        folder: The earlier stage's part folder, e.g. ``<root>/reactions/4_clean``; its check
+            report is ``4_clean.report.json`` beside the folder.
+        check_command: What to run when the report is missing, e.g. ``"clean.py --check"``.
+
+    Raises:
+        ValueError: if that report is missing or its part or row count differs from the folder.
+    """
+    report = folder.with_name(f"{folder.name}.report.json")
+    if not report.exists():
+        raise ValueError(f"{report.name} is missing; run {check_command} first")
+    counts = json.loads(report.read_text(encoding="utf-8"))
+    parts = sorted(folder.glob(PART_GLOB))
+    rows = sum(file_identity(part)["rows"] for part in parts)
+    if (len(parts), rows) != (counts["n_parts"], counts["rows_out"]):
+        raise ValueError(
+            f"{folder.name} holds {len(parts)} parts and {rows:,} rows; its report says "
+            f"{counts['n_parts']} and {counts['rows_out']:,}"
+        )
+    return parts
+
+
+def sum_counts(counts: Iterable[Mapping[str, int]]) -> dict[str, int]:
+    """Add up the ``{name: count}`` dictionaries of the part reports, names sorted."""
+    total: Counter[str] = Counter()
+    for one in counts:
+        total.update(one)
+    return dict(sorted(total.items()))
 
 
 def common_configs(

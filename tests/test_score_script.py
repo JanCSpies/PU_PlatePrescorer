@@ -1,7 +1,10 @@
 """Tests for scripts/score.py, stage S: the stage F guard and one run on a tiny invented tree.
 
 Written 2026-12-06 before the code, for ADR 063; moved the same day, after an independent review, to
-the stricter contract (stage F report with hashes, ``check_reported``, ``table_sha256``). Every molecule is invented (open, hand-written; no
+the stricter contract (stage F report with hashes, ``check_reported``, ``table_sha256``). Updated
+2026-12-06 after the second audit: stage 7a's report must vouch for both tables
+(``positives.report.json`` with ``table_sha256`` and ``reported_sha256``, written by
+``vouch_stage_7a``), and stage F's for the feature table's bytes. Every molecule is invented (open, hand-written; no
 Chemlex, Pistachio or inventory row) and every key is a made-up string, the flat key being the stereo
 key in lower case unless a test says otherwise.
 
@@ -34,8 +37,9 @@ from score import main as score_main
 
 from platepu.features.substrate import FeatureConfig
 from platepu.io import sha256, space_path
+from platepu.library.pairs import FLAT_KEYS, PAIR_KEYS
 from platepu.score.config import load_spy_config
-from platepu.score.pairs import FLAT_KEYS, PAIR_KEYS, pair_matrix
+from platepu.score.pairs import pair_matrix
 from platepu.score.spy import run_spy
 
 CLASS = "amide_coupling"
@@ -128,7 +132,22 @@ def write_tree(root: Path) -> None:
         path = root / "positives" / CLASS / f"{name}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         frame.to_parquet(path)
+    vouch_stage_7a(root)
     write_space(root, "library", LIBRARY)
+
+
+def vouch_stage_7a(root: Path) -> None:
+    """Write the ``positives.report.json`` stage 7a leaves, vouching for both tables as they are.
+
+    A test that rewrites one of the two tables calls this again when it wants to get past the
+    check that the pair is one run's and reach a later refusal.
+    """
+    folder = root / "positives" / CLASS
+    report = {
+        "table_sha256": sha256(folder / "positives.parquet"),
+        "reported_sha256": sha256(folder / "reported.parquet"),
+    }
+    (folder / "positives.report.json").write_text(json.dumps(report), encoding="utf-8")
 
 
 def write_space(root: Path, space: str, rows: list[tuple[str, str, str]]) -> None:
@@ -414,6 +433,9 @@ def test_a_space_changed_after_stage_f_is_refused_by_its_hash(tree: Path) -> Non
 def test_positives_changed_after_stage_f_are_refused_by_their_hash(tree: Path) -> None:
     path = tree / "positives" / CLASS / "positives.parquet"
     pd.read_parquet(path).iloc[:-1].to_parquet(path)
+    vouch_stage_7a(
+        tree
+    )  # stage 7a's own report is brought up to date: stage F's is not
     with pytest.raises(ValueError, match="inputs_sha256"):
         run(tree, write_config(tree.parent))
     assert not (tree / "private" / "scores").exists()
@@ -425,7 +447,86 @@ def test_a_reported_table_that_lacks_a_positive_pair_is_refused(tree: Path) -> N
     reported = pd.read_parquet(path)
     gone = (reported["key_a_stereo"] == "LA1") & (reported["key_b_stereo"] == "LN1")
     reported[~gone].to_parquet(path)
-    with pytest.raises(ValueError, match="reported"):
+    vouch_stage_7a(tree)  # the hashes agree, so it is the pair check that refuses
+    with pytest.raises(ValueError, match="not in the reported table"):
+        run(tree, write_config(tree.parent))
+    assert not (tree / "private" / "scores").exists()
+
+
+def test_a_reported_table_swapped_after_stage_7a_is_refused(tree: Path) -> None:
+    """Another run's reported table: (LA1, LN1), a positive pair, is missing."""
+    path = tree / "positives" / CLASS / "reported.parquet"
+    reported = pd.read_parquet(path)
+    gone = (reported["key_a_stereo"] == "LA1") & (reported["key_b_stereo"] == "LN1")
+    reported[~gone].to_parquet(path)
+    with pytest.raises(ValueError, match="re-run stage 7a"):
+        run(tree, write_config(tree.parent))
+    assert not (tree / "private" / "scores").exists()
+
+
+def test_a_reported_table_that_keeps_every_positive_but_lacks_a_reported_only_pair_is_refused(
+    tree: Path,
+) -> None:
+    """(LA4, LN4) was reported and failed. Without it the pair-subset check passes, and the pair
+    would be ranked as unknown: only the hash of the reported table tells the two runs apart."""
+    path = tree / "positives" / CLASS / "reported.parquet"
+    reported = pd.read_parquet(path)
+    gone = (reported["key_a_stereo"] == "LA4") & (reported["key_b_stereo"] == "LN4")
+    assert gone.sum() == 1
+    reported[~gone].to_parquet(path)
+    with pytest.raises(ValueError, match="re-run stage 7a"):
+        run(tree, write_config(tree.parent))
+    assert not (tree / "private" / "scores").exists()
+
+
+def test_positives_swapped_after_stage_7a_are_refused(tree: Path) -> None:
+    """The report says which positives stage 7a wrote; these are not they."""
+    path = tree / "positives" / CLASS / "positives.parquet"
+    pd.read_parquet(path).iloc[:-1].to_parquet(path)
+    with pytest.raises(ValueError, match="re-run stage 7a"):
+        run(tree, write_config(tree.parent))
+    assert not (tree / "private" / "scores").exists()
+
+
+def test_positives_without_a_stage_7a_report_are_refused(tree: Path) -> None:
+    (tree / "positives" / CLASS / "positives.report.json").unlink()
+    with pytest.raises(ValueError, match="re-run stage 7a"):
+        run(tree, write_config(tree.parent))
+    assert not (tree / "private" / "scores").exists()
+
+
+def test_a_stage_7a_report_without_the_reported_hash_is_refused(tree: Path) -> None:
+    """A report of an older stage 7a, which hashed only the positives."""
+    path = tree / "positives" / CLASS / "positives.report.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    del report["reported_sha256"]
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="re-run stage 7a"):
+        run(tree, write_config(tree.parent))
+    assert not (tree / "private" / "scores").exists()
+
+
+def test_a_feature_table_with_the_same_schema_but_other_bytes_is_refused(
+    tree: Path,
+) -> None:
+    """The table is rewritten without its first substrate: schema, widths and the report's
+    other fields all still agree, so only the hash of the bytes can tell."""
+    path = tree / "private" / "features" / CLASS / "library.parquet"
+    table = pq.read_table(path)
+    pq.write_table(table.slice(1), path)
+    assert pq.read_schema(path).equals(table.schema)
+    with pytest.raises(ValueError, match="re-run stage F"):
+        run(tree, write_config(tree.parent))
+    assert not (tree / "private" / "scores").exists()
+
+
+def test_a_feature_report_that_does_not_hash_its_table_is_refused(tree: Path) -> None:
+    """A report of stage F as it was before it recorded ``table_sha256``."""
+    path = tree / "private" / "features" / CLASS / "library.report.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    del report["table_sha256"]
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="re-run stage F"):
         run(tree, write_config(tree.parent))
     assert not (tree / "private" / "scores").exists()
 
@@ -442,6 +543,19 @@ def test_the_report_names_the_score_table_by_its_bytes_and_the_class_config(
     assert report["table_sha256"] == hashlib.sha256(table_bytes).hexdigest()
     assert report["class_config"] == f"configs/classes/{CLASS}.yml"
     assert f"configs/classes/{CLASS}.yml" in report["configs"]
+
+
+def test_the_report_names_the_known_table_and_the_model_config_by_their_bytes(
+    tree: Path,
+) -> None:
+    """The plate step trusts these two hashes to know it reads this run's known pairs and config."""
+    config = write_config(tree.parent)
+    stem = run(tree, config)
+    report = json.loads(stem.with_suffix(".report.json").read_text(encoding="utf-8"))
+    known = stem.parent / "pu_spy_test.rejected.parquet"
+    assert report["known_sha256"] == hashlib.sha256(known.read_bytes()).hexdigest()
+    assert report["config_sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
+    assert report["known_sha256"] != report["table_sha256"]
 
 
 def test_the_report_hashes_are_those_of_the_files_the_run_read(tree: Path) -> None:
@@ -519,6 +633,7 @@ def test_the_licence_stamp_counts_a_stereo_row_the_flat_deduplication_drops(
     positives.assign(licence=np.where(dropped, strict, "open")).to_parquet(
         positives_path
     )
+    vouch_stage_7a(tree)
     space_file = space_path(tree, CLASS, "library")
     pd.read_parquet(space_file).assign(licence="open").to_parquet(space_file)
     run_features(tree)

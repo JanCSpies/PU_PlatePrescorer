@@ -263,20 +263,15 @@ def test_cache_part_without_mapped_rsmi_column_stops_stage3(tmp_path: Path) -> N
     assert not (tmp_path / "reactions" / "3_mapped.parquet").exists()
 
 
-def test_per_source_stage3_keeps_record_layout(tmp_path: Path) -> None:
-    """Benchmarks: mapped.py SOURCE still writes <source>/3_mapped.parquet with record_id, from the one cache."""
+def test_without_the_reactions_flag_nothing_is_written(tmp_path: Path) -> None:
+    """``mapped.py SOURCE`` selected a per-source layout until 2026-12-06. It must now stop, not
+    quietly write the shared ``reactions/3_mapped.parquet`` from one source alone."""
     _source(tmp_path, "uspto", ["h1", "h2"])
     _part(tmp_path, 0, ["h1", "h2"])
-    mapped.main(["uspto", "--paths", str(_paths(tmp_path))])
-    table = pq.read_table(tmp_path / "uspto" / "3_mapped.parquet")
-    assert table.column_names == [
-        "record_id",
-        "licence",
-        "rsmi_hash",
-        "mapped_rsmi",
-        "confidence",
-    ]
-    assert table["record_id"].to_pylist() == ["r0", "r1"]
+    with pytest.raises(SystemExit):
+        mapped.main(["uspto", "--paths", str(_paths(tmp_path))])
+    assert not (tmp_path / "uspto" / "3_mapped.parquet").exists()
+    assert not (tmp_path / "reactions").exists()
 
 
 def test_cluster_paths_file_sets_mapper_batch_size_64() -> None:

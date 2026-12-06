@@ -4,12 +4,15 @@ Run on the six hand-written Chemlex-layout rows (tests/data/chemlex_like_6rows.p
 data), ingested by scripts/ingest.py into a tmp root. The script reads the real
 configs/classes/amide_coupling.yml and configs/standardise.yml, so run from the repository root.
 Written 2026-10-22 before the code; on 2026-12-05 Chemlex became the only benchmark, so the
-AIChemEco, JACS.25 and bh-hte-ood tests were deleted and the Chemlex lane pinned here.
+AIChemEco, JACS.25 and bh-hte-ood tests were deleted and the Chemlex lane pinned here. On
+2026-12-06 the mapping cross-check (``n_mapped_in_class``) and ``--config`` were removed.
 """
 
 import argparse
 import json
+import shutil
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pyarrow.parquet as pq
@@ -28,17 +31,26 @@ CONFIG = Path("configs/benchmarks/chemlex.yml")
 
 
 def prepare(root: Path) -> Path:
-    """Stage 1 for the fixture, and a stage-5 table that puts every record in amide_coupling.
+    """Stage 1 for the fixture, the only stage the benchmark needs.
     Returns the raw .xlsx (the real file's format, written from the fixture rows) for the splits."""
     raw = root / "chemlex.xlsx"
-    pd.read_parquet(FIXTURE).to_excel(raw)
-    ingest(["chemlex", str(raw), str(root)])
-    records = pq.read_table(root / "private" / "chemlex" / "1_records.parquet")
-    classified = pd.DataFrame(
-        {"record_id": records["record_id"].to_pylist(), "class": "amide_coupling"}
-    )
-    classified.to_parquet(root / "private" / "chemlex" / "5_classified.parquet")
-    return raw
+    pd.read_parquet(FIXTURE).to_excel(raw.resolve())
+    ingest(["chemlex", str(raw.resolve()), str(root.resolve())])
+    return raw.resolve()
+
+
+def use_changed_config(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, **changes: Any
+) -> None:
+    """Run from a copy of ``configs/`` whose ``benchmarks/chemlex.yml`` has ``changes`` applied.
+
+    The script finds its config by the benchmark's name, so a test that needs another setting
+    changes the file where the script looks, in a copy, and never the repository's own.
+    """
+    shutil.copytree("configs", folder / "configs")
+    config = yaml.safe_load(CONFIG.read_text(encoding="utf-8")) | changes
+    (folder / CONFIG).write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.chdir(folder)
 
 
 def test_chemlex_config_declares_the_benchmark_licence() -> None:
@@ -60,18 +72,34 @@ def test_labels_are_written_under_private_with_the_config_licence(
     assert not (tmp_path / "benchmarks").exists()
 
 
-def test_labels_licence_is_read_from_the_config_not_hard_coded(tmp_path: Path) -> None:
-    """A copy of the config that says licence: internal gives internal labels."""
+def test_labels_licence_is_read_from_the_config_not_hard_coded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config that says licence: internal gives internal labels."""
     raw = prepare(tmp_path)
-    config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
-    config["licence"] = "internal"
-    other = tmp_path / "chemlex_internal.yml"
-    other.write_text(yaml.safe_dump(config), encoding="utf-8")
-    benchmark(["chemlex", str(tmp_path), str(raw), "--config", str(other)])
+    use_changed_config(tmp_path / "repo", monkeypatch, licence="internal")
+    benchmark(["chemlex", str(tmp_path), str(raw)])
     labels = pd.read_parquet(
         tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet"
     )
     assert set(labels["licence"]) == {"internal"}
+
+
+def test_config_whose_name_is_not_its_file_name_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every reader finds configs/benchmarks/<name>.yml by name; the file must agree with it."""
+    raw = prepare(tmp_path)
+    use_changed_config(tmp_path / "repo", monkeypatch, name="chemlex_copy")
+    with pytest.raises(ValueError, match="chemlex_copy"):
+        benchmark(["chemlex", str(tmp_path), str(raw)])
+    assert not (tmp_path / OUT).exists()
+
+
+def test_config_option_is_gone(tmp_path: Path) -> None:
+    """``--config`` let one run read another file than every other reader of the benchmark."""
+    with pytest.raises(SystemExit):
+        benchmark(["chemlex", str(tmp_path), "raw.xlsx", "--config", str(CONFIG)])
 
 
 def test_labels_are_written_outside_private_and_keep_their_licence(
@@ -115,8 +143,6 @@ def test_labels_report_writes_no_statistic_of_the_labels() -> None:
         label=lambda t: t["label"].astype("boolean"),
         status="ok",
         split_conflict=False,
-        n_mapped_in_class=1,
-        n_measurements=1,
     )
     report = summary(labels, pd.DataFrame({"in_class": [True] * len(labels)}))
     assert report["labelled_outside_test"] == 4
@@ -144,7 +170,18 @@ def test_report_counts_of_the_six_fixture_rows(tmp_path: Path) -> None:
     assert report["both_unseen_test"] == 2
     assert report["labelled_outside_test"] == 2
     assert report["split_conflicts"] == 0
-    assert report["reactions_not_all_mapped_in_class"] == 0
+
+
+def test_the_mapping_cross_check_is_gone_from_the_table_and_the_report(
+    tmp_path: Path,
+) -> None:
+    """Removed 2026-12-06: the count needed stages 3 to 5 run a second time for the benchmark."""
+    raw = prepare(tmp_path)
+    benchmark(["chemlex", str(tmp_path), str(raw)])
+    report = json.loads((tmp_path / OUT / "labels.report.json").read_text("utf-8"))
+    assert "reactions_not_all_mapped_in_class" not in report
+    names = pq.read_schema(tmp_path / OUT / "labels.parquet").names
+    assert "n_mapped_in_class" not in names
 
 
 def test_label_is_the_conversion_rule_of_the_config(tmp_path: Path) -> None:
@@ -167,19 +204,6 @@ def test_report_names_the_labels_file_and_the_configs_by_hash(tmp_path: Path) ->
         "configs/classes/amide_coupling.yml",
         "configs/standardise.yml",
     }
-
-
-def test_record_mapped_into_another_class_is_counted(tmp_path: Path) -> None:
-    """Stage 5 is a check only: one record mapped elsewhere is counted, and the row stays."""
-    raw = prepare(tmp_path)
-    path = tmp_path / "private" / "chemlex" / "5_classified.parquet"
-    classified = pd.read_parquet(path)
-    classified.loc[classified["record_id"] == "chemlex:0", "class"] = "other"
-    classified.to_parquet(path)
-    benchmark(["chemlex", str(tmp_path), str(raw)])
-    report = json.loads((tmp_path / OUT / "labels.report.json").read_text("utf-8"))
-    assert report["reactions_not_all_mapped_in_class"] == 1
-    assert report["reactions"] == 5
 
 
 def test_console_line_of_chemlex_shows_how_much_was_built_and_no_outcome(
@@ -216,12 +240,11 @@ def test_build_refuses_a_removed_label_source_and_names_the_config(
         name="chemlex",
         root=tmp_path,
         raw=raw,
-        config=other,
         standardise=Path("configs/standardise.yml"),
     )
     rule = load_class(Path("configs/classes/amide_coupling.yml"))
     with pytest.raises(ValueError, match="other.yml"):
-        build(args, config, rule)
+        build(args, other, config, rule)
     assert not (tmp_path / OUT).exists()
 
 
@@ -237,8 +260,6 @@ def test_the_report_merges_the_two_replicate_agreement_statuses() -> None:
             "label": pd.array([True, False, True, None], dtype="boolean"),
             "status": ["all_above_min", "all_zero", "single", "inconsistent"],
             "split_conflict": False,
-            "n_mapped_in_class": 1,
-            "n_measurements": 1,
         }
     )
     report = summary(labels, pd.DataFrame({"in_class": [True] * 4}))

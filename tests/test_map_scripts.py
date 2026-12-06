@@ -167,3 +167,49 @@ def test_leftover_partial_file_does_not_block_a_retry(
     assert pq.read_table(_part(tmp_path, 0)).num_rows == 2
     assert list(leftover.parent.glob("*.partial")) == []
     assert not shard.exists()
+
+
+def test_retry_after_the_part_was_written_removes_the_shard_without_mapping(
+    tmp_path: Path,
+    stub_rxnmapper: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task killed after part-00000 was renamed into place but before its shard was removed left
+    both. The retry refused ("already holds mappings"), map_missing refused too ("shards are
+    already queued"), and the two waited on each other for good. The part holds exactly the shard's
+    reactions, so the work is done: the retry removes the shard, keeps the part byte for byte and
+    never starts the mapper."""
+    shard = _shard(tmp_path, ["CC>>CO", "CCC>>CCO"])
+    queued = shard.read_bytes()
+    _run(tmp_path, shard, stub_rxnmapper("ok"))
+    shard.write_bytes(queued)  # as if the first run had been killed before removing it
+    finished = _part(tmp_path, 0).read_bytes()
+
+    def no_mapper(*args: object) -> None:
+        raise AssertionError(
+            "the mapper must not run for a shard that is already mapped"
+        )
+
+    monkeypatch.setattr(map_shard_module, "rxnmapper", no_mapper)
+    _run(tmp_path, shard, stub_rxnmapper("ok"))
+    assert not shard.exists()
+    assert _part(tmp_path, 0).read_bytes() == finished
+
+
+def test_earlier_part_with_other_reactions_is_refused_before_the_mapper_runs(
+    tmp_path: Path,
+    stub_rxnmapper: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A part of the same number that holds other reactions is an earlier run's, not this shard's
+    result: still refused, and now before any GPU time is spent."""
+    _run(tmp_path, _shard(tmp_path, ["CC>>CO"]), stub_rxnmapper("ok"))
+    shard = _shard(tmp_path, ["CC>>CO", "CCC>>CCO"])  # same number, one reaction more
+
+    def no_mapper(*args: object) -> None:
+        raise AssertionError("refuse before mapping")
+
+    monkeypatch.setattr(map_shard_module, "rxnmapper", no_mapper)
+    with pytest.raises(FileExistsError):
+        _run(tmp_path, shard, stub_rxnmapper("ok"))
+    assert shard.exists()

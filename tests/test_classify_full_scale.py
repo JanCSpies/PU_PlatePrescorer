@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from platepu.classify.engine import (
-    classified_schema,
+    CLASSIFIED_SCHEMA,
     classify_table,
     load_class,
     match_reaction,
@@ -74,11 +74,10 @@ BH_DATIVE_REACTANT = (
 
 
 def _cleaned(*rows: tuple[str, str]) -> pa.Table:
-    """A stage-4 table of ``(record_id, clean_rsmi)`` rows with the other columns filled in."""
+    """A stage-4 table of ``(rsmi_hash, clean_rsmi)`` rows with the other columns filled in."""
     return pa.table(
         {
-            "record_id": [record_id for record_id, _ in rows],
-            "licence": ["open"] * len(rows),
+            "rsmi_hash": [rsmi_hash for rsmi_hash, _ in rows],
             "clean_rsmi": [rsmi for _, rsmi in rows],
             "n_reactants": [2] * len(rows),
             "n_products": [1] * len(rows),
@@ -156,7 +155,7 @@ def test_split_reaction_smiles_still_rejects_bad_strings(rsmi: str) -> None:
 
 def test_dative_pd_complex_reagent_with_a_valid_bh_reaction_classifies_as_bh() -> None:
     """The 586 dative BH rows of the full run: the Pd complex is a reagent, the chemistry is BH."""
-    table, rejected = classify_table(_cleaned(("orderly:1", BH_WITH_PD_COMPLEX)), [BH])
+    table, rejected = classify_table(_cleaned(("hash-1", BH_WITH_PD_COMPLEX)), [BH])
     assert rejected.num_rows == 0
     assert table["class"].to_pylist() == ["buchwald_hartwig"]
     assert table["substrate_b"].to_pylist() == ["CN"]
@@ -173,8 +172,7 @@ def test_standardise_table_reads_a_dative_row() -> None:
     """Stage 6 splits ``clean_rsmi`` too; a dative reagent must not crash it."""
     classified = pa.table(
         {
-            "record_id": ["orderly:1"],
-            "licence": ["open"],
+            "rsmi_hash": ["hash-1"],
             "class": ["buchwald_hartwig"],
             "substrate_a": ["Brc1ccccc1"],
             "substrate_b": ["CN"],
@@ -198,31 +196,15 @@ def test_standardise_table_reads_a_dative_row() -> None:
 def test_classify_four_field_string_raises() -> None:
     """A reaction that is not three fields (e.g. a stray ">") stops the stage with a ValueError."""
     with pytest.raises(ValueError):
-        classify_table(_cleaned(("orderly:1", "CC>>CC>CC")), [AMIDE])
+        classify_table(_cleaned(("hash-1", "CC>>CC>CC")), [AMIDE])
 
 
 # --- Identity columns --------------------------------------------------------------------------
 
 
-def test_default_ids_keep_record_id_and_licence_before_the_new_columns() -> None:
-    """Benchmarks: record_id, licence, then the classified columns, graph_status last."""
-    assert classified_schema(("record_id", "licence")).names == [
-        "record_id",
-        "licence",
-        "class",
-        "substrate_a",
-        "substrate_b",
-        "n_reactants",
-        "n_products",
-        "n_dynamic_bonds",
-        "clean_rsmi",
-        "graph_status",
-    ]
-
-
-def test_literature_ids_are_the_hash_alone() -> None:
-    """The literature passes ``("rsmi_hash",)``: no record_id, no licence column."""
-    assert classified_schema(("rsmi_hash",)).names == [
+def test_stage_5_is_keyed_by_the_hash_alone() -> None:
+    """No record_id, no licence column: below stage 3 a reaction is its hash (ADR 043)."""
+    assert CLASSIFIED_SCHEMA.names == [
         "rsmi_hash",
         "class",
         "substrate_a",
@@ -236,7 +218,7 @@ def test_literature_ids_are_the_hash_alone() -> None:
 
 
 def test_hash_only_table_keys_matches_and_rejects_by_the_hash() -> None:
-    """With ids=("rsmi_hash",) a reject's record_id is the hash (as in stage 4)."""
+    """A reject's record_id is the hash (as in stage 4)."""
     cleaned = pa.table(
         {
             "rsmi_hash": ["hash-amide", "hash-lactam"],
@@ -252,8 +234,8 @@ def test_hash_only_table_keys_matches_and_rejects_by_the_hash() -> None:
             "n_dynamic_bonds": [2, 2],
         }
     )
-    table, rejected = classify_table(cleaned, [AMIDE], ids=("rsmi_hash",))
-    assert table.schema.names == classified_schema(("rsmi_hash",)).names
+    table, rejected = classify_table(cleaned, [AMIDE])
+    assert table.schema.names == CLASSIFIED_SCHEMA.names
     assert table["rsmi_hash"].to_pylist() == ["hash-amide"]
     assert rejected.to_pylist() == [
         {"record_id": "hash-lactam", "reason": "no_formed_bond"}
@@ -328,7 +310,7 @@ def test_repeated_atom_map_number_is_an_invalid_atom_mapping() -> None:
 def test_bh_row_is_confirmed_in_the_table(tmp_path: Path) -> None:
     """The table carries the check's answer for a BH row."""
     bh_checked = load_class(_bh_with_check(tmp_path))
-    table, _ = classify_table(_cleaned(("orderly:1", BH_CLEAN)), [bh_checked])
+    table, _ = classify_table(_cleaned(("hash-1", BH_CLEAN)), [bh_checked])
     assert table["graph_status"].to_pylist() == ["confirmed"]
 
 
@@ -338,7 +320,7 @@ def test_bh_row_with_a_changed_extra_group_is_kept_with_its_reason(
     """Stage 5 rejects nothing on the graph check (stage 7 decides): the row stays."""
     bh_checked = load_class(_bh_with_check(tmp_path))
     table, rejected = classify_table(
-        _cleaned(("orderly:1", BH_DEMETHYLATED)), [bh_checked]
+        _cleaned(("hash-1", BH_DEMETHYLATED)), [bh_checked]
     )
     assert rejected.num_rows == 0
     assert table["class"].to_pylist() == ["buchwald_hartwig"]
@@ -347,7 +329,7 @@ def test_bh_row_with_a_changed_extra_group_is_kept_with_its_reason(
 
 def test_acetamide_row_is_confirmed_at_the_formed_bond() -> None:
     """The amide class checks C-C(=O)-N at the formed bond, so a plain amide is ``confirmed``."""
-    table, _ = classify_table(_cleaned(("orderly:1", AMIDE_ONLY)), [AMIDE])
+    table, _ = classify_table(_cleaned(("hash-1", AMIDE_ONLY)), [AMIDE])
     assert table["graph_status"].to_pylist() == ["confirmed"]
 
 
@@ -357,7 +339,7 @@ def test_reaction_in_both_classes_keeps_both_rows_each_with_its_own_graph_status
     """2-bromobenzoic acid + ethylenediamine: amide row confirmed (lactam C-C(=O)-N), BH row has the BH reason."""
     bh_checked = load_class(_bh_with_check(tmp_path))
     table, rejected = classify_table(
-        _cleaned(("orderly:1", BOTH_CLASSES)), [AMIDE, bh_checked]
+        _cleaned(("hash-1", BOTH_CLASSES)), [AMIDE, bh_checked]
     )
     assert rejected.num_rows == 0
     assert {row["class"]: row["graph_status"] for row in table.to_pylist()} == {
@@ -401,7 +383,7 @@ HEMIAMINAL_WITH_AMIDE_ELSEWHERE = (
 
 def _amide_graph_status(rsmi: str, rule: ClassRule = AMIDE) -> list[str]:
     """``graph_status`` of every row ``classify_table`` writes for one reaction."""
-    table, _ = classify_table(_cleaned(("orderly:1", rsmi)), [rule])
+    table, _ = classify_table(_cleaned(("hash-1", rsmi)), [rule])
     return table["graph_status"].to_pylist()
 
 
@@ -459,7 +441,7 @@ def test_hemiaminal_with_an_amide_elsewhere_is_anchored_at_the_formed_bond() -> 
 
 def test_amide_row_in_the_table_is_confirmed_with_the_shipped_yaml() -> None:
     """Through ``classify_table`` and the shipped class file, no helper rule involved."""
-    table, _ = classify_table(_cleaned(("orderly:1", BENZYL_ACETAMIDE)), [AMIDE])
+    table, _ = classify_table(_cleaned(("hash-1", BENZYL_ACETAMIDE)), [AMIDE])
     assert table["graph_status"].to_pylist() == ["confirmed"]
 
 
@@ -500,7 +482,7 @@ def test_bh_class_keeps_the_exact_product_check_and_no_pattern() -> None:
     """BH is unchanged: its rows still go through ``product_graph_status``."""
     assert BH.exact_product_check is True
     assert yaml.safe_load(BH_YAML.read_text()).get("formed_bond_smarts") is None
-    table, _ = classify_table(_cleaned(("orderly:1", BH_CLEAN)), [BH])
+    table, _ = classify_table(_cleaned(("hash-1", BH_CLEAN)), [BH])
     assert table["graph_status"].to_pylist() == ["confirmed"]
 
 
@@ -559,7 +541,7 @@ def test_repeated_atom_map_number_gives_invalid_atom_mapping_for_amide(
 def test_acetyl_and_formyl_on_one_diamine_are_both_confirmed() -> None:
     """Per (reaction, class): one formed bond is a real amide, so both substrate rows are confirmed."""
     table, _ = classify_table(
-        _cleaned(("orderly:1", ACETYL_AND_FORMYL_ON_ONE_DIAMINE)), [AMIDE]
+        _cleaned(("hash-1", ACETYL_AND_FORMYL_ON_ONE_DIAMINE)), [AMIDE]
     )
     assert table["graph_status"].to_pylist() == ["confirmed", "confirmed"]
 

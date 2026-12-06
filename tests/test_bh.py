@@ -1,5 +1,6 @@
 """Synthetic BH contracts; no publication, benchmark or server data."""
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,8 @@ from rdkit import Chem
 
 from platepu.classify.engine import fits_roles, load_class
 from platepu.standardise.bh import BHStandardiser
-from platepu.standardise.molecule import StdResult
+from platepu.standardise.molecule import StdResult, load_std_config
+from platepu.standardise.table import substrate_policy
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs/classes/buchwald_hartwig.yml"
@@ -17,7 +19,8 @@ CONFIG = ROOT / "configs/classes/buchwald_hartwig.yml"
     "smiles", ["CN.OC(=O)C(F)(F)F", "N1CCCCC1.O=S(=O)(O)c1ccc(C)cc1"]
 )
 def test_disconnected_substrate_is_not_largest_fragment(smiles):
-    result = BHStandardiser("bh-mol-v1").transform(smiles)
+    """With no counter-ion allowlist nothing is dropped: two fragments are refused, never reduced."""
+    result = BHStandardiser().transform(smiles)
     assert result.reason == "fragment_ambiguous"
 
 
@@ -45,7 +48,7 @@ def test_other_nitrogen_classes_outside_v1(nitrogen):
 
 
 def test_stereo_and_isotopes_retained_with_conservative_flat_group():
-    standardiser = BHStandardiser("bh-mol-v1")
+    standardiser = BHStandardiser()
     for left, right in [("N[C@H](C)c1ccccc1", "NC(C)c1ccccc1"), ("[13CH3]N", "CN")]:
         first, second = standardiser.transform(left), standardiser.transform(right)
         assert first.key_stereo != second.key_stereo
@@ -55,7 +58,8 @@ def test_stereo_and_isotopes_retained_with_conservative_flat_group():
 # --- bh-mol-v2 (ADR 045, agreed with Luka 2026-11-24) -------------------------------------------
 # Hard cases are the forms the stockroom writes (counted 2026-11-24, scratch/u_space_counts_20261124).
 # The allowlist is the shipped class YAML's (no alkali cation); "[Cl]" is the neutral HCl (ADR 045). The refusal count is defined by the implementation, so only behaviour per molecule is
-# pinned here. Constructor pinned: BHStandardiser("bh-mol-v2", counter_ions=<allowlist SMILES>).
+# pinned here. Constructor pinned: BHStandardiser(counter_ions=<allowlist SMILES>). The policy
+# has one version; ``bh-mol-v1`` (the same without the salt move) was removed on 2026-12-06.
 
 V2_ALLOWLIST = load_class(
     CONFIG
@@ -63,12 +67,8 @@ V2_ALLOWLIST = load_class(
 PHOSPHINE = "c1ccc(P(c2ccccc2)c2ccccc2)cc1"
 
 
-def v1(smiles: str) -> StdResult:
-    return BHStandardiser("bh-mol-v1").transform(smiles)
-
-
 def v2(smiles: str) -> StdResult:
-    return BHStandardiser("bh-mol-v2", counter_ions=V2_ALLOWLIST).transform(smiles)
+    return BHStandardiser(counter_ions=V2_ALLOWLIST).transform(smiles)
 
 
 @pytest.mark.parametrize(
@@ -93,29 +93,26 @@ def test_amine_hydrochloride_and_free_amine_share_one_key():
 
 def test_sodium_carboxylate_is_refused_not_turned_into_a_second_key():
     """Na+ is off the allowlist: stripping it would leave a carboxylate anion, a second key_stereo
-    for a substrate we also hold as the free acid. Two fragments, so v1's answer: refused."""
+    for a substrate we also hold as the free acid. Two fragments, so the plain rule: refused."""
     result = v2("O=C([O-])c1ccc(Br)cc1.[Na+]")
     assert (result.smiles, result.reason) == (None, "fragment_ambiguous")
 
 
 def test_free_substrate_is_unchanged_by_v2():
     assert v2("Brc1ccccc1").smiles == "Brc1ccccc1"
-    assert (
-        v2("Brc1ccccc1").key_stereo
-        == BHStandardiser("bh-mol-v1").transform("Brc1ccccc1").key_stereo
-    )
+    assert v2("Brc1ccccc1").key_stereo == "QARVLSVVCXYDNA-UHFFFAOYSA-N"
 
 
 def test_bare_quaternary_ammonium_is_returned_as_written():
-    """No removable hydrogen on N+: a single fragment is accepted as v1 accepts it."""
+    """No removable hydrogen on N+: a single fragment is accepted exactly as written."""
     result = v2("C[N+](C)(C)C")
     assert (result.smiles, result.reason) == ("C[N+](C)(C)C", None)
 
 
 def test_quaternary_ammonium_chloride_is_refused_as_a_deliberate_limit():
-    """The survivor of stripping Cl- is a cation, so v2 falls back to v1: two fragments, refused.
-    An aryl ammonium salt is a real if uncommon BH electrophile; v1 refused it too and the stockroom
-    count found none, so no branch exists for it (decided 2026-11-24)."""
+    """The survivor of stripping Cl- is a cation, so the plain rule applies: two fragments, refused.
+    An aryl ammonium salt is a real if uncommon BH electrophile; the stockroom count found none,
+    so no branch exists for it (decided 2026-11-24)."""
     assert v2("C[N+](C)(C)C.[Cl-]").reason == "fragment_ambiguous"
 
 
@@ -123,10 +120,8 @@ def test_zwitterionic_amino_acid_is_returned_as_written_not_an_anion():
     """Deprotonating N+ would leave a carboxylate with another key_stereo than the neutral spelling."""
     smiles = "[NH3+]C(Cc1ccc(Br)cc1)C(=O)[O-]"
     result = v2(smiles)
-    assert (result.smiles, result.reason) == (
-        v1(smiles).smiles,
-        None,
-    ) and "[O-]" in str(result.smiles)
+    assert (result.smiles, result.reason) == (smiles, None)
+    assert "[O-]" in str(result.smiles)
 
 
 def test_pd_chloride_written_as_ions_is_refused_not_reduced_to_bare_pd():
@@ -146,11 +141,10 @@ def test_other_amine_salts_recover_the_free_amine(smiles):
 
 
 @pytest.mark.parametrize("smiles", ["C(=O", "CCN.C(=O", "C(=O.[Cl-]", "CCN..[Cl-]"])
-@pytest.mark.parametrize("policy", [v1, v2])
-def test_unparsable_substrate_is_a_reason_not_an_exception(policy, smiles):
+def test_unparsable_substrate_is_a_reason_not_an_exception(smiles):
     """A row with an unreadable molecule must reach the rejects table as ``unparsable``."""
-    assert policy(smiles).smiles is None
-    assert policy(smiles).reason == "unparsable"
+    assert v2(smiles).smiles is None
+    assert v2(smiles).reason == "unparsable"
 
 
 def test_readable_salt_v2_cannot_resolve_stays_fragment_ambiguous():
@@ -160,15 +154,15 @@ def test_readable_salt_v2_cannot_resolve_stays_fragment_ambiguous():
 
 def test_unreadable_counter_ion_in_allowlist_stops_the_load():
     with pytest.raises(ValueError, match="counter-ion"):
-        BHStandardiser("bh-mol-v2", ["[Cl-"])
+        BHStandardiser(["[Cl-"])
 
 
 def test_n_oxide_is_returned_as_written():
     result = v2("C[N+]1([O-])CCCCC1")
-    assert result.smiles == v1("C[N+]1([O-])CCCCC1").smiles and result.reason is None
+    assert (result.smiles, result.reason) == ("C[N+]1([O-])CCCCC1", None)
 
 
-V1_CASES = [
+HARD_CASES = [
     "Brc1ccccc1",
     "CCCN",
     "C[N+](C)(C)C",
@@ -189,19 +183,16 @@ V1_CASES = [
 ]
 
 
-@pytest.mark.parametrize("smiles", V1_CASES)
-def test_v2_accepts_everything_v1_accepts_and_adds_only_neutral_molecules(smiles):
-    """Invariant: where v1 gives a molecule, v2 gives one too; wherever v2's answer differs from
-    v1's (a refusal, or a bare [NH3+] deprotonated), it is a single neutral fragment."""
-    first, second = v1(smiles), v2(smiles)
-    if first.smiles is not None:
-        assert second.smiles is not None  # v2 accepts everything v1 accepts
-    if second.smiles is not None and second.smiles != first.smiles:
-        assert "." not in second.smiles
-        assert Chem.GetFormalCharge(Chem.MolFromSmiles(second.smiles)) == 0
+@pytest.mark.parametrize("smiles", HARD_CASES)
+def test_the_salt_move_only_ever_adds_single_neutral_molecules(smiles):
+    """Invariant: wherever the answer is not the molecule exactly as written (a salt recovered, a
+    bare [NH3+] deprotonated), it is one fragment without a charged atom."""
+    result = v2(smiles)
+    if result.smiles is not None and result.smiles != smiles:
+        assert "." not in result.smiles
         assert all(
             a.GetFormalCharge() == 0
-            for a in Chem.MolFromSmiles(second.smiles).GetAtoms()
+            for a in Chem.MolFromSmiles(result.smiles).GetAtoms()
         )
 
 
@@ -219,8 +210,9 @@ def test_two_carbon_bearing_fragments_are_refused_not_reduced_to_the_largest(smi
     assert v2(smiles).reason == "fragment_ambiguous"
 
 
-def test_v1_still_refuses_the_salt_that_v2_recovers():
-    """The version string selects the policy: v1 stays as it was, in code and in written tables."""
-    assert BHStandardiser("bh-mol-v1").transform("CCCN.[H+].[Cl-]").reason == (
-        "fragment_ambiguous"
-    )
+def test_class_asking_for_the_removed_v1_policy_is_refused():
+    """No config uses ``bh-mol-v1`` and its branch is gone (2026-12-06); asking for it must stop
+    the stage, never fall through to another policy under that name."""
+    rule = dataclasses.replace(load_class(CONFIG), std_version="bh-mol-v1")
+    with pytest.raises(ValueError, match="bh-mol-v1"):
+        substrate_policy(rule, load_std_config(ROOT / "configs/standardise.yml"))

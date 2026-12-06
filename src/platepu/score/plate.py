@@ -18,12 +18,15 @@ import numpy as np
 import pandas as pd
 import yaml
 
-A, B = "key_a_stereo", "key_b_stereo"
+from platepu.library.pairs import STEREO_KEYS
+
+# A bottle is one stereo key: role A gives the rows of a plate, role B its columns.
+A_STEREO, B_STEREO = STEREO_KEYS
 WELL_COLUMNS = [
     "arm",
     "well",
-    A,
-    B,
+    A_STEREO,
+    B_STEREO,
     "key_a_flat",
     "key_b_flat",
     "substrate_a",
@@ -65,7 +68,7 @@ def load_plate_config(path: Path) -> PlateConfig:
     return PlateConfig(**raw)
 
 
-def grid_pairs(scores: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
+def pair_utilities(scores: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
     """Every pair of the space, ranked or known, with the utility the model plate is chosen by.
 
     ``utility`` is the pair's percentile rank among the unlabeled pairs (ties share their mean
@@ -82,22 +85,24 @@ def grid_pairs(scores: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
         [ranked, known.rename(columns={"reason": "known_reason"}).assign(utility=0.0)],
         ignore_index=True,
     )
-    if pairs.duplicated([A, B]).any():
+    if pairs.duplicated(STEREO_KEYS).any():
         raise ValueError(
             "a pair is in the score table and the known pairs, or twice in one"
         )
-    if len(pairs) != pairs[A].nunique() * pairs[B].nunique():
+    if len(pairs) != pairs[A_STEREO].nunique() * pairs[B_STEREO].nunique():
         raise ValueError("the score table and the known pairs are not a full grid")
     return pairs
 
 
 def utility_matrix(pairs: pd.DataFrame) -> pd.DataFrame:
     """Utility as a matrix, rows role A and columns role B, one bottle per flat key, keys sorted."""
-    first_a = pairs.sort_values(A).drop_duplicates("key_a_flat")[A]
-    first_b = pairs.sort_values(B).drop_duplicates("key_b_flat")[B]
-    kept = pairs[pairs[A].isin(first_a) & pairs[B].isin(first_b)]
+    first_a = pairs.sort_values(A_STEREO).drop_duplicates("key_a_flat")[A_STEREO]
+    first_b = pairs.sort_values(B_STEREO).drop_duplicates("key_b_flat")[B_STEREO]
+    kept = pairs[pairs[A_STEREO].isin(first_a) & pairs[B_STEREO].isin(first_b)]
     return (
-        kept.pivot(index=A, columns=B, values="utility").sort_index().sort_index(axis=1)
+        kept.pivot(index=A_STEREO, columns=B_STEREO, values="utility")
+        .sort_index()
+        .sort_index(axis=1)
     )
 
 
@@ -172,11 +177,11 @@ def plate_wells(
     """The wells of one plate: rows lettered by role A, columns numbered by role B, in key order."""
     letter = {key: chr(ord("A") + row) for row, key in enumerate(a_keys)}
     number = {key: column + 1 for column, key in enumerate(b_keys)}
-    wells = pairs[pairs[A].isin(a_keys) & pairs[B].isin(b_keys)]
+    wells = pairs[pairs[A_STEREO].isin(a_keys) & pairs[B_STEREO].isin(b_keys)]
     wells = wells.assign(
         arm=arm,
-        row=wells[A].map(letter),
-        column=wells[B].map(number),
+        row=wells[A_STEREO].map(letter),
+        column=wells[B_STEREO].map(number),
     ).sort_values(["row", "column"])
     wells["well"] = wells["row"] + wells["column"].astype(str)
     return wells[WELL_COLUMNS].reset_index(drop=True)
@@ -184,7 +189,7 @@ def plate_wells(
 
 def arm_summary(wells: pd.DataFrame, pairs: pd.DataFrame) -> dict[str, object]:
     """What one plate holds, in numbers that need no outcome."""
-    utility = wells.merge(pairs[[A, B, "utility"]], on=[A, B])["utility"]
+    utility = wells.merge(pairs[[*STEREO_KEYS, "utility"]], on=STEREO_KEYS)["utility"]
     unknown = wells["known_reason"].isna()
     return {
         "wells": len(wells),

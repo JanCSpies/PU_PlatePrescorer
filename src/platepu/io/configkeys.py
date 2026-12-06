@@ -72,7 +72,6 @@ KNOWN_KEYS: dict[str, frozenset[str]] = {
             "name",
             "licence",
             "class",
-            "roles",
             "label_source",
             "split",
             "label_rule",

@@ -11,12 +11,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from platepu.library.pairs import FLAT_KEYS, PAIR_KEYS
 from platepu.score.pairs import (
-    FLAT_KEYS,
-    PAIR_KEYS,
     check_reported,
     one_std_version,
+    pair_heavy_atoms,
     pair_matrix,
+    positives_in_grid,
+    positives_to_fit,
     split_grid,
 )
 
@@ -244,3 +246,44 @@ def test_a_null_flat_key_in_the_reported_table_is_refused(side: str) -> None:
     reported.loc[1, side] = None
     with pytest.raises(ValueError, match="reported table has a row without a flat key"):
         check_reported(pair_table([("A1", "N1")]), reported)
+
+
+# --- positives_to_fit, positives_in_grid, pair_heavy_atoms: moved out of scripts/score.py -------
+
+
+def fit_tables(licences: list[str]) -> dict[str, pd.DataFrame]:
+    """P: (A1, N1) and its stereoisomer (A1S, N1) of family ``all``, (A2, N2) of ``fam_x``."""
+    positives = pair_table(
+        [("A1", "N1"), ("A1S", "N1"), ("A2", "N2")], flat={"A1S": "a1"}
+    ).assign(family=["all", "all", "fam_x"], std_version=STD, licence=licences)
+    space = pd.DataFrame({"std_version": [STD], "licence": ["open"]})
+    return {"positives": positives, "space": space}
+
+
+def test_two_stereoisomers_of_a_positive_pair_are_fitted_as_one_row() -> None:
+    positives, _ = positives_to_fit(fit_tables(["open"] * 3), "all")
+    assert positives["key_a_stereo"].tolist() == ["A1"]
+    assert positives.index.tolist() == [0]
+
+
+def test_only_the_positives_of_the_width_are_fitted() -> None:
+    positives, _ = positives_to_fit(fit_tables(["open"] * 3), "fam_x")
+    assert positives["key_a_stereo"].tolist() == ["A2"]
+
+
+def test_the_stamp_takes_the_licence_of_the_row_the_flat_rule_drops() -> None:
+    """(A1S, N1) is dropped as a twin of (A1, N1), but its stricter licence still counts."""
+    _, stamp = positives_to_fit(fit_tables(["open", "internal", "open"]), "all")
+    assert stamp == {"std_version": STD, "licence": "internal"}
+
+
+def test_a_positive_is_in_the_grid_when_its_flat_pair_is() -> None:
+    """(A1S, N1) is in the grid through its flat key; (A9, N1) shares only the amine."""
+    positives = pair_table([("A1S", "N1"), ("A9", "N1")], flat={"A1S": "a1"})
+    assert positives_in_grid(positives, GRID).tolist() == [True, False]
+
+
+def test_pair_heavy_atoms_adds_the_two_substrates_of_each_pair() -> None:
+    sizes = pd.DataFrame({"key_stereo": ["A1", "A2", "N1"], "n_heavy_atoms": [4, 9, 3]})
+    pairs = pair_table([("A2", "N1"), ("A1", "N1")])
+    assert pair_heavy_atoms(pairs, sizes).tolist() == [12.0, 7.0]

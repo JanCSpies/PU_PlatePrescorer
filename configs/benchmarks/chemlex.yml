@@ -1,16 +1,17 @@
 # Chemlex benchmark (Zhong et al., Nat. Commun. 2025). docs/design/rebuild.md, Stage 7b.
 # Roles come from Chemlex's own columns, never from the mapping (decided 2026-10-09).
 name: chemlex
-# CC BY-NC-ND 4.0 (Zhong et al.). Stamped on the labels and carried to validation and test, so the
-# licence guard refuses them outside private/ on content and not on the path (ADR 009).
+# CC BY-NC-ND 4.0 (Zhong et al.). Stamped on every table derived from Chemlex; none of them is
+# committed (CLAUDE.md §9).
 licence: noncommercial
-class: amide_coupling   # configs/classes/amide_coupling.yml; rows whose molecules do not fit are counted
-roles: [acid, amine]    # reactants[0] plays the class's first role, reactants[1] the second
+# configs/classes/amide_coupling.yml; rows whose molecules do not fit are counted. Chemlex's first
+# reactant column plays the class's first role (acid), its second the second (amine).
+class: amide_coupling
 
 # Labels from LC-MS conversions (never isolated yields). Decided 2026-10-09 from the replicate counts:
 # replicates are kept only when all are 0 % or all are >= replicate_min_pct; a kept reaction is
 # positive when its mean conversion is >= positive_min_pct (the paper's cut-off).
-label_source: conversions   # combined by label_rule below; bh_hte uses the authors' label instead
+label_source: conversions   # combined by label_rule below
 # The amide test, read once on a frozen model (ADR 046). The library refuses its substrates.
 split: test
 label_rule:
@@ -23,6 +24,7 @@ reaction_splits: [one_unseen, both_unseen]
 
 # The one read of the outcomes (ADR 064), fixed here before it happens; scripts/benchmark_read.py.
 read:
+  configs: [pu_spy_hatu, pu_spy]     # the model configs that are read: primary, then secondary
   condition_family: HATU_DIPEA_DMF   # only rows measured under this family are read
   k: 96                              # one plate
   n_draws: 2000

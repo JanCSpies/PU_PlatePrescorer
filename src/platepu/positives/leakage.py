@@ -5,9 +5,8 @@ membership in the benchmark would let the evaluation set choose the training set
 around, and harder to see because it looks like caution. A per-row flag is not written either: a fact
 derived from a CC BY-NC-ND benchmark has no place in a table licensed ``open``.
 
-The counts are **not comparable** with the stage F report's ``overlaps`` (stereo keys, validation split
-only) or the retired ``scripts/unlabeled.py``'s (at ``dccab9c``); ``docs/design/modeling.md`` tabulates all three under "The
-substrate overlap is reported and never removed".
+The counts are on flat keys. They are **not comparable** with the stage F report's ``overlaps``,
+which counts stereo keys of a space against the positives.
 """
 
 import pandas as pd

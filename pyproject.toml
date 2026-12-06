@@ -48,6 +48,6 @@ testpaths = ["tests"]
 
 [[tool.mypy.overrides]]
 # pyarrow, rxnutils and scikit-learn ship no type information; their calls are covered by tests, or
-# (for sklearn, used only by the adversarial-validation count) by the numbers the script prints.
+# (for sklearn, the learner of stage S (HistGradientBoostingClassifier) and its folds) by the numbers the script prints.
 module = ["pyarrow", "pyarrow.*", "rxnutils.*", "sklearn.*"]
 ignore_missing_imports = true

@@ -11,10 +11,32 @@ import pytest
 from ingest import ADAPTERS, main
 
 import platepu.io
+from platepu.ingest import LITERATURE_SOURCES
 from platepu.io import source_dir
 
 FIXTURE = Path(__file__).parent / "data" / "orderly_5rows.parquet"
 CHEMLEX_FIXTURE = Path(__file__).parent / "data" / "chemlex_like_6rows.parquet"
+
+
+def test_the_literature_sources_are_the_five_that_may_become_positives() -> None:
+    assert LITERATURE_SOURCES == {
+        "orderly",
+        "uspto_grants",
+        "uspto_applications",
+        "choriso",
+        "pistachio",
+    }
+
+
+def test_every_adapter_is_a_literature_source_or_chemlex() -> None:
+    """A new adapter must be put on one side or the other on purpose: stage 7a reads the first list
+    as training data and the Chemlex measurements, a benchmark, never. Without this, an adapter
+    added to the script would silently be neither listed nor refused."""
+    assert set(ADAPTERS) == LITERATURE_SOURCES | {"chemlex"}
+
+
+def test_chemlex_is_not_a_literature_source() -> None:
+    assert "chemlex" not in LITERATURE_SOURCES
 
 
 def test_ingest_writes_records_rejected_and_report(tmp_path: Path) -> None:

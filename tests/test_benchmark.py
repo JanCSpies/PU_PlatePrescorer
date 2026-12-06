@@ -57,13 +57,11 @@ def test_replicates_become_one_labelled_reaction(measured: pd.DataFrame) -> None
         SPLITS,
         ["one_unseen", "both_unseen"],
         LabelRule(20.0, 10.0),
-        {"chemlex:4"},
     )
     pair = labels[labels["substrate_a"] == "O=C(O)c1ccc(Cl)cc1"].iloc[0]
     assert (pair["n_measurements"], pair["status"]) == (2, "inconsistent")
     assert pd.isna(pair["label"])
     assert pair["both_unseen"] == "test"
-    assert pair["n_mapped_in_class"] == 1  # only row 4 was given as mapped in class
     assert len(labels) == 5
 
 
@@ -71,9 +69,7 @@ def test_disagreeing_splits_become_none(measured: pd.DataFrame) -> None:
     """If replicates disagree on a split, that split is unusable for the reaction, and flagged."""
     splits = SPLITS.copy()
     splits.loc[splits["record_id"] == "chemlex:5", "one_unseen"] = "train"
-    labels = reaction_labels(
-        measured, splits, ["one_unseen"], LabelRule(20.0, 10.0), set()
-    )
+    labels = reaction_labels(measured, splits, ["one_unseen"], LabelRule(20.0, 10.0))
     pair = labels[labels["substrate_a"] == "O=C(O)c1ccc(Cl)cc1"].iloc[0]
     assert pair["one_unseen"] is None and pair["split_conflict"]
     assert labels["split_conflict"].sum() == 1
@@ -94,9 +90,7 @@ def test_measurements_carry_std_version(measured: pd.DataFrame) -> None:
 
 def test_reaction_labels_carry_std_version(measured: pd.DataFrame) -> None:
     """Replicates collapse to one reaction, which keeps the one std_version."""
-    labels = reaction_labels(
-        measured, SPLITS, ["one_unseen"], LabelRule(20.0, 10.0), set()
-    )
+    labels = reaction_labels(measured, SPLITS, ["one_unseen"], LabelRule(20.0, 10.0))
     assert set(labels["std_version"]) == {CONFIG.std_version}
 
 

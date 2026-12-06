@@ -15,11 +15,13 @@ ROOT = Path(__file__).parents[1]
 
 @pytest.fixture(scope="module")
 def rows() -> dict[str, dict[str, object]]:
-    """Stage 6 rows of the fixture, by record_id."""
-    cleaned, _ = clean_table(
-        pq.read_table(ROOT / "tests" / "data" / "mapped_12rows.parquet"),
-        load_pipeline(ROOT / "configs" / "clean.yml"),
-    )
+    """Stage 6 rows of the fixture, looked up by the fixture's record_id.
+
+    Stages 4 to 6 know a reaction by its ``rsmi_hash`` only (ADR 043), so replicates of one
+    reaction (chemlex:4 and :5) share one row.
+    """
+    mapped = pq.read_table(ROOT / "tests" / "data" / "mapped_12rows.parquet")
+    cleaned, _ = clean_table(mapped, load_pipeline(ROOT / "configs" / "clean.yml"))
     amide = load_class(ROOT / "configs" / "classes" / "amide_coupling.yml")
     classified, _ = classify_table(cleaned, [amide])
     table, rejected = standardise_table(
@@ -28,7 +30,11 @@ def rows() -> dict[str, dict[str, object]]:
         {amide.name: amide},
     )
     assert rejected.num_rows == 0
-    return {row["record_id"]: row for row in table.to_pylist()}
+    by_hash = {row["rsmi_hash"]: row for row in table.to_pylist()}
+    pairs = zip(
+        mapped["record_id"].to_pylist(), mapped["rsmi_hash"].to_pylist(), strict=True
+    )
+    return {rid: by_hash[h] for rid, h in pairs if h in by_hash}
 
 
 def test_both_hatu_drawings_give_one_condition(

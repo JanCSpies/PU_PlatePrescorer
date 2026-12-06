@@ -4,7 +4,8 @@ Written 2026-12-06 before the code and moved on the same day, after an independe
 contract in which the guard takes one mapping ``wanted`` (class, space, feature settings, the hashes
 of the positives and of the space, the hash of the class config) and the report beside the table must
 hold each key with an equal value. The tables are two invented substrate rows of today's schema; the
-hashes are made-up 64-character strings.
+hashes are made-up 64-character strings. Since the second audit (2026-12-06) the report must also
+vouch for the table's bytes (``table_sha256``); ``write_report_beside`` adds it.
 """
 
 import json
@@ -18,6 +19,7 @@ import pytest
 from score import check_feature_table
 
 from platepu.features.substrate import TABLE_COLUMNS, FeatureConfig
+from platepu.io import sha256
 
 FEATURES = FeatureConfig(near_radius=2, near_bits=2048, near_distance=5)
 WANTED: dict[str, Any] = {
@@ -60,7 +62,12 @@ def stage_f_table(
 
 
 def write_report_beside(path: Path, report: Any) -> None:
-    text = report if isinstance(report, str) else json.dumps(report)
+    """The report as given; a dict also gets the ``table_sha256`` of the table beside it, as stage F
+    writes it, so that a test changes one field and the hash of the bytes is not the reason."""
+    if isinstance(report, str):
+        text = report
+    else:
+        text = json.dumps({"table_sha256": sha256(path)} | report)
     path.with_suffix(".report.json").write_text(text, encoding="utf-8")
 
 
@@ -209,3 +216,29 @@ def test_a_table_built_under_another_class_config_is_refused(tmp_path: Path) -> 
     with pytest.raises(ValueError, match="class_config_sha256") as raised:
         check_feature_table(path, WANTED)
     assert "re-run stage F" in str(raised.value)
+
+
+def test_a_report_that_does_not_hash_its_table_is_refused(tmp_path: Path) -> None:
+    """A report of stage F before it recorded ``table_sha256``: the fields agree, the bytes are
+    unvouched."""
+    path = tmp_path / "library.parquet"
+    stage_f_table(path)
+    write_report_beside(path, WANTED)
+    report = json.loads(path.with_suffix(".report.json").read_text(encoding="utf-8"))
+    del report["table_sha256"]
+    path.with_suffix(".report.json").write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="re-run stage F"):
+        check_feature_table(path, WANTED)
+
+
+def test_a_table_replaced_by_one_of_the_same_schema_but_other_bytes_is_refused(
+    tmp_path: Path,
+) -> None:
+    """One row fewer, same columns and widths, and a report whose every other field still agrees."""
+    path = tmp_path / "library.parquet"
+    stage_f_table(path)
+    table = pq.read_table(path)
+    pq.write_table(table.slice(1), path)
+    assert pq.read_schema(path).equals(table.schema)
+    with pytest.raises(ValueError, match="re-run stage F"):
+        check_feature_table(path, WANTED)

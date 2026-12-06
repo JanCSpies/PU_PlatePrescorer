@@ -283,6 +283,17 @@ def test_report_carries_the_hashes_stage_s_checks(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("case", CASES)
+def test_report_vouches_for_the_bytes_of_the_feature_table(
+    tmp_path: Path, case: dict[str, Any]
+) -> None:
+    """Stage S and the plate step refuse a table that is not the one this report describes."""
+    write_inputs(tmp_path, case)
+    run(tmp_path, case)
+    table = tmp_path / "private" / "features" / class_of(case) / "library.parquet"
+    assert report_of(tmp_path, case)["table_sha256"] == sha256(table)
+
+
 def test_the_positives_are_read_by_their_structure_columns_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

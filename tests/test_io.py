@@ -4,6 +4,7 @@ ADR 040 (2026-11-17): there is no private tier. write_table refuses nothing beca
 licence or the path; every table is written, the folders are created and the licence column
 survives the round trip (provenance, ADR 009 item 3). strictest_licence is unchanged."""
 
+import inspect
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -12,6 +13,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import yaml
 
 import platepu.io as io_module
 from platepu.io import load_paths, write_report, write_table
@@ -471,21 +473,31 @@ def test_benchmark_labels_is_exported_from_the_io_package() -> None:
 def test_chemlex_labels_of_amide_test_sit_under_private_benchmarks(
     tmp_path: Path,
 ) -> None:
-    path = io_module.benchmark_labels(tmp_path, "chemlex", "amide_coupling", "test")
+    path = io_module.benchmark_labels(tmp_path, "chemlex", "amide_coupling")
     assert path == tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet"
+
+
+def test_benchmark_labels_has_no_split_parameter() -> None:
+    """The validation layer left on 2026-12-05: there is one split, the test set, and no argument
+    that could ask for another."""
+    assert list(inspect.signature(io_module.benchmark_labels).parameters) == [
+        "root",
+        "benchmark",
+        "class_name",
+    ]
 
 
 def test_benchmark_of_another_class_is_refused(tmp_path: Path) -> None:
     """Chemlex is an amide set; asking for it as a BH test set stops."""
     with pytest.raises(ValueError, match="chemlex"):
-        io_module.benchmark_labels(tmp_path, "chemlex", "buchwald_hartwig", "test")
+        io_module.benchmark_labels(tmp_path, "chemlex", "buchwald_hartwig")
 
 
-def test_validation_set_asked_for_as_test_is_refused(
+def test_validation_set_asked_for_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A made-up set that says split: validation cannot be handed over as the test side.
-    (JACS.25 was the real case until 2026-12-05; no validation config is left in the repository.)"""
+    """A made-up set that says split: validation is not the test set and cannot be handed over as
+    one. (JACS.25 was the real case until 2026-12-05; no validation config is left.)"""
     folder = tmp_path / "configs" / "benchmarks"
     folder.mkdir(parents=True)
     (folder / "made_up.yml").write_text(
@@ -493,33 +505,27 @@ def test_validation_set_asked_for_as_test_is_refused(
     )
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="made_up"):
-        io_module.benchmark_labels(tmp_path, "made_up", "amide_coupling", "test")
+        io_module.benchmark_labels(tmp_path, "made_up", "amide_coupling")
 
 
 def test_removed_benchmark_has_no_config_to_read(tmp_path: Path) -> None:
     """JACS.25 left on 2026-12-05 with its YAML: asking for it fails, it is not guessed."""
     with pytest.raises(FileNotFoundError):
-        io_module.benchmark_labels(tmp_path, "jacs25", "buchwald_hartwig", "validation")
-
-
-def test_test_set_asked_for_as_validation_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="chemlex"):
-        io_module.benchmark_labels(tmp_path, "chemlex", "amide_coupling", "validation")
+        io_module.benchmark_labels(tmp_path, "jacs25", "buchwald_hartwig")
 
 
 def test_benchmark_yaml_is_read_from_the_working_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A made-up benchmark in ./configs/benchmarks/ is found; the repository's folder is not used."""
+    """A made-up test benchmark in ./configs/benchmarks/ is found; the repository's folder is not
+    used."""
     folder = tmp_path / "configs" / "benchmarks"
     folder.mkdir(parents=True)
     (folder / "made_up.yml").write_text(
-        "name: made_up\nclass: amide_coupling\nsplit: validation\n", encoding="utf-8"
+        "name: made_up\nclass: amide_coupling\nsplit: test\n", encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path)
-    path = io_module.benchmark_labels(
-        tmp_path / "root", "made_up", "amide_coupling", "validation"
-    )
+    path = io_module.benchmark_labels(tmp_path / "root", "made_up", "amide_coupling")
     assert (
         path
         == tmp_path / "root" / "private" / "benchmarks" / "made_up" / "labels.parquet"
@@ -539,7 +545,35 @@ def test_benchmark_yaml_is_read_from_the_working_folder(
 def test_benchmark_name_that_is_a_path_is_refused(tmp_path: Path, name: str) -> None:
     """A path as the name could let the YAML check and the label table name two different sets."""
     with pytest.raises(ValueError, match="not a benchmark name"):
-        io_module.benchmark_labels(tmp_path, name, "amide_coupling", "validation")
+        io_module.benchmark_labels(tmp_path, name, "amide_coupling")
+
+
+def test_the_only_split_a_benchmark_config_may_declare_is_test() -> None:
+    assert frozenset({"test"}) == io_module.paths.SPLITS
+
+
+def test_a_benchmark_config_with_roles_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``roles`` was read by nothing (the class names its roles): an unread key, ADR 060."""
+    folder = tmp_path / "configs" / "benchmarks"
+    folder.mkdir(parents=True)
+    (folder / "made_up.yml").write_text(
+        "name: made_up\nclass: amide_coupling\nsplit: test\nroles: [acid, amine]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="roles"):
+        io_module.benchmark_labels(tmp_path, "made_up", "amide_coupling")
+
+
+def test_the_shipped_chemlex_config_no_longer_has_roles() -> None:
+    config = yaml.safe_load(
+        (
+            Path(__file__).parents[1] / "configs" / "benchmarks" / "chemlex.yml"
+        ).read_text(encoding="utf-8")
+    )
+    assert "roles" not in config
 
 
 # --- class_test_benchmarks: does this class have a test set? (ADR 054 item 4) ---
@@ -616,14 +650,17 @@ def test_a_test_benchmark_of_a_made_up_class_is_found(
     assert io_module.class_test_benchmarks("nitro_reduction") == ["made_up"]
 
 
-def test_a_validation_benchmark_is_not_a_test_benchmark(
+def test_a_validation_benchmark_is_refused_not_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``split: validation`` used to mean "not a test set" and was passed over. The layer is gone:
+    the word is one the configs no longer use, and it stops the run like any other."""
     _write_benchmark(
         tmp_path, "name: made_up\nclass: nitro_reduction\nsplit: validation\n"
     )
     monkeypatch.chdir(tmp_path)
-    assert io_module.class_test_benchmarks("nitro_reduction") == []
+    with pytest.raises(ValueError, match="not one of"):
+        io_module.class_test_benchmarks("nitro_reduction")
 
 
 def test_a_missing_benchmark_folder_stops_instead_of_answering_none(
@@ -667,7 +704,9 @@ def test_a_benchmark_config_without_a_class_key_stops(
         io_module.class_test_benchmarks("nitro_reduction")
 
 
-@pytest.mark.parametrize("split", ["Test", "TEST", "tests", "holdout", ""])
+@pytest.mark.parametrize(
+    "split", ["Test", "TEST", "tests", "holdout", "", "validation"]
+)
 def test_a_split_the_configs_do_not_use_stops(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: str
 ) -> None:
@@ -675,8 +714,8 @@ def test_a_split_the_configs_do_not_use_stops(
 
     Then `scripts/library.py` builds the amide plate frame with no `test_substrate` rejection and
     `scripts/positives.py` counts no leakage, both silently and both towards the held-out set. An
-    independent review found it on 2026-12-05, the day the function was written; only `test` and
-    `validation` are accepted.
+    independent review found it on 2026-12-05, the day the function was written; since the
+    validation layer left only `test` is accepted.
     """
     _write_benchmark(
         tmp_path, f"name: made_up\nclass: nitro_reduction\nsplit: {split}\n"
@@ -711,3 +750,212 @@ def test_a_benchmark_config_written_as_yaml_stops(
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match=r"\.yaml"):
         io_module.class_test_benchmarks("nitro_reduction")
+
+
+# --- the path functions of the stage tables (second audit, 2026-12-06) ---
+# One function per table, so no script spells a path of another stage's output by hand. The layout
+# on disk is the one the stages already wrote; only the place that builds it moved.
+
+ROOT = Path("/derived")
+CLASS = "amide_coupling"
+
+
+def test_the_path_functions_give_the_layout_the_stages_wrote() -> None:
+    assert io_module.positives_path(ROOT, CLASS) == (
+        ROOT / "positives" / CLASS / "positives.parquet"
+    )
+    assert io_module.reported_path(ROOT, CLASS) == (
+        ROOT / "positives" / CLASS / "reported.parquet"
+    )
+    assert io_module.features_path(ROOT, CLASS, "library") == (
+        ROOT / "private" / "features" / CLASS / "library.parquet"
+    )
+    assert io_module.scores_path(ROOT, CLASS, "library", "pu_spy") == (
+        ROOT / "private" / "scores" / CLASS / "library" / "pu_spy.parquet"
+    )
+    assert io_module.plates_path(ROOT, CLASS, "library", "pu_spy") == (
+        ROOT / "private" / "plates" / CLASS / "library" / "pu_spy.parquet"
+    )
+    assert io_module.evaluation_path(ROOT, "chemlex", "pu_spy") == (
+        ROOT / "private" / "evaluation" / "chemlex" / "pu_spy.parquet"
+    )
+
+
+def test_the_path_functions_are_exported_from_the_io_package() -> None:
+    for name in (
+        "positives_path",
+        "reported_path",
+        "features_path",
+        "scores_path",
+        "plates_path",
+        "evaluation_path",
+        "vouched_report",
+        "check_same_inputs",
+    ):
+        assert name in io_module.__all__
+        assert callable(getattr(io_module, name))
+
+
+BAD_NAMES = ["../x", "a/b", "Library", "", "lib.rary", "a b", "/tmp/x"]
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_a_space_that_is_not_a_plain_name_is_refused_by_every_path_function(
+    name: str,
+) -> None:
+    for function in (io_module.features_path,):
+        with pytest.raises(ValueError, match="space"):
+            function(ROOT, CLASS, name)
+    for function in (io_module.scores_path, io_module.plates_path):
+        with pytest.raises(ValueError, match="space"):
+            function(ROOT, CLASS, name, "pu_spy")
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_a_model_config_stem_that_is_not_a_plain_name_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="model config"):
+        io_module.scores_path(ROOT, CLASS, "library", name)
+    with pytest.raises(ValueError, match="model config"):
+        io_module.plates_path(ROOT, CLASS, "library", name)
+    with pytest.raises(ValueError, match="model config"):
+        io_module.evaluation_path(ROOT, "chemlex", name)
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_an_evaluated_benchmark_that_is_not_a_plain_name_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="benchmark"):
+        io_module.evaluation_path(ROOT, name, "pu_spy")
+
+
+def test_a_stem_with_a_dot_cannot_point_the_score_table_at_another_file() -> None:
+    """``pu_spy.rejected`` would name the known-pairs table of ``pu_spy``."""
+    with pytest.raises(ValueError, match="model config"):
+        io_module.scores_path(ROOT, CLASS, "library", "pu_spy.rejected")
+
+
+# --- vouched_report: a table is read only once its report says it is that table ---
+
+
+def table_with_report(directory: Path, report: object) -> Path:
+    """A small table, and ``report`` (a dict, or raw text) written beside it as ``.report.json``."""
+    path = directory / "t.parquet"
+    pq.write_table(pa.table({"x": [1, 2, 3]}), path)
+    text = report if isinstance(report, str) else json.dumps(report)
+    path.with_suffix(".report.json").write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_report_with_the_hash_of_its_table_is_returned(tmp_path: Path) -> None:
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"x": [1, 2, 3]}), path)
+    report = {"table_sha256": io_module.sha256(path), "rows_out": 3}
+    path.with_suffix(".report.json").write_text(json.dumps(report), encoding="utf-8")
+    assert io_module.vouched_report(path, "stage S") == report
+
+
+def test_a_table_that_differs_from_its_report_is_refused_naming_the_stage(
+    tmp_path: Path,
+) -> None:
+    path = table_with_report(tmp_path, {"table_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="re-run stage S") as raised:
+        io_module.vouched_report(path, "stage S")
+    assert str(path) in str(raised.value)
+
+
+def test_a_table_changed_after_its_report_was_written_is_refused(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"x": [1, 2, 3]}), path)
+    report = {"table_sha256": io_module.sha256(path)}
+    path.with_suffix(".report.json").write_text(json.dumps(report), encoding="utf-8")
+    pq.write_table(pa.table({"x": [1, 2]}), path)
+    with pytest.raises(ValueError, match="re-run stage F"):
+        io_module.vouched_report(path, "stage F")
+
+
+def test_a_table_without_a_report_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"x": [1]}), path)
+    with pytest.raises(ValueError, match="re-run stage 7a"):
+        io_module.vouched_report(path, "stage 7a")
+
+
+def test_a_missing_table_is_refused_as_a_value_error(tmp_path: Path) -> None:
+    path = tmp_path / "t.parquet"
+    path.with_suffix(".report.json").write_text(
+        json.dumps({"table_sha256": "0" * 64}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="re-run stage S"):
+        io_module.vouched_report(path, "stage S")
+
+
+@pytest.mark.parametrize("text", ["{not json", "[5]", "7", "null", "{}"])
+def test_a_report_that_cannot_vouch_is_refused(tmp_path: Path, text: str) -> None:
+    """Unreadable JSON, JSON that is not an object, and an object without ``table_sha256``."""
+    path = table_with_report(tmp_path, text)
+    with pytest.raises(ValueError, match="re-run stage S"):
+        io_module.vouched_report(path, "stage S")
+
+
+# --- check_same_inputs: files must be the ones an earlier stage recorded ---
+
+
+def input_file(directory: Path, name: str, text: str) -> Path:
+    path = directory / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_inputs_that_are_the_recorded_ones_pass(tmp_path: Path) -> None:
+    a, b = input_file(tmp_path, "a", "one"), input_file(tmp_path, "b", "two")
+    report = {"inputs_sha256": {"a": io_module.sha256(a), "b": io_module.sha256(b)}}
+    io_module.check_same_inputs(report, {"a": a, "b": b}, "stage S")
+
+
+def test_a_file_that_differs_from_the_recorded_hash_is_refused_by_name(
+    tmp_path: Path,
+) -> None:
+    a, b = input_file(tmp_path, "a", "one"), input_file(tmp_path, "b", "two")
+    report = {"inputs_sha256": {"a": io_module.sha256(a), "b": io_module.sha256(b)}}
+    b.write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="re-run stage S") as raised:
+        io_module.check_same_inputs(report, {"a": a, "b": b}, "stage S")
+    assert "['b']" in str(raised.value)
+
+
+def test_a_file_the_report_never_recorded_is_refused(tmp_path: Path) -> None:
+    a, b = input_file(tmp_path, "a", "one"), input_file(tmp_path, "b", "two")
+    report = {"inputs_sha256": {"a": io_module.sha256(a)}}
+    with pytest.raises(ValueError, match="never recorded") as raised:
+        io_module.check_same_inputs(report, {"a": a, "b": b}, "stage S")
+    assert "['b']" in str(raised.value)
+
+
+def test_a_report_without_inputs_sha256_refuses_every_file(tmp_path: Path) -> None:
+    a = input_file(tmp_path, "a", "one")
+    with pytest.raises(ValueError, match="re-run stage S"):
+        io_module.check_same_inputs({}, {"a": a}, "stage S")
+
+
+def test_no_inputs_to_check_pass_whatever_the_report_says() -> None:
+    io_module.check_same_inputs({}, {}, "stage S")
+
+
+# --- the report's package versions and the licence constant that went ---
+
+
+def test_a_report_records_numpy_and_scikit_learn_versions(tmp_path: Path) -> None:
+    """Stage S fits a scikit-learn model on numpy arrays: both change a score when they change."""
+    path = tmp_path / "r.report.json"
+    write_report(path, {"stage": "t"}, [])
+    versions = json.loads(path.read_text(encoding="utf-8"))["versions"]
+    assert {"numpy", "scikit-learn"} <= set(versions)
+    assert set(versions) == set(io_module.PACKAGES)
+    assert all(versions[name] for name in ("numpy", "scikit-learn"))
+
+
+def test_the_open_licence_constant_is_gone() -> None:
+    """A provenance label nothing read (ADR 040); a row keeps its own ``licence`` value."""
+    assert not hasattr(io_module, "OPEN_LICENCE")
+    assert "OPEN_LICENCE" not in io_module.__all__

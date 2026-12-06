@@ -1,15 +1,12 @@
 """Stage 5, classify: match cleaned reactions against the class YAMLs.
 
-Two layouts (ADR 043):
-- ``--reactions ROOT --task I`` (literature): one SLURM array task classifies
-  ``reactions/4_clean/part-IIIII`` into ``reactions/5_classified/part-IIIII.*``;
-  ``--reactions ROOT --check`` then sums the parts into ``reactions/5_classified.report.json``.
-- ``SOURCE ROOT`` (benchmarks): one source's ``4_clean.parquet`` into its ``5_classified.parquet``.
+One SLURM array task classifies ``reactions/4_clean/part-IIIII`` into
+``reactions/5_classified/part-IIIII.*`` (ADR 043); ``--check`` then confirms every part covers its
+own ``4_clean`` part and sums them into ``reactions/5_classified.report.json``.
 
 Usage:
     uv run python scripts/classify.py --reactions ROOT --task I [--classes configs/classes/*.yml]
     uv run python scripts/classify.py --reactions ROOT --check
-    uv run python scripts/classify.py SOURCE ROOT [--classes configs/classes/*.yml]
 """
 
 import argparse
@@ -24,25 +21,23 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from platepu.classify.engine import classified_schema, classify_table, load_class
+from platepu.classify.engine import CLASSIFIED_SCHEMA, classify_table, load_class
 from platepu.io import (
     PART_GLOB,
     REJECTED_SCHEMA,
+    checked_parts,
     common_configs,
     discard_unfinished,
     file_identity,
+    input_state,
     one_writer,
     rejected_path,
     report_path,
     same_hashes,
-    sha256,
-    source_dir,
+    sum_counts,
     write_parts,
     write_report,
-    write_table,
 )
-
-LITERATURE_IDS = ("rsmi_hash",)
 
 
 def dynamic_bonds_per_class(table: pa.Table) -> dict[str, dict[str, int]]:
@@ -60,11 +55,11 @@ def _per_class(table: pa.Table, column: str) -> dict[str, dict[str, int]]:
     return {name: dict(sorted(by_value.items())) for name, by_value in counts.items()}
 
 
-def _summary(table: pa.Table, rejected: pa.Table, key: str) -> dict[str, Any]:
-    """The counts every stage-5 report carries."""
+def _summary(table: pa.Table, rejected: pa.Table) -> dict[str, Any]:
+    """The counts every part report carries."""
     return {
         "rows_out": table.num_rows,  # one row per (reaction, class match)
-        "reactions_matched": pc.count_distinct(table[key]).as_py(),
+        "reactions_matched": pc.count_distinct(table["rsmi_hash"]).as_py(),
         "per_class": dict(Counter(table["class"].to_pylist())),
         "dynamic_bonds_per_class": dynamic_bonds_per_class(table),
         "graph_status_per_class": _per_class(table, "graph_status"),
@@ -73,13 +68,11 @@ def _summary(table: pa.Table, rejected: pa.Table, key: str) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Dispatch to one literature task, the literature check, or one benchmark source."""
+    """Run one array task, or the check that follows all of them."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("source", nargs="?", help="benchmark source, e.g. chemlex")
-    parser.add_argument("root", nargs="?", type=Path, help="output root")
-    parser.add_argument("--reactions", type=Path, help="literature layout: output root")
+    parser.add_argument("--reactions", type=Path, required=True, help="output root")
     parser.add_argument("--task", type=int, help="array task: which part to classify")
-    parser.add_argument("--check", action="store_true", help="sum the literature parts")
+    parser.add_argument("--check", action="store_true", help="sum the parts")
     parser.add_argument(
         "--classes",
         type=Path,
@@ -88,41 +81,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=sorted(Path("configs/classes").glob("[!.]*.yml")),
     )
     args = parser.parse_args(argv)
-    if args.reactions is None:
-        _source_mode(parser, args)
-    elif args.check:
+
+    if args.check:
         _check(args.reactions)
     elif args.task is None or args.task < 0:
         parser.error("--reactions needs --task I (I >= 0) or --check")
-    else:
-        _require_classes(parser, args.classes)
-        with one_writer(args.reactions / "reactions" / "5_classified", args.task):
-            _task(args.reactions, args.task, args.classes)
-
-
-def _source_mode(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Run the benchmark layout; the literature flags have no meaning there."""
-    if args.source is None or args.root is None or args.check or args.task is not None:
-        parser.error("give SOURCE ROOT, or --reactions ROOT with --task or --check")
-    _require_classes(parser, args.classes)
-    _one_source(args.source, args.root, args.classes)
-
-
-def _require_classes(
-    parser: argparse.ArgumentParser, class_paths: Sequence[Path]
-) -> None:
-    """Stop when no class file was found: every row would silently become ``no_class``."""
-    if not class_paths:
+    elif not args.classes:
+        # Without a class file every row would silently become ``no_class``.
         parser.error(
             "no class files found; run from the repository root or pass --classes"
         )
-
-
-def _input_state(
-    source: Path, class_paths: Sequence[Path]
-) -> tuple[dict[str, int], dict[str, str]]:
-    """Identity of the stage-4 part and the class files, to detect a change during a task."""
-    return file_identity(source), {str(path): sha256(path) for path in class_paths}
+    else:
+        with one_writer(args.reactions / "reactions" / "5_classified", args.task):
+            _task(args.reactions, args.task, args.classes)
 
 
 def _task(root: Path, task: int, class_paths: Sequence[Path]) -> None:
@@ -137,14 +108,14 @@ def _task(root: Path, task: int, class_paths: Sequence[Path]) -> None:
     part = root / "reactions" / "5_classified" / name
     discard_unfinished(part)
     source = root / "reactions" / "4_clean" / name
-    inputs = _input_state(source, class_paths)
+    inputs = input_state(source, class_paths)
     cleaned = pq.read_table(source)
     table, rejected = classify_table(
-        cleaned, [load_class(path) for path in class_paths], ids=LITERATURE_IDS
+        cleaned, [load_class(path) for path in class_paths]
     )
-    if _input_state(source, class_paths) != inputs:
+    if input_state(source, class_paths) != inputs:
         raise ValueError(f"{name}: 4_clean or a class file changed during the task")
-    write_parts([table], part, classified_schema(LITERATURE_IDS))
+    write_parts([table], part, CLASSIFIED_SCHEMA)
     write_parts([rejected], rejected_path(part), REJECTED_SCHEMA)
     # Written last: the report is the mark of a finished task (see discard_unfinished).
     write_report(
@@ -153,7 +124,7 @@ def _task(root: Path, task: int, class_paths: Sequence[Path]) -> None:
             "stage": "classify",
             "task": task,
             "rows_in": cleaned.num_rows,
-            **_summary(table, rejected, "rsmi_hash"),
+            **_summary(table, rejected),
             "stage4": inputs[0],
             "outputs": _output_identity(part),
             "seconds": round(time.perf_counter() - start, 1),
@@ -169,26 +140,6 @@ def _output_identity(part: Path) -> dict[str, dict[str, int]]:
         "matched": file_identity(part),
         "rejected": file_identity(rejected_path(part)),
     }
-
-
-def _stage4_parts(root: Path) -> list[Path]:
-    """The ``4_clean`` parts, after checking them against the report of stage 4's own check.
-
-    Raises:
-        ValueError: if that report is missing or its part or row count differs.
-    """
-    report = root / "reactions" / "4_clean.report.json"
-    if not report.exists():
-        raise ValueError("4_clean.report.json is missing; run clean.py --check first")
-    counts = json.loads(report.read_text(encoding="utf-8"))
-    sources = sorted((root / "reactions" / "4_clean").glob(PART_GLOB))
-    rows = sum(file_identity(source)["rows"] for source in sources)
-    if (len(sources), rows) != (counts["n_parts"], counts["rows_out"]):
-        raise ValueError(
-            f"4_clean holds {len(sources)} parts and {rows:,} rows; its report says "
-            f"{counts['n_parts']} and {counts['rows_out']:,}"
-        )
-    return sources
 
 
 def _check_part(part: Path, source: Path) -> dict[str, Any]:
@@ -215,7 +166,7 @@ def _check(root: Path) -> None:
     folder = root / "reactions" / "5_classified"
     summary_path = root / "reactions" / "5_classified.report.json"
     summary_path.unlink(missing_ok=True)
-    sources = _stage4_parts(root)
+    sources = checked_parts(root / "reactions" / "4_clean", "clean.py --check")
     parts = [folder / source.name for source in sources]
     if {path.name for path in folder.glob(PART_GLOB)} != {p.name for p in parts}:
         raise ValueError("the 5_classified parts are not the 4_clean parts")
@@ -234,22 +185,14 @@ def _check(root: Path) -> None:
         "rows_out": sum(report["rows_out"] for report in reports),
         "reactions_matched": sum(report["reactions_matched"] for report in reports),
         "n_parts": len(parts),
-        "per_class": _sum_flat(report["per_class"] for report in reports),
+        "per_class": sum_counts(report["per_class"] for report in reports),
         "dynamic_bonds_per_class": _sum_nested(reports, "dynamic_bonds_per_class"),
         "graph_status_per_class": _sum_nested(reports, "graph_status_per_class"),
-        "rejected": _sum_flat(report["rejected"] for report in reports),
+        "rejected": sum_counts(report["rejected"] for report in reports),
         "part_configs": configs,
     }
     write_report(summary_path, summary)
     print(f"5_classified: {summary['per_class']}, rejected {summary['rejected']}")
-
-
-def _sum_flat(counts: Any) -> dict[str, int]:
-    """Sum ``{key: count}`` dictionaries."""
-    total: Counter[str] = Counter()
-    for one in counts:
-        total.update(one)
-    return dict(sorted(total.items()))
 
 
 def _sum_nested(
@@ -258,33 +201,9 @@ def _sum_nested(
     """Sum ``{class: {value: count}}`` across the part reports."""
     names = sorted({name for report in reports for name in report[key]})
     return {
-        name: _sum_flat(report[key].get(name, {}) for report in reports)
+        name: sum_counts(report[key].get(name, {}) for report in reports)
         for name in names
     }
-
-
-def _one_source(source: str, root: Path, class_paths: Sequence[Path]) -> None:
-    """The benchmark layout: one source's whole table, keyed by record."""
-    start = time.perf_counter()
-    folder = source_dir(root, source)
-    cleaned = pq.read_table(folder / "4_clean.parquet")
-    table, rejected = classify_table(
-        cleaned, [load_class(path) for path in class_paths]
-    )
-    write_table(table, folder / "5_classified.parquet", root=root)
-    write_table(rejected, folder / "5_classified.rejected.parquet", root=root)
-    write_report(
-        folder / "5_classified.report.json",
-        {
-            "stage": "classify",
-            "source": source,
-            "rows_in": cleaned.num_rows,
-            **_summary(table, rejected, "record_id"),
-            "seconds": round(time.perf_counter() - start, 1),
-        },
-        configs=list(class_paths),
-    )
-    print(f"{source}: {table.num_rows:,} matches, {rejected.num_rows:,} rejected")
 
 
 if __name__ == "__main__":
