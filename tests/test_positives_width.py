@@ -3,8 +3,8 @@
 A run trains at one width: ``p_width`` is ``all`` (the class) or one key of the class YAML's
 ``condition_families``. Today only S1 refuses a width that selects no positives, and a mistyped
 family elsewhere gives a constant score table or a misleading message. The helpers below do not
-exist yet: ``platepu.positives.width`` (new, small) is where I think they belong, because stage U
-(positives/unlabeled.py) and every stage S script need them and imports run positives -> score.
+exist yet: ``platepu.positives.width`` (new, small) is where I think they belong, because every
+stage S script needs them and imports run positives -> score.
 
     at_width(positives, p_width) -> rows of that family, ValueError when there are none
     check_p_width(p_width, declared_families) -> None, ValueError unless ``all`` or declared

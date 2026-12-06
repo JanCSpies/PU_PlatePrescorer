@@ -19,7 +19,7 @@ from platepu.features.blocks import block_matrix
 if len(sys.argv) != 2:
     raise SystemExit("usage: scripts/counts/count_bit_frequency.py <Datasets root>")
 ROOT = Path(sys.argv[1]).expanduser() / "derived"
-FEATURES = f"{ROOT}/private/features/amide_coupling/substrates.parquet"
+FEATURES = f"{ROOT}/private/features/amide_coupling/library.parquet"
 
 rows = pd.read_parquet(FEATURES, columns=["key_stereo", "role", "morgan_near"])
 print(f"substrates: {len(rows):,}")

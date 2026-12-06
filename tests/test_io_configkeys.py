@@ -20,7 +20,6 @@ from platepu.classify.engine import load_class
 from platepu.features.substrate import load_feature_config
 from platepu.io import KNOWN_KEYS, check_known_keys, class_test_benchmarks
 from platepu.positives.config import load_positives_config
-from platepu.positives.unlabeled_config import load_unlabeled_config
 from platepu.standardise.molecule import load_std_config
 
 ROOT = Path(__file__).parents[1]
@@ -28,7 +27,6 @@ CONFIGS = ROOT / "configs"
 AMIDE_YAML = CONFIGS / "classes" / "amide_coupling.yml"
 STD_YAML = CONFIGS / "standardise.yml"
 FEATURES_YML = CONFIGS / "features.yml"
-UNLABELED_YML = CONFIGS / "models" / "unlabeled_literature_k10.yml"
 
 
 def edited(source: Path, target: Path, change: dict[str, Any]) -> Path:
@@ -82,10 +80,10 @@ def test_every_repository_config_a_checked_loader_owns_still_loads() -> None:
     """The guard must not refuse what is shipped.
 
     Every config whose loader calls ``check_known_keys``: each class YAML (twice, for the roles and
-    for the positives block), ``standardise.yml``, ``features.yml`` per class, every stage U config,
-    and every benchmark config (through ``class_test_benchmarks``, which reads them all). The
-    stage S2 configs are not here because their loader derives its key set from its own dataclass;
-    `tests/test_score_pu_config.py` loads them.
+    for the positives block), ``standardise.yml``, ``features.yml`` per class, and every
+    benchmark config (through ``class_test_benchmarks``, which reads them all). The
+    stage S configs (``configs/models/``) are not here because their loader, ``score/config.py``,
+    derives its key set from its own dataclass (ADR 060 item 2).
     """
     std = load_std_config(STD_YAML)
     classes = sorted((CONFIGS / "classes").glob("*.yml"))
@@ -95,10 +93,6 @@ def test_every_repository_config_a_checked_loader_owns_still_loads() -> None:
         load_positives_config(class_yaml, std)
         load_feature_config(FEATURES_YML, rule.name)
         class_test_benchmarks(rule.name)
-    stage_u = sorted((CONFIGS / "models").glob("unlabeled_*.yml"))
-    assert stage_u, "no stage U config to check"
-    for path in stage_u:
-        load_unlabeled_config(path)
 
 
 def test_an_unknown_key_in_the_positives_block_stops(tmp_path: Path) -> None:
@@ -114,13 +108,6 @@ def test_an_unknown_key_in_standardise_stops(tmp_path: Path) -> None:
     path = edited(STD_YAML, tmp_path / "std.yml", {"droppable_element": ["Na"]})
     with pytest.raises(ValueError, match="droppable_element"):
         load_std_config(path)
-
-
-def test_an_unknown_key_in_a_stage_u_config_stops(tmp_path: Path) -> None:
-    """Stage U refused a missing key and ignored an extra one until 2026-12-05."""
-    path = edited(UNLABELED_YML, tmp_path / "u.yml", {"unanchored": True})
-    with pytest.raises(ValueError, match="unanchored"):
-        load_unlabeled_config(path)
 
 
 def test_an_unknown_key_in_the_morgan_near_block_stops(tmp_path: Path) -> None:
@@ -172,7 +159,7 @@ def test_an_unknown_kind_is_a_programming_error() -> None:
 
 @pytest.mark.parametrize(
     "kind",
-    ["clean", "paths", "pu", "pu_score", "benchmark.label_rule", "learner_params"],
+    ["clean", "paths", "pu", "unlabeled", "benchmark.label_rule", "learner_params"],
 )
 def test_a_kind_whose_loader_is_already_strict_is_not_listed(kind: str) -> None:
     """Each absence has a reason in the module docstring; a second copy of a key set can drift."""

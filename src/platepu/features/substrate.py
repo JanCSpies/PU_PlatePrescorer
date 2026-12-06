@@ -21,17 +21,17 @@ from rdkit.Chem import rdFingerprintGenerator
 from platepu.classify.engine import ClassRule
 from platepu.classify.groups import reacting_group
 from platepu.io import check_known_keys, strictest_licence
+from platepu.library.pairs import SPACE_COLUMNS, pair_substrates
 from platepu.standardise.molecule import heavy_atom_count
 
 # The size column. It is deliberately **not** a feature block: size alone separates literature
 # substrates from lab ones at about 0.67 (ADR 012 item 2), so it is reported on its own axis, and
 # folding it into the model's input would hide that contribution inside it.
 SIZE = "n_heavy_atoms"
-SOURCES = ("positives", "library")
+SOURCES = ("positives", "space")
 # Every column stage F writes, as ``substrate_table`` builds them and ``scripts/features.py`` writes
-# them. Scoring checks the table against exactly this set (``score.bound.check_feature_table``): a
-# subset check accepts a table from before a schema change, and the run would then bind its
-# ``features_sha256`` to those older bytes and say nothing (found by review, 2026-12-05).
+# them. Stage S checks the table against exactly this set (``scripts/score.py``,
+# ``check_feature_table``): a subset check would accept a table from before a schema change.
 TABLE_COLUMNS = (
     "key_stereo",
     "key_flat",
@@ -41,11 +41,10 @@ TABLE_COLUMNS = (
     "std_version",
     "licence",
     "in_positives",
-    "in_library",
+    "in_space",
     SIZE,
     "morgan_near",
 )
-SUBSTRATE = ["key_stereo", "key_flat", "smiles", "role", "licence", "std_version"]
 MAX_COUNT = int(np.iinfo(np.uint8).max)
 
 
@@ -138,7 +137,7 @@ def _within(mol: Chem.Mol, centre: int, distance: int) -> list[int]:
 
 def substrate_table(
     positives: pd.DataFrame,
-    library: pd.DataFrame,
+    space: pd.DataFrame,
     rule: ClassRule,
     config: FeatureConfig,
 ) -> pd.DataFrame:
@@ -147,19 +146,19 @@ def substrate_table(
     Args:
         positives: Positive pairs (any family) with side columns ``key_{a,b}_stereo``,
             ``key_{a,b}_flat``, ``substrate_{a,b}``, plus ``licence`` and ``std_version``.
-        library: Library compounds with ``key_stereo``, ``key_flat``, ``smiles``, ``role``,
-            ``licence``, ``std_version``.
+        space: The substrates of the space to be ranked (``io.space_path``), with ``key_stereo``,
+            ``key_flat``, ``smiles``, ``role``, ``licence``, ``std_version``.
         rule: The class (roles, SMARTS).
         config: Fingerprint settings.
 
     Raises:
-        ValueError: mixed ``std_version``, a library role outside the class, a key under two
+        ValueError: mixed ``std_version``, a space role outside the class, a key under two
             roles, or any failure of ``substrate_features``.
     """
     seen = pd.concat(
         [
-            _sides(positives, rule).assign(source="positives"),
-            library[SUBSTRATE].assign(source="library"),
+            pair_substrates(positives, rule).assign(source="positives"),
+            space[SPACE_COLUMNS].assign(source="space"),
         ],
         ignore_index=True,
     )
@@ -231,19 +230,6 @@ def _morgan(
             f"{smiles}: a Morgan count of {counts.max()} does not fit uint8"
         )
     return counts.astype(np.uint8)
-
-
-def _sides(pairs: pd.DataFrame, rule: ClassRule) -> pd.DataFrame:
-    """The substrates of a pair table, one row per pair side, with the role of that side."""
-    sides = []
-    for side, role in (("a", rule.role_a), ("b", rule.role_b)):
-        names = {
-            f"key_{side}_stereo": "key_stereo",
-            f"key_{side}_flat": "key_flat",
-            f"substrate_{side}": "smiles",
-        }
-        sides.append(pairs.rename(columns=names).assign(role=role)[SUBSTRATE])
-    return pd.concat(sides, ignore_index=True)
 
 
 def _check(seen: pd.DataFrame, rule: ClassRule) -> None:

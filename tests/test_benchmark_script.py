@@ -20,7 +20,8 @@ from benchmark import main as benchmark
 from ingest import main as ingest
 
 from platepu.classify.engine import load_class
-from platepu.io import sha256, write_table
+from platepu.io import sha256, space_path, write_table
+from platepu.library.pairs import SPACE_COLUMNS
 
 FIXTURE = Path(__file__).parent / "data" / "chemlex_like_6rows.parquet"
 CONFIG = Path("configs/benchmarks/chemlex.yml")
@@ -246,3 +247,44 @@ def test_the_report_merges_the_two_replicate_agreement_statuses() -> None:
         "single": 1,
         "inconsistent": 1,
     }
+
+
+# --- the benchmark's substrates as a space (ADR 063): structures only, no outcome ---
+
+KEY_COLUMNS = ["key_a_stereo", "key_b_stereo"]
+OUTCOME_COLUMNS = {"label", "conversion_mean", "status", "n_measurements"}
+
+
+def test_the_benchmark_substrates_are_written_as_a_space_without_outcome(
+    tmp_path: Path,
+) -> None:
+    raw = prepare(tmp_path)
+    benchmark(["chemlex", str(tmp_path), str(raw)])
+    path = space_path(tmp_path, "amide_coupling", "chemlex")
+    assert path.exists()
+    space = pd.read_parquet(path)
+    assert list(space.columns) == SPACE_COLUMNS
+    assert not OUTCOME_COLUMNS & set(space.columns)
+
+
+def test_the_space_keys_are_keys_of_the_label_table(tmp_path: Path) -> None:
+    """Only the key columns of the labels are read here, never an outcome column."""
+    raw = prepare(tmp_path)
+    benchmark(["chemlex", str(tmp_path), str(raw)])
+    space = pd.read_parquet(space_path(tmp_path, "amide_coupling", "chemlex"))
+    labels = pd.read_parquet(
+        tmp_path / "private" / "benchmarks" / "chemlex" / "labels.parquet",
+        columns=KEY_COLUMNS,
+    )
+    label_keys = set(labels["key_a_stereo"]) | set(labels["key_b_stereo"])
+    assert set(space["key_stereo"]) <= label_keys
+
+
+def test_the_space_report_names_the_stage_and_the_space(tmp_path: Path) -> None:
+    raw = prepare(tmp_path)
+    benchmark(["chemlex", str(tmp_path), str(raw)])
+    path = space_path(tmp_path, "amide_coupling", "chemlex")
+    report = json.loads(path.with_suffix(".report.json").read_text(encoding="utf-8"))
+    assert report["stage"] == "benchmark_space"
+    assert report["space"] == "chemlex"
+    assert {"class", "substrates_per_role", "rejected"} <= set(report)

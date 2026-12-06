@@ -562,6 +562,35 @@ def test_buchwald_hartwig_has_no_test_benchmark() -> None:
     assert io_module.class_test_benchmarks("buchwald_hartwig") == []
 
 
+# --- space_path: one rule turns a space name into a table path (ADR 063) ---
+
+
+def test_space_path_is_exported_from_the_io_package() -> None:
+    assert "space_path" in io_module.__all__
+    assert callable(io_module.space_path)
+
+
+@pytest.mark.parametrize("space", ["library", "chemlex", "shelf_2"])
+def test_any_space_name_follows_the_one_path_rule(tmp_path: Path, space: str) -> None:
+    path = io_module.space_path(tmp_path, "amide_coupling", space)
+    assert (
+        path == tmp_path / "private" / "spaces" / "amide_coupling" / f"{space}.parquet"
+    )
+
+
+def test_two_classes_give_two_folders(tmp_path: Path) -> None:
+    amide = io_module.space_path(tmp_path, "amide_coupling", "library")
+    bh = io_module.space_path(tmp_path, "buchwald_hartwig", "library")
+    assert amide.parent != bh.parent
+    assert amide.name == bh.name == "library.parquet"
+
+
+@pytest.mark.parametrize("space", ["../x", "a/b", "Library", "", "lib.rary", "a b"])
+def test_a_name_that_is_not_a_space_name_is_refused(tmp_path: Path, space: str) -> None:
+    with pytest.raises(ValueError, match="space"):
+        io_module.space_path(tmp_path, "amide_coupling", space)
+
+
 def _write_benchmark(tmp_path: Path, body: str, name: str = "made_up.yml") -> Path:
     """A benchmark config in ./configs/benchmarks/, with the class it names declared beside it.
 

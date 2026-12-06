@@ -7,7 +7,7 @@ and ``std_version`` only (role a = key_a, role b = key_b). Since 2026-12-05 Chem
 benchmark: the amide tests below run with ``--test chemlex`` and are the firewall, and
 Buchwald-Hartwig, which has no public test set, runs without ``--test``. Positives keys come from
 ``<root>/positives/<class>/positives.parquet``, family ``all``. Outputs go to
-``<root>/private/library/<class>.*``. Molecules are made up: benzoic acids, benzylamine, bromobenzene.
+``<root>/private/spaces/<class>/library.*``. Molecules are made up: benzoic acids, benzylamine, bromobenzene.
 """
 
 import hashlib
@@ -40,6 +40,9 @@ BH_ROWS = [
     ("morpholine", "C1COCCN1"),
 ]
 LABEL_COLUMNS = {"key_a_flat", "key_b_flat", "std_version"}
+
+
+SPACE = ["--space", "library"]
 
 
 def key(smiles: str) -> str:
@@ -89,7 +92,9 @@ def _setup(root: Path) -> Path:
 
 def _run(root: Path, test: str = "chemlex") -> None:
     """Run the script for the amide class with the given test benchmark name."""
-    library(["amide_coupling", str(root / "inv.xlsx"), str(root), "--test", test])
+    library(
+        ["amide_coupling", str(root / "inv.xlsx"), str(root), "--test", test] + SPACE
+    )
 
 
 @pytest.fixture
@@ -98,21 +103,21 @@ def run(tmp_path: Path) -> Path:
     inventory); 4-methylbenzoic acid and benzylamine are also literature P."""
     _setup(tmp_path)
     _run(tmp_path)
-    return tmp_path / "private" / "library"
+    return tmp_path / "private" / "spaces" / "amide_coupling"
 
 
-def _report(folder: Path, name: str = "amide_coupling") -> dict[str, Any]:
+def _report(folder: Path, name: str = "library") -> dict[str, Any]:
     return json.loads((folder / f"{name}.report.json").read_text(encoding="utf-8"))
 
 
 def test_run_writes_three_files(run: Path) -> None:
     for name in ("", ".rejected", ".report"):
         suffix = ".json" if name == ".report" else ".parquet"
-        assert (run / f"amide_coupling{name}{suffix}").exists()
+        assert (run / f"library{name}{suffix}").exists()
 
 
 def test_library_has_the_usable_untested_compounds(run: Path) -> None:
-    compounds = pd.read_parquet(run / "amide_coupling.parquet")
+    compounds = pd.read_parquet(run / "library.parquet")
     assert dict(zip(compounds["smiles"], compounds["role"], strict=True)) == {
         "Cc1ccc(C(=O)O)cc1": "acid",
         "NCc1ccccc1": "amine",
@@ -121,7 +126,7 @@ def test_library_has_the_usable_untested_compounds(run: Path) -> None:
 
 
 def test_test_substrate_and_both_roles_are_rejected_with_reasons(run: Path) -> None:
-    rejected = pd.read_parquet(run / "amide_coupling.rejected.parquet")
+    rejected = pd.read_parquet(run / "library.rejected.parquet")
     assert dict(zip(rejected["container_id"], rejected["reason"], strict=True)) == {
         "0": "test_substrate",
         "4": "both_roles",
@@ -149,13 +154,13 @@ def test_report_has_no_validation_keys(run: Path) -> None:
 
 
 def test_compounds_have_no_in_validation_column(run: Path) -> None:
-    compounds = pd.read_parquet(run / "amide_coupling.parquet")
+    compounds = pd.read_parquet(run / "library.parquet")
     assert "in_validation" not in compounds.columns
 
 
 def test_report_rows_in_equal_rows_out_plus_rejected(run: Path) -> None:
     report = _report(run)
-    compounds = pd.read_parquet(run / "amide_coupling.parquet")
+    compounds = pd.read_parquet(run / "library.parquet")
     assert report["containers"] == compounds["n_containers"].sum() + sum(
         report["rejected"].values()
     )
@@ -174,7 +179,7 @@ def test_report_labels_carry_path_and_sha256_of_the_test_file(
 
 
 def test_compounds_carry_the_default_std_version(run: Path) -> None:
-    compounds = pd.read_parquet(run / "amide_coupling.parquet")
+    compounds = pd.read_parquet(run / "library.parquet")
     assert set(compounds["std_version"]) == {STD.std_version}
 
 
@@ -221,8 +226,8 @@ def test_amide_run_without_test_stops_before_the_frame_is_written(
     write_inventory(tmp_path / "inv.xlsx", ROWS)
     _positives(tmp_path, "amide_coupling", "Cc1ccc(C(=O)O)cc1", "NCc1ccccc1")
     with pytest.raises(SystemExit):
-        library(["amide_coupling", str(tmp_path / "inv.xlsx"), str(tmp_path)])
-    assert not (tmp_path / "private" / "library").exists()
+        library(["amide_coupling", str(tmp_path / "inv.xlsx"), str(tmp_path)] + SPACE)
+    assert not (tmp_path / "private" / "spaces").exists()
 
 
 def test_bh_run_with_test_stops_because_bh_has_no_test_set(tmp_path: Path) -> None:
@@ -237,8 +242,9 @@ def test_bh_run_with_test_stops_because_bh_has_no_test_set(tmp_path: Path) -> No
         library(
             ["buchwald_hartwig", str(tmp_path / "inv.xlsx"), str(tmp_path)]
             + ["--test", "chemlex"]
+            + SPACE
         )
-    assert not (tmp_path / "private" / "library").exists()
+    assert not (tmp_path / "private" / "spaces").exists()
 
 
 def test_bh_run_without_test_builds_a_frame_and_refuses_no_test_substrate(
@@ -247,10 +253,25 @@ def test_bh_run_without_test_builds_a_frame_and_refuses_no_test_substrate(
     """Buchwald-Hartwig has no test set, so its frame is built with nothing to refuse (ADR 055)."""
     write_inventory(tmp_path / "inv.xlsx", BH_ROWS)
     _positives(tmp_path, "buchwald_hartwig", "Brc1ccccc1", "C1COCCN1")
-    library(["buchwald_hartwig", str(tmp_path / "inv.xlsx"), str(tmp_path)])
-    report = _report(tmp_path / "private" / "library", "buchwald_hartwig")
+    library(["buchwald_hartwig", str(tmp_path / "inv.xlsx"), str(tmp_path)] + SPACE)
+    report = _report(tmp_path / "private" / "spaces" / "buchwald_hartwig")
     assert "test_substrate" not in report["rejected"]
     assert report["labels"] == {}
+
+
+def test_a_class_with_two_test_benchmarks_is_refused_and_nothing_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Naming one would let the substrates of the other into the plate frame. No class has two today,
+    so the configs are stood in for by a patched answer."""
+    _setup(tmp_path)
+    monkeypatch.setattr(
+        library_script, "class_test_benchmarks", lambda name: ["chemlex", "second"]
+    )
+    with pytest.raises(SystemExit):
+        _run(tmp_path)
+    assert "chemlex" in capsys.readouterr().err
+    assert not (tmp_path / "private" / "spaces").exists()
 
 
 def test_the_validation_option_is_gone(tmp_path: Path) -> None:
@@ -258,15 +279,16 @@ def test_the_validation_option_is_gone(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         library(
             ["amide_coupling", str(tmp_path / "inv.xlsx"), str(tmp_path)]
+            + SPACE
             + ["--test", "chemlex", "--validation", "jacs25"]
         )
 
 
 def _assert_stops_without_output(root: Path, **names: str) -> None:
-    """The run raises ValueError and leaves no ``private/library`` folder."""
+    """The run raises ValueError and leaves no ``private/spaces`` folder."""
     with pytest.raises(ValueError):
         _run(root, **names)
-    assert not (root / "private" / "library").exists()
+    assert not (root / "private" / "spaces").exists()
 
 
 @pytest.mark.parametrize("removed", ["jacs25", "aichemeco", "bh_hte"])
@@ -277,7 +299,7 @@ def test_a_removed_benchmark_named_as_the_test_set_stops(
     _setup(tmp_path)
     with pytest.raises(FileNotFoundError):
         _run(tmp_path, test=removed)
-    assert not (tmp_path / "private" / "library").exists()
+    assert not (tmp_path / "private" / "spaces").exists()
 
 
 # `test_benchmark_of_the_other_class_stops` lived here until 2026-12-05. It ran Buchwald-Hartwig with
@@ -317,7 +339,7 @@ def test_missing_positives_file_leaves_no_library_output(tmp_path: Path) -> None
     (tmp_path / "positives" / "amide_coupling" / "positives.parquet").unlink()
     with pytest.raises(FileNotFoundError):
         _run(tmp_path)
-    assert not (tmp_path / "private" / "library").exists()
+    assert not (tmp_path / "private" / "spaces").exists()
 
 
 # --- Buchwald-Hartwig has no public test set since 2026-12-05: it runs without --test ---
@@ -333,30 +355,30 @@ def bh_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(library_script, "benchmark_labels", forbidden)
     write_inventory(tmp_path / "inv.xlsx", BH_ROWS)
     _positives(tmp_path, "buchwald_hartwig", "Brc1ccccc1", "C1COCCN1")
-    library(["buchwald_hartwig", str(tmp_path / "inv.xlsx"), str(tmp_path)])
-    return tmp_path / "private" / "library"
+    library(["buchwald_hartwig", str(tmp_path / "inv.xlsx"), str(tmp_path)] + SPACE)
+    return tmp_path / "private" / "spaces" / "buchwald_hartwig"
 
 
 def test_buchwald_hartwig_without_test_reads_no_label_table(bh_run: Path) -> None:
-    assert (bh_run / "buchwald_hartwig.parquet").exists()
+    assert (bh_run / "library.parquet").exists()
 
 
 def test_buchwald_hartwig_without_test_refuses_no_test_substrate(bh_run: Path) -> None:
     """Bromobenzene was a JnJ25 test electrophile; with no test set it stays in the library."""
-    compounds = pd.read_parquet(bh_run / "buchwald_hartwig.parquet")
+    compounds = pd.read_parquet(bh_run / "library.parquet")
     assert dict(zip(compounds["smiles"], compounds["role"], strict=True)) == {
         "Brc1ccccc1": "electrophile",
         "C1COCCN1": "amine",
     }
-    assert "test_substrate" not in _report(bh_run, "buchwald_hartwig")["rejected"]
+    assert "test_substrate" not in _report(bh_run)["rejected"]
 
 
 def test_buchwald_hartwig_without_test_has_empty_labels_in_its_report(
     bh_run: Path,
 ) -> None:
-    report = _report(bh_run, "buchwald_hartwig")
+    report = _report(bh_run)
     assert report["labels"] == {}
-    assert set(pd.read_parquet(bh_run / "buchwald_hartwig.parquet")["std_version"]) == {
+    assert set(pd.read_parquet(bh_run / "library.parquet")["std_version"]) == {
         "bh-mol-v2"
     }
 
@@ -395,11 +417,13 @@ def test_rejected_containers_are_counted_by_reason(tmp_path: Path) -> None:
     pd.DataFrame(
         {"family": ["all"], "key_a_flat": [key("OC(=O)CC")], "key_b_flat": [key("NCC")]}
     ).to_parquet(positives / "positives.parquet")
-    library(["amide_coupling", str(inventory), str(tmp_path), "--test", "chemlex"])
+    library(
+        ["amide_coupling", str(inventory), str(tmp_path), "--test", "chemlex"] + SPACE
+    )
     report = json.loads(
-        (tmp_path / "private" / "library" / "amide_coupling.report.json").read_text(
-            encoding="utf-8"
-        )
+        (
+            tmp_path / "private" / "spaces" / "amide_coupling" / "library.report.json"
+        ).read_text(encoding="utf-8")
     )
     assert report["rejected"] == {"metal_salt": 2}
     assert report["compounds_per_role"] == {"acid": 1}
@@ -417,6 +441,38 @@ def test_report_names_the_class_test_benchmarks_even_when_there_are_none(
     """
     write_inventory(tmp_path / "inv.xlsx", BH_ROWS)
     _positives(tmp_path, "buchwald_hartwig", "Brc1ccccc1", "C1COCCN1")
-    library(["buchwald_hartwig", str(tmp_path / "inv.xlsx"), str(tmp_path)])
-    report = _report(tmp_path / "private" / "library", "buchwald_hartwig")
+    library(["buchwald_hartwig", str(tmp_path / "inv.xlsx"), str(tmp_path)] + SPACE)
+    report = _report(tmp_path / "private" / "spaces" / "buchwald_hartwig")
     assert report["test_benchmarks"] == []
+
+
+def test_a_missing_space_argument_is_refused(tmp_path: Path) -> None:
+    _setup(tmp_path)
+    with pytest.raises(SystemExit):
+        library(
+            ["amide_coupling", str(tmp_path / "inv.xlsx"), str(tmp_path)]
+            + ["--test", "chemlex"]
+        )
+    assert not (tmp_path / "private" / "spaces").exists()
+
+
+def test_the_space_name_decides_the_file_and_is_in_the_report(tmp_path: Path) -> None:
+    """A second laboratory's shelf is a second file in the same class folder."""
+    _setup(tmp_path)
+    library(
+        ["amide_coupling", str(tmp_path / "inv.xlsx"), str(tmp_path)]
+        + ["--test", "chemlex", "--space", "shelf_two"]
+    )
+    folder = tmp_path / "private" / "spaces" / "amide_coupling"
+    assert (folder / "shelf_two.parquet").exists()
+    assert _report(folder, "shelf_two")["space"] == "shelf_two"
+
+
+def test_a_path_like_space_name_is_refused(tmp_path: Path) -> None:
+    _setup(tmp_path)
+    with pytest.raises(ValueError, match="space"):
+        library(
+            ["amide_coupling", str(tmp_path / "inv.xlsx"), str(tmp_path)]
+            + ["--test", "chemlex", "--space", "../x"]
+        )
+    assert not (tmp_path / "private" / "spaces").exists()

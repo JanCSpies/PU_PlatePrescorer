@@ -4,6 +4,10 @@ Reads the benchmark's ``1_records.parquet`` (roles from its own columns), its ``
 (mapping check only) and the raw file (splits); writes ``<root>/private/benchmarks/<name>/labels.parquet`` and
 ``labels.report.json``.
 
+It also writes the benchmark's substrates as a **space** (``io.space_path``, named after the
+benchmark; docs/design/modeling.md, "A space"): structures and keys only, no outcome column, so the
+stages that rank that space cannot open a label.
+
 **Chemlex is the only benchmark left since 2026-12-05.** The ``authors`` label source (the
 bh-hte-ood sets JnJ25 and JACS.25) and the ``any_well`` source (AIChemEco) went with the validation
 layer: both bh-hte-ood sets were measured to sit in a different chemical space from our literature
@@ -31,7 +35,17 @@ from platepu.benchmarks.labels import load_label_rule
 from platepu.benchmarks.measurements import measurements, reaction_labels
 from platepu.classify.engine import ClassRule, load_class
 from platepu.ingest.chemlex import load_chemlex, splits_from_table
-from platepu.io import check_known_keys, sha256, source_dir, write_report, write_table
+from platepu.io import (
+    check_known_keys,
+    rejected_path,
+    report_path,
+    sha256,
+    source_dir,
+    space_path,
+    write_report,
+    write_table,
+)
+from platepu.library.pairs import PAIR_STRUCTURE_COLUMNS, space_of_pairs
 from platepu.standardise.molecule import load_std_config
 
 # The two `label_reactions` statuses that say the replicates agree. They differ in the direction of
@@ -132,8 +146,29 @@ def console_line(name: str, report: dict[str, Any]) -> str:
     )
 
 
+def write_space(
+    labels: pd.DataFrame, rule: ClassRule, out: Path, root: Path, configs: list[Path]
+) -> None:
+    """Write the benchmark's substrates as a space: the table, the rejected substrates, the report.
+
+    The space is read off the structure columns of the label table and off nothing that depends on
+    an outcome (ADR 061).
+    """
+    space, rejected = space_of_pairs(labels[PAIR_STRUCTURE_COLUMNS], rule)
+    for table, path in ((space, out), (rejected, rejected_path(out))):
+        write_table(pa.Table.from_pandas(table, preserve_index=False), path, root=root)
+    report = {
+        "stage": "benchmark_space",
+        "class": rule.name,
+        "space": out.stem,
+        "substrates_per_role": dict(Counter(space["role"])),
+        "rejected": dict(Counter(rejected["reason"])),
+    }
+    write_report(report_path(out), report, configs=configs)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    """Build the benchmark's labels and write them with a report."""
+    """Build the benchmark's labels and its space, and write them with their reports."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name", choices=sorted(SPLITS))
     parser.add_argument("root", type=Path, help="output root, e.g. Datasets/derived")
@@ -151,7 +186,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     # look at the same config (ADR 060).
     check_known_keys(args.config, config, "benchmark")
     class_path = Path(f"configs/classes/{config['class']}.yml")
-    labels, counts = build(args, config, load_class(class_path))
+    rule = load_class(class_path)
+    labels, counts = build(args, config, rule)
     labels = labels.assign(licence=config["licence"])
     out = args.root / "private" / "benchmarks" / args.name
     table = pa.Table.from_pandas(labels, preserve_index=False)
@@ -162,6 +198,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     report |= counts | {"seconds": round(time.perf_counter() - start, 1)}
     configs = [args.config, class_path, args.standardise]
     write_report(out / "labels.report.json", report, configs=configs)
+    write_space(
+        labels, rule, space_path(args.root, rule.name, args.name), args.root, configs
+    )
     print(console_line(args.name, report))
 
 

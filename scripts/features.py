@@ -1,16 +1,13 @@
-"""Stage F: one row of features per substrate (docs/design/modeling.md, "Stage F — features").
+"""Stage F: one row of features per substrate (docs/design/modeling.md, "Stage F — features of a space").
 
-Reads the positives (``<root>/positives/<class>/positives.parquet``, every family) and the library
-(``<root>/private/library/<class>.parquet``). The scored rows of a validation set were a third input
-until 2026-12-05; they were dropped with the model comparisons, after measuring that no key the
-validation set shares with P or the library carries a second SMILES, so no kept substrate's
-representative -- and no kept fingerprint -- changes. Writes ``<root>/private/features/<class>/substrates.parquet`` (under
-private/: it holds internal library rows) and ``.report.json`` with the size range per input, the
-domain-shift record ("Stage F at full scale", ADR 050).
+Reads the positives (``<root>/positives/<class>/positives.parquet``, every family) and the
+substrate table of the space to be ranked (``io.space_path``). Writes
+``<root>/private/features/<class>/<space>.parquet`` and its report, which records the space, the
+feature settings and the size range per input.
 
 Usage:
-    uv run python scripts/features.py amide_coupling ROOT
-    uv run python scripts/features.py buchwald_hartwig ROOT
+    uv run python scripts/features.py amide_coupling ROOT --space library
+    uv run python scripts/features.py buchwald_hartwig ROOT --space library
 """
 
 import argparse
@@ -30,10 +27,8 @@ from platepu.features.substrate import (
     load_feature_config,
     substrate_table,
 )
-from platepu.io import (
-    write_report,
-    write_table,
-)
+from platepu.io import read_table, sha256, space_path, write_report, write_table
+from platepu.library.pairs import PAIR_STRUCTURE_COLUMNS, SPACE_COLUMNS
 
 
 def to_arrow(table: pd.DataFrame, widths: dict[str, int]) -> pa.Table:
@@ -51,11 +46,7 @@ def to_arrow(table: pd.DataFrame, widths: dict[str, int]) -> pa.Table:
 
 
 def by_input(table: pd.DataFrame) -> dict[str, object]:
-    """Per input and role: how many keys, and min / median / max of the substrate's size.
-
-    The nine hand-written descriptors and the amine subclass counts stood here too until
-    2026-12-05; they left stage F with the baselines that read them.
-    """
+    """Per input and role: how many keys, and min / median / max of the substrate's size."""
     report: dict[str, object] = {}
     for source in SOURCES:
         for role, rows in table[table[f"in_{source}"]].groupby("role"):
@@ -73,7 +64,7 @@ def overlaps(table: pd.DataFrame) -> dict[str, dict[str, int]]:
     for role, rows in table.groupby("role"):
         report[str(role)] = {
             f"{first}_{second}": int((rows[f"in_{first}"] & rows[f"in_{second}"]).sum())
-            for first, second in (("positives", "library"),)
+            for first, second in (("positives", "space"),)
         }
     return report
 
@@ -94,16 +85,17 @@ def features_report(
     rows_in: dict[str, int],
     table: pd.DataFrame,
 ) -> dict[str, object]:
-    """The stage report: inputs, the feature settings, overlaps and the domain-shift record.
+    """The stage report: inputs, the feature settings, overlaps and the size range per input.
 
-    ``features`` is the whole ``FeatureConfig``, not only the distance. None of its three fields is
-    recoverable from the table -- the radius and the distance leave no trace in the schema at all --
-    so this block is the only record of what the fingerprints mean, and ``score/bound.py::
-    check_feature_table`` refuses a table whose block differs from the run's own config.
+    ``features`` is the whole ``FeatureConfig``. The radius and the distance leave no trace in the
+    table, so this block is the only record of what the fingerprints mean, and stage S refuses a
+    table whose block, class or space differs from its own run's (``scripts/score.py``). ``main``
+    adds the hashes of the two input tables and of the class config, which stage S checks too.
     """
     return {
         "stage": "features",
         "class": args.name,
+        "space": args.space,
         "features": asdict(config),
         "rows_in": rows_in,
         "rows_out": table["role"].value_counts().to_dict(),
@@ -122,32 +114,37 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name")
     parser.add_argument("root", type=Path)
+    parser.add_argument("--space", required=True)
     args = parser.parse_args(argv)
 
     class_path = Path(f"configs/classes/{args.name}.yml")
     config_path = Path("configs/features.yml")
     rule = load_class(class_path)
     config = load_feature_config(config_path, args.name)
-    positives = pd.read_parquet(
-        args.root / "positives" / args.name / "positives.parquet"
-    )
-    library = pd.read_parquet(
-        args.root / "private" / "library" / f"{args.name}.parquet"
-    )
-    table = substrate_table(positives, library, rule, config)
-    out = args.root / "private" / "features" / args.name / "substrates.parquet"
+    paths = {
+        "positives": args.root / "positives" / args.name / "positives.parquet",
+        "space": space_path(args.root, args.name, args.space),
+    }
+    # Structure columns only, by name: a table put in the positives' place by mistake cannot hand
+    # this stage a column it did not ask for (ADR 061).
+    positives = read_table(paths["positives"], PAIR_STRUCTURE_COLUMNS, "the positives")
+    space = read_table(paths["space"], SPACE_COLUMNS, f"the space {args.space!r}")
+    table = substrate_table(positives, space, rule, config)
+    out = args.root / "private" / "features" / args.name / f"{args.space}.parquet"
     # Named explicitly: a fingerprint column left out here is written as a variable-length list and
     # its configured width is never enforced (this happened to `morgan_near` until 2026-11-03).
     widths = {"morgan_near": config.near_bits}
     write_table(to_arrow(table, widths), out, root=args.root)
 
-    rows_in = {
-        "positives": len(positives),
-        "library": len(library),
-    }
+    rows_in = {"positives": len(positives), "space": len(space)}
     report = features_report(args, config, rows_in, table)
+    # What the fingerprints were computed from. Stage S compares these with its own inputs, so a
+    # table left over from another positives table, another space or another class rule is refused
+    # instead of being fitted on (ADR 056).
+    report["inputs_sha256"] = {name: sha256(path) for name, path in paths.items()}
+    report["class_config_sha256"] = sha256(class_path)
     write_report(out.with_suffix(".report.json"), report, [class_path, config_path])
-    print(f"{args.name}: {len(table):,} substrates -> {out}")
+    print(f"{args.name} {args.space}: {len(table):,} substrates -> {out}")
 
 
 if __name__ == "__main__":

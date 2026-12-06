@@ -18,9 +18,8 @@ derives one would be a second copy that can drift (CLAUDE.md §5):
 
 - ``configs/clean.yml`` is a rxnutils pipeline whose action names are rxnutils', not ours;
 - ``configs/paths/*.yml`` is already strict -- ``load_paths`` raises ``TypeError`` on an unknown key;
-- the two stage S2 configs are already strict -- ``score/pu_config.py`` compares them against
-  ``PuConfig.__dataclass_fields__`` and ``PuScoreConfig.__dataclass_fields__``, and its own docstring
-  says why (``spy_recal: 0.90`` beside a correct ``spy_recall``);
+- the stage S config is already strict -- ``score/config.py`` compares it against the fields of
+  ``SpyConfig`` (``spy_recal: 0.90`` beside a correct ``spy_recall`` would otherwise be dropped);
 - ``label_rule`` is already strict -- ``benchmarks/labels.py`` passes it as ``LabelRule(**block)``;
 - ``learner_params`` is an open passthrough on purpose -- every argument goes to the learner and into
   the config hash -- so an unknown key there is refused by scikit-learn rather than ignored.
@@ -67,21 +66,6 @@ KNOWN_KEYS: dict[str, frozenset[str]] = {
     # blocks here until 2026-12-05.
     "features": frozenset({"morgan_near"}),
     "features.morgan_near": frozenset({"radius", "n_bits", "distance"}),
-    # configs/models/unlabeled_*.yml, stage U
-    "unlabeled": frozenset(
-        {
-            "k",
-            "seed",
-            "draws",
-            "size_bins",
-            "p_width",
-            "subtract_p_on",
-            "match",
-            "gate_rank_auc_tolerance",
-            "gate_marginal_tv_multiple",
-            "gate_null_draws",
-        }
-    ),
     # configs/benchmarks/<name>.yml
     "benchmark": frozenset(
         {
@@ -93,6 +77,7 @@ KNOWN_KEYS: dict[str, frozenset[str]] = {
             "split",
             "label_rule",
             "reaction_splits",
+            "read",
         }
     ),
 }

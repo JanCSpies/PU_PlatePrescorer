@@ -33,12 +33,7 @@ def write_report(
 
 
 def sha256(path: Path) -> str:
-    """Hash of a file's bytes, so a report says exactly which config produced it.
-
-    Public because a stage that stamps the hash on its own rows needs the same function the report
-    uses: the stage S2 scripts write it into a ``config_sha256`` column, and the deleted
-    ``scripts/score_baselines.py`` had its own copy of this line until 2026-10-22.
-    """
+    """Hash of a file's bytes, so a report says exactly which config and which inputs produced it."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 

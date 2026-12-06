@@ -80,8 +80,10 @@ def check_roster(
             read at all.
 
     Raises:
-        ValueError: A mapped source is neither read nor retired; a source is both; or a retired name
-            is not on stage 3's roster at all, which is a typo rather than a retirement.
+        ValueError: A mapped source is neither read nor retired; a source is both; a retired name
+            is not on stage 3's roster at all, which is a typo rather than a retirement; or a read
+            source is a benchmark, whose folder has the same two files as a source (``chemlex``
+            has a ``1_records.parquet`` too) and would hand its measurements to P as yields.
         FileNotFoundError: Stage 3 has no report, so the roster is unknown.
     """
     report = json.loads((root / "reactions" / "3_mapped.report.json").read_text())
@@ -89,6 +91,14 @@ def check_roster(
     both = sorted(set(sources) & set(retired))
     if both:
         raise ValueError(f"{both} are given as both read and retired sources")
+    benchmarks = sorted(
+        set(sources) & {path.stem for path in Path("configs/benchmarks").glob("*.yml")}
+    )
+    if benchmarks:
+        raise ValueError(
+            f"--sources names {benchmarks}, which are benchmarks (configs/benchmarks/): a "
+            "benchmark is never a source, its measured outcomes would enter P as yields"
+        )
     unknown = sorted(set(retired) - roster)
     if unknown:
         raise ValueError(

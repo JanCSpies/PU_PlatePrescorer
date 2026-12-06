@@ -392,6 +392,18 @@ def test_extra_sources_beyond_the_roster_are_allowed(tmp_path: Path) -> None:
     _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B))
 
 
+def test_a_benchmark_named_as_a_source_is_refused(tmp_path: Path) -> None:
+    """Chemlex has a ``1_records.parquet`` like any source; its conversions must never be yields.
+
+    Stages 4 to 6 are keyed by the reaction hash alone, so a benchmark named in ``--sources``
+    would join wherever a hash coincides and hand a measured outcome to P (found 2026-12-06).
+    """
+    _build(tmp_path)
+    with pytest.raises(ValueError, match="benchmark is never a source"):
+        _run(tmp_path, "amide_coupling", _benchmark(tmp_path, A, B), "uspto", "chemlex")
+    assert not (tmp_path / "positives").exists()
+
+
 def test_missing_stage3_report_fails_loudly(tmp_path: Path) -> None:
     _build(tmp_path, roster=None)
     with pytest.raises((ValueError, FileNotFoundError)):

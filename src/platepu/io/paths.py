@@ -1,4 +1,4 @@
-"""Where a machine keeps its outputs: the paths file, one source's stage tables, a benchmark's labels."""
+"""Where a machine keeps its outputs: the paths file, a source's stage tables, a benchmark's labels, a space."""
 
 import re
 from dataclasses import dataclass
@@ -131,3 +131,21 @@ def benchmark_labels(root: Path, benchmark: str, class_name: str, split: str) ->
             f"not the {split} set of {class_name}"
         )
     return root / "private" / "benchmarks" / benchmark / "labels.parquet"
+
+
+def space_path(root: Path, class_name: str, space: str) -> Path:
+    """The substrate table of the space ``space`` for one class (docs/design/modeling.md, "A space").
+
+    A space is the list of substrates a laboratory can reach: an inventory, or the substrates of
+    an HTE data set. Every space lives under one rule, so a new inventory or a new reaction class
+    needs no code here. The one place that turns a space name into a path: the stages that write
+    a space and the stages that read one cannot disagree.
+
+    Raises:
+        ValueError: ``space`` is not a plain name. A path could point two stages at two tables.
+    """
+    if not re.fullmatch(r"[a-z0-9_]+", space):
+        raise ValueError(
+            f"not a space name: {space!r}; use lower-case letters, digits and underscores"
+        )
+    return root / "private" / "spaces" / class_name / f"{space}.parquet"

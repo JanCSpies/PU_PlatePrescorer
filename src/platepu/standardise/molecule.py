@@ -182,10 +182,9 @@ def _reagent_elements(reagents: str) -> list[str] | None:
 
 
 def heavy_atom_count(smiles: str) -> int:
-    """Heavy atoms of a standardised substrate: the size stage U stratifies on and stage F reports.
+    """Heavy atoms of a standardised substrate: the size stage F writes and every report quotes.
 
-    One function for both, so U's size bins and the size-only baseline of ADR 047 item 9 read the
-    same number for the same molecule.
+    One function, so every size in the project is the same number for the same molecule.
 
     Raises:
         ValueError: the SMILES does not parse.

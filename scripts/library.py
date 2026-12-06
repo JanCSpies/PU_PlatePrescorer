@@ -1,16 +1,18 @@
-"""Lab substrate library for one reaction class, from the group's inventory export (private).
+"""An inventory as a space: the compounds one laboratory can use in one reaction class.
 
-Writes ``<root>/private/library/<class>.parquet`` (one row per usable compound), ``.rejected.parquet``
-(containers with a reason) and ``.report.json``. The class's test substrates are refused
-(docs/design/rebuild.md, "Library, the plate frame"); a validation set was flagged beside them until
-2026-12-05, when the validation sets left the pipeline. The test set is named, not given as a path:
-``configs/benchmarks/<name>.yml`` must say this class and ``split: test``, and its label table is
-read for its key columns and ``std_version`` only -- never for a label. Whether the class has a test
-set at all is read from those configs (``io.class_test_benchmarks``), so ``--test`` is
-required where one exists and refused where none does.
+Writes the space table (``io.space_path``: one row per usable compound), ``.rejected.parquet``
+(containers with a reason) and ``.report.json``. ``--space`` names the inventory, so a second
+laboratory's shelf is a second space and nothing else changes (docs/design/modeling.md, "A space").
+
+The class's test substrates are refused (docs/design/rebuild.md, "Library, the plate frame"). The
+test set is named, not given as a path: ``configs/benchmarks/<name>.yml`` must say this class and
+``split: test``, and its label table is read for its key columns and ``std_version`` only, never
+for a label. Whether the class has a test set at all is read from those configs
+(``io.class_test_benchmarks``), so ``--test`` is required where one exists and refused where none
+does.
 
 Usage:
-    uv run python scripts/library.py amide_coupling INVENTORY.xlsx ROOT --test chemlex
+    uv run python scripts/library.py amide_coupling INVENTORY.xlsx ROOT --space library --test chemlex
 """
 
 import argparse
@@ -28,7 +30,10 @@ from platepu.classify.engine import ClassRule, load_class
 from platepu.io import (
     benchmark_labels,
     class_test_benchmarks,
+    rejected_path,
+    report_path,
     sha256,
+    space_path,
     write_report,
     write_table,
 )
@@ -66,6 +71,7 @@ def report(
     return {
         "stage": "library",
         "class": args.name,
+        "space": args.space,
         "containers": len(inventory),
         "compounds_per_role": dict(Counter(compounds["role"])),
         "containers_per_role": {
@@ -98,6 +104,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("inventory", type=Path)
     parser.add_argument("root", type=Path)
     parser.add_argument(
+        "--space", required=True, help="the name of this inventory's space"
+    )
+    parser.add_argument(
         "--standardise", type=Path, default=Path("configs/standardise.yml")
     )
     parser.add_argument(
@@ -115,6 +124,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error(
             f"class {args.name} has the test benchmark(s) {expected}; name one with --test so its "
             "substrates are refused from the plate frame (ADR 047 item 2)"
+        )
+    if len(expected) > 1:
+        parser.error(
+            f"class {args.name} has the test benchmarks {expected}; the library refuses the "
+            "substrates of one test benchmark, and refusing several is not built because no "
+            "class has several. Naming one would let the substrates of the others into the frame"
         )
     if args.test and not expected:
         parser.error(
@@ -143,19 +158,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         else dict.fromkeys((rule.role_a, rule.role_b), frozenset()),
     )
     counts = report(args, (inventory, compounds, rejected), rule, labels)
-    out = args.root / "private" / "library" / args.name
-    for table, suffix in ((compounds, ".parquet"), (rejected, ".rejected.parquet")):
+    out = space_path(args.root, args.name, args.space)
+    for table, path in ((compounds, out), (rejected, rejected_path(out))):
         write_table(
-            pa.Table.from_pandas(table, preserve_index=False),
-            out.with_suffix(suffix),
-            root=args.root,
+            pa.Table.from_pandas(table, preserve_index=False), path, root=args.root
         )
     counts["seconds"] = round(time.perf_counter() - start, 1)
-    write_report(
-        out.with_suffix(".report.json"), counts, configs=[class_path, args.standardise]
-    )
+    write_report(report_path(out), counts, configs=[class_path, args.standardise])
     print(
-        f"{args.name}: {counts['compounds_per_role']} compounds, {len(rejected):,} rejected"
+        f"{args.name} {args.space}: {counts['compounds_per_role']} compounds, "
+        f"{len(rejected):,} rejected -> {out}"
     )
 
 

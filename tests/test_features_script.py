@@ -1,8 +1,9 @@
 """Test for scripts/features.py on tiny hand-written inputs in a tmp root (open, made-up molecules).
 
 Rule agreed with Luka 2026-11-30 (docs/design/modeling.md, "Stage F at full scale"; ADR 050), cut
-down on 2026-12-05 when the validation sets left the pipeline: F reads the positives and the library
-and nothing else, no label table, and the ``morgan_near`` distance is the class's. The configs are
+down on 2026-12-05 when the validation sets left the pipeline, and given the space on 2026-12-06
+(ADR 063): F reads the positives and one named space (``--space``) and nothing else, no label
+table, and the ``morgan_near`` distance is the class's. The configs are
 the repository's own, read from the working folder; the tables are made up.
 """
 
@@ -15,6 +16,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from features import main as features
+
+from platepu.io import sha256, space_path
+from platepu.library.pairs import PAIR_STRUCTURE_COLUMNS
 
 AMIDE_STD = "std1"
 BH_STD = "bh-mol-v2"
@@ -76,25 +80,28 @@ def write_inputs(root: Path, case: dict[str, Any], **positives_extra: Any) -> No
         [library_row(key, smiles, role, std) for key, smiles, role in case["library"]]
     )
     (root / "positives" / name).mkdir(parents=True)
-    (root / "private" / "library").mkdir(parents=True)
+    space_file = space_path(root, name, "library")
+    space_file.parent.mkdir(parents=True)
     positives.to_parquet(root / "positives" / name / "positives.parquet")
-    library.to_parquet(root / "private" / "library" / f"{name}.parquet")
+    library.to_parquet(space_file)
 
 
 def class_of(case: dict[str, Any]) -> str:
     return "amide_coupling" if case is AMIDE else "buchwald_hartwig"
 
 
-def run(root: Path, case: dict[str, Any]) -> pd.DataFrame:
-    """Run stage F for ``case`` and return its table."""
-    features([class_of(case), str(root)])
+def run(root: Path, case: dict[str, Any], space: str = "library") -> pd.DataFrame:
+    """Run stage F for ``case`` on ``space`` and return its table."""
+    features([class_of(case), str(root), "--space", space])
     return pq.read_table(
-        root / "private" / "features" / class_of(case) / "substrates.parquet"
+        root / "private" / "features" / class_of(case) / f"{space}.parquet"
     ).to_pandas()
 
 
-def report_of(root: Path, case: dict[str, Any]) -> dict[str, Any]:
-    path = root / "private" / "features" / class_of(case) / "substrates.report.json"
+def report_of(
+    root: Path, case: dict[str, Any], space: str = "library"
+) -> dict[str, Any]:
+    path = root / "private" / "features" / class_of(case) / f"{space}.report.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -108,7 +115,7 @@ def test_features_written_under_private_with_fixed_size_morgan(tmp_path: Path) -
     table = run(tmp_path, AMIDE)
     assert len(table) == 3
     stored = pq.read_table(
-        tmp_path / "private" / "features" / "amide_coupling" / "substrates.parquet"
+        tmp_path / "private" / "features" / "amide_coupling" / "library.parquet"
     )
     assert stored.schema.field("morgan_near").type == pa.list_(pa.uint8(), 2048)
     assert not (tmp_path / "features").exists()
@@ -130,7 +137,7 @@ def test_the_table_has_no_in_validation_column(
     write_inputs(tmp_path, case)
     table = run(tmp_path, case)
     assert "in_validation" not in table.columns
-    assert {"in_positives", "in_library"} <= set(table.columns)
+    assert {"in_positives", "in_space"} <= set(table.columns)
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -144,7 +151,9 @@ def test_run_needs_no_benchmark_folder(tmp_path: Path, case: dict[str, Any]) -> 
 def test_the_validation_option_is_gone(tmp_path: Path) -> None:
     write_inputs(tmp_path, AMIDE)
     with pytest.raises(SystemExit):
-        features(["amide_coupling", str(tmp_path), "--validation", "aichemeco"])
+        features(
+            ["amide_coupling", str(tmp_path), "--space", "library", "--validation", "x"]
+        )
     assert not (tmp_path / "private" / "features").exists()
 
 
@@ -162,16 +171,16 @@ def test_report_has_no_validation_or_labels_key(
 def test_report_counts_the_two_inputs(tmp_path: Path, case: dict[str, Any]) -> None:
     write_inputs(tmp_path, case)
     run(tmp_path, case)
-    assert report_of(tmp_path, case)["rows_in"] == {"positives": 1, "library": 2}
+    assert report_of(tmp_path, case)["rows_in"] == {"positives": 1, "space": 2}
 
 
-def test_report_overlap_names_positives_and_library_only(tmp_path: Path) -> None:
+def test_report_overlap_names_positives_and_space_only(tmp_path: Path) -> None:
     """Acetic acid A1 is in both inputs; the other amide substrates are in one each."""
     write_inputs(tmp_path, AMIDE)
     run(tmp_path, AMIDE)
     assert report_of(tmp_path, AMIDE)["overlaps"] == {
-        "acid": {"positives_library": 1},
-        "amine": {"positives_library": 0},
+        "acid": {"positives_space": 1},
+        "amine": {"positives_space": 0},
     }
 
 
@@ -181,7 +190,7 @@ def test_report_carries_the_feature_settings_of_the_class(
 ) -> None:
     """The whole FeatureConfig, distance per class: amide 5, Buchwald-Hartwig 4 (ADR 050).
 
-    ``score/bound.py::check_feature_table`` compares this block field by field, so the report has
+    Stage S compares this block field by field with its own config (ADR 056), so the report has
     to carry every field and not only the distance.
     """
     write_inputs(tmp_path, case)
@@ -212,22 +221,22 @@ def test_report_keeps_the_domain_shift_record_and_the_config_hashes(
     }
 
 
-def test_by_input_lists_positives_and_library_per_role(tmp_path: Path) -> None:
+def test_by_input_lists_positives_and_space_per_role(tmp_path: Path) -> None:
     write_inputs(tmp_path, AMIDE)
     run(tmp_path, AMIDE)
     assert set(report_of(tmp_path, AMIDE)["by_input"]) == {
         "positives_acid",
         "positives_amine",
-        "library_acid",
-        "library_amine",
+        "space_acid",
+        "space_amine",
     }
 
 
-def test_substrate_licence_is_read_from_the_positives_and_the_library(
+def test_substrate_licence_is_read_from_the_positives_and_the_space(
     tmp_path: Path,
 ) -> None:
     """The licence is read, never stamped (ADR 009): N1 is only in a noncommercial positive, N2 only
-    in the internal library, A1 in both, so the strictest, internal."""
+    in the internal space, A1 in both, so the strictest, internal."""
     write_inputs(tmp_path, AMIDE, licence="noncommercial")
     licence = run(tmp_path, AMIDE).set_index("key_stereo")["licence"]
     assert (licence["N1"], licence["N2"], licence["A1"]) == (
@@ -235,3 +244,60 @@ def test_substrate_licence_is_read_from_the_positives_and_the_library(
         "internal",
         "internal",
     )
+
+
+def test_report_names_the_space_it_ranked(tmp_path: Path) -> None:
+    write_inputs(tmp_path, AMIDE)
+    run(tmp_path, AMIDE)
+    assert report_of(tmp_path, AMIDE)["space"] == "library"
+
+
+def test_a_missing_space_argument_is_refused(tmp_path: Path) -> None:
+    write_inputs(tmp_path, AMIDE)
+    with pytest.raises(SystemExit):
+        features(["amide_coupling", str(tmp_path)])
+    assert not (tmp_path / "private" / "features").exists()
+
+
+def test_a_space_that_was_never_built_is_refused_naming_it(tmp_path: Path) -> None:
+    write_inputs(tmp_path, AMIDE)
+    with pytest.raises(ValueError, match="never_built"):
+        run(tmp_path, AMIDE, space="never_built")
+    assert not (tmp_path / "private" / "features").exists()
+
+
+def test_report_carries_the_hashes_stage_s_checks(tmp_path: Path) -> None:
+    """The bytes of the positives and of the space, and of the class config: what the fingerprints
+    were computed from leaves no trace in the table, so stage S compares these (ADR 056)."""
+    write_inputs(tmp_path, AMIDE)
+    run(tmp_path, AMIDE)
+    report = report_of(tmp_path, AMIDE)
+    assert report["inputs_sha256"] == {
+        "positives": sha256(
+            tmp_path / "positives" / "amide_coupling" / "positives.parquet"
+        ),
+        "space": sha256(space_path(tmp_path, "amide_coupling", "library")),
+    }
+    assert report["class_config_sha256"] == sha256(
+        Path("configs/classes/amide_coupling.yml")
+    )
+
+
+def test_the_positives_are_read_by_their_structure_columns_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A positives table with a measured column (``yield_pct``): stage F asks for the structure
+    columns by name and never receives it (ADR 061)."""
+    write_inputs(tmp_path, AMIDE, yield_pct=87.0)
+    seen: list[set[str] | None] = []
+    real_read_parquet = pd.read_parquet
+
+    def spy_pandas(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path).endswith("positives.parquet"):
+            columns = kwargs.get("columns")
+            seen.append(None if columns is None else set(columns))
+        return real_read_parquet(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, "read_parquet", spy_pandas)
+    run(tmp_path, AMIDE)
+    assert seen == [set(PAIR_STRUCTURE_COLUMNS)]

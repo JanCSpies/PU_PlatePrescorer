@@ -1,1 +1,1 @@
-"""Stage S: one score per acid-amine pair (docs/design/modeling.md, "Stage S — scores")."""
+"""Stage S: the spy method ranks the pairs of a space (docs/design/modeling.md, "Stage S")."""

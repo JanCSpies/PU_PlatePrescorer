@@ -23,6 +23,7 @@ from platepu.io.paths import (
     class_test_benchmarks,
     load_paths,
     source_dir,
+    space_path,
 )
 from platepu.io.report import PACKAGES, git_commit, sha256, write_report
 from platepu.io.tables import (
@@ -62,6 +63,7 @@ __all__ = [
     "same_hashes",
     "sha256",
     "source_dir",
+    "space_path",
     "strictest_licence",
     "table_digest",
     "write_parts",

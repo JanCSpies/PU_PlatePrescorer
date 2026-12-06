@@ -96,11 +96,8 @@ def read_table(path: Path, columns: list[str], what: str) -> pd.DataFrame:
     The column list is as much the point as the reading: a stage that names its columns cannot be
     handed one it never asked for, which is how stage S keeps a benchmark label out of the process.
 
-    pandas names the missing path on its own, which is the less useful half. Several of the paths a
-    stage builds come from **config keys** -- a stage U stem, an S2a stem, a feature block -- so a
-    reader needs to know which key sent it to a file that is not there. This lived in
-    ``scripts/score_pu.py`` until 2026-11-02, when stage S2b needed the same thing and a second copy
-    would have been the duplication §5 forbids.
+    pandas names the missing path on its own, which is the less useful half: a reader needs to
+    know which input of the stage the file was.
 
     Raises:
         ValueError: no file at ``path``, naming ``what`` and the path.

@@ -286,7 +286,7 @@ def test_same_key_in_positives_and_library_gives_one_internal_row() -> None:
     row = table[table["key_stereo"] == "A1"]
     assert len(row) == 1
     assert row.iloc[0]["licence"] == "internal"
-    assert bool(row.iloc[0]["in_positives"]) and bool(row.iloc[0]["in_library"])
+    assert bool(row.iloc[0]["in_positives"]) and bool(row.iloc[0]["in_space"])
     assert row.iloc[0]["role"] == "acid"
     assert row.iloc[0]["n_heavy_atoms"] == 4
 
@@ -366,7 +366,7 @@ def test_positive_licence_is_read_not_stamped() -> None:
     assert set(labelled_open["licence"]) == {"open"}
 
 
-def test_key_in_library_and_noncommercial_positive_is_internal() -> None:
+def test_key_in_space_and_noncommercial_positive_is_internal() -> None:
     """Strictest wins: an inventory acid (internal) that a noncommercial pair also holds comes out
     internal."""
     table = build([noncommercial_row()], [library_row("A9", PIVALIC_ACID, "acid")])
@@ -413,11 +413,17 @@ def test_two_smiles_for_one_stereo_key_take_the_smallest_across_positives_and_li
         row = table[table["key_stereo"] == TAUTOMER_KEY].iloc[0]
         assert row["smiles"] == min(HYDROXYPYRIDINE_ACID, PYRIDONE_ACID)
         assert row["n_smiles"] == 2
-        assert bool(row["in_positives"]) and bool(row["in_library"])
+        assert bool(row["in_positives"]) and bool(row["in_space"])
+
+
+def test_the_two_sources_are_positives_and_space() -> None:
+    from platepu.features.substrate import SOURCES
+
+    assert SOURCES == ("positives", "space")
 
 
 def test_the_table_has_no_in_validation_column() -> None:
-    """The validation sets left the pipeline on 2026-12-05: the sources are positives and library."""
+    """The validation sets left the pipeline on 2026-12-05: the sources are positives and a space."""
     table = build([positives_row("A1", ACETIC_ACID, "N1", "NCc1ccccc1")], [])
     assert "in_validation" not in table.columns
 
@@ -459,7 +465,7 @@ def test_table_columns() -> None:
         "std_version",
         "licence",
         "in_positives",
-        "in_library",
+        "in_space",
         "n_heavy_atoms",
         "morgan_near",
     }

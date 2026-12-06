@@ -1,12 +1,10 @@
-"""The condition-family width of a run (ADR 053 item 4; survey 4.1, agreed 2026-12-04).
+"""The condition-family width of a run (ADR 053 item 4).
 
 A run trains at one width: ``all`` (the whole class) or one key of the class YAML's
-``condition_families``. Before this module the selection ``positives[positives["family"] == p_width]``
-was written at seven places and only stage S1 refused an empty result. A mistyped family therefore
-reached the learner as an empty P, and ``HistGradientBoostingClassifier`` fitted on one class returns
-a constant ``predict_proba`` instead of failing, so the run wrote a constant score table with a valid
-hash and an ordinary-looking report. Both refusals live here, once, for stage U and every stage S
-script; ``positives/`` is the lowest shared place because imports run positives -> score.
+``condition_families``. A mistyped family would reach the learner as an empty P, and
+``HistGradientBoostingClassifier`` fitted on one class returns a constant instead of failing, so
+the run would write a constant score table and an ordinary-looking report. The refusals live here,
+once; ``positives/`` is the lowest shared place because imports run positives -> score.
 """
 
 from collections.abc import Collection, Mapping
@@ -53,7 +51,7 @@ def check_p_width(p_width: str, declared_families: Collection[str]) -> None:
     class YAML that defines what a family is.
 
     Args:
-        p_width: The width a model or stage U config asks for.
+        p_width: The width a model config asks for.
         declared_families: The names in the class YAML's ``condition_families``.
 
     Raises:
@@ -68,11 +66,10 @@ def check_p_width(p_width: str, declared_families: Collection[str]) -> None:
 
 
 def p_width_from_config(config: Mapping[str, object]) -> str:
-    """The ``p_width`` of a model or stage U YAML, refused unless it is a non-blank name.
+    """The ``p_width`` of a model YAML, refused unless it is a non-blank name.
 
-    ``str(config["p_width"])`` turned a blank ``p_width:`` into the word ``"None"``, which names no
-    family, selects nothing, and was stamped on every score row as if it were a width. The one
-    place that reads the key, so S1 and stage U cannot drift apart.
+    ``str(config["p_width"])`` would turn a blank ``p_width:`` into the word ``"None"``, which names
+    no family and selects nothing. The one place that reads the key.
 
     Raises:
         TypeError: the value is not a string (a blank YAML value is ``None``).

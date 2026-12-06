@@ -1,0 +1,22 @@
+# Stage S, the spy method on a space (docs/design/modeling.md, "The model since 2026-12-06"; ADR 063).
+# Every key is required and read; an unknown key stops the run (ADR 060).
+
+# The positives to train on: Buchwald-Hartwig couplings reported with Xantphos and Cs2CO3 (ADR 053).
+p_width: Xantphos_Cs2CO3
+
+# Who may be a spy: any positive (all), or only a positive whose pair is made of the space's own
+# substrates (in_grid). ADR 063 finding 2: the choice moves the top of the ranking.
+spy_source: all
+# Share of those positives hidden in U as spies, and the share of the spies the threshold keeps at or above it.
+spy_fraction: 0.20
+spy_recall: 0.95
+# Every row is scored by a model that did not see it.
+n_folds: 5
+
+# HistGradientBoostingClassifier. Both written out: left alone, scikit-learn turns early stopping on
+# above 10,000 rows and splits off a validation set with a seed nobody set.
+learner_params:
+  max_iter: 200
+  early_stopping: false
+# One seed for the spies, the folds and the learner.
+seed: 20261102

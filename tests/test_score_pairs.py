@@ -1,233 +1,246 @@
-"""Tests for platepu.score.pairs: pair_matrix and substrate_index
-(docs/design/modeling.md, "Stage S - scores").
+"""Tests for platepu.score.pairs: split_grid, pair_matrix and one_std_version (docs/design/modeling.md, ADR 063).
 
-Substrate rows and keys are made up (open, hand-written, 2026-10-21; the pair_matrix and
-substrate_index cases added 2026-11-02). The pair_features and size_matrix cases went with those
-functions on 2026-12-05. No library or Chemlex row.
+Rewritten 2026-12-06 before the code. Keys, SMILES-free substrate rows and counts are made up (open,
+hand-written). The old ``block`` argument and its tests are gone: the matrix is always ``morgan_near``.
+
+Keys: ``A1``..``A3`` are acids, ``N1``..``N3`` amines; the flat key is the stereo key in lower case,
+so ``A1S`` is a stereoisomer of ``A1`` (same flat key ``a1``) only where a test says so.
 """
-
-import re
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from platepu.score.pairs import pair_matrix, substrate_index
+from platepu.score.pairs import (
+    FLAT_KEYS,
+    PAIR_KEYS,
+    check_reported,
+    one_std_version,
+    pair_matrix,
+    split_grid,
+)
 
 STD = "std1"
+ACID_COUNTS = [3, 0, 1, 0]
+AMINE_COUNTS = [0, 2, 0, 5]
 
 
-# --- pair_matrix and substrate_index ------------------------------------------------------------
-
-ACID_BITS = [1, 1, 0, 0]
-AMINE_BITS = [0, 0, 1, 1]
-
-
-def fingerprint_table() -> pd.DataFrame:
-    """One acid and one amine with a 4-bit morgan_near; the size and logp columns are 99 so a leak
-    is visible."""
-    bits = {"A1": ACID_BITS, "N1": AMINE_BITS}
+def pair_table(
+    pairs: list[tuple[str, str]], flat: dict[str, str] | None = None
+) -> pd.DataFrame:
+    """The four pair keys, plus a SMILES column so 'keeps the grid's columns' shows."""
+    flat = flat or {}
     return pd.DataFrame(
         {
-            "key_stereo": list(bits),
-            "morgan_near": [np.array(b, dtype=np.uint8) for b in bits.values()],
-            "logp": [99, 99],
+            "key_a_stereo": [a for a, _ in pairs],
+            "key_b_stereo": [b for _, b in pairs],
+            "key_a_flat": [flat.get(a, a.lower()) for a, _ in pairs],
+            "key_b_flat": [flat.get(b, b.lower()) for _, b in pairs],
+            "substrate_a": [f"smiles of {a}" for a, _ in pairs],
+        }
+    )
+
+
+def test_pair_keys_are_the_four_columns_and_flat_keys_the_last_two() -> None:
+    assert PAIR_KEYS == ["key_a_stereo", "key_b_stereo", "key_a_flat", "key_b_flat"]
+    assert FLAT_KEYS == ["key_a_flat", "key_b_flat"]
+
+
+# --- split_grid ---------------------------------------------------------------------------------
+
+GRID = pair_table([(a, n) for a in ("A1", "A2", "A3") for n in ("N1", "N2")])
+
+
+def test_a_grid_with_no_known_pair_is_all_unlabeled() -> None:
+    unlabeled, known = split_grid(GRID, pair_table([]), pair_table([]))
+    assert unlabeled.equals(GRID)
+    assert known.empty
+    assert "reason" in known.columns
+
+
+def test_a_pair_in_p_leaves_with_reason_pair_in_p() -> None:
+    unlabeled, known = split_grid(GRID, pair_table([("A1", "N1")]), pair_table([]))
+    assert known[["key_a_stereo", "key_b_stereo", "reason"]].values.tolist() == [
+        ["A1", "N1", "pair_in_p"]
+    ]
+    assert len(unlabeled) == 5
+
+
+def test_a_stereoisomer_of_a_p_pair_is_matched_on_the_flat_key() -> None:
+    """P holds A1S + N1 (flat a1, n1); the grid pair A1 + N1 is another stereo row of the same pair."""
+    positives = pair_table([("A1S", "N1")], {"A1S": "a1"})
+    unlabeled, known = split_grid(GRID, positives, pair_table([]))
+    assert known["key_a_stereo"].tolist() == ["A1"]
+    assert known["reason"].tolist() == ["pair_in_p"]
+    assert ("A1", "N1") not in set(
+        zip(unlabeled["key_a_stereo"], unlabeled["key_b_stereo"], strict=True)
+    )
+
+
+def test_a_reported_only_pair_leaves_with_reason_pair_reported() -> None:
+    _, known = split_grid(GRID, pair_table([]), pair_table([("A2", "N2")]))
+    assert known["reason"].tolist() == ["pair_reported"]
+    assert known["key_a_stereo"].tolist() == ["A2"]
+
+
+def test_a_pair_both_in_p_and_reported_leaves_once_as_pair_in_p() -> None:
+    pair = pair_table([("A3", "N1")])
+    unlabeled, known = split_grid(GRID, pair, pair)
+    assert known["reason"].tolist() == ["pair_in_p"]
+    assert len(known) == 1
+    assert len(unlabeled) == 5
+
+
+def test_a_pair_sharing_one_substrate_with_p_stays_unlabeled() -> None:
+    """P holds A1 + N1 only; A1 + N2 and A2 + N1 each share one substrate with it and stay in U."""
+    unlabeled, known = split_grid(GRID, pair_table([("A1", "N1")]), pair_table([]))
+    kept = set(zip(unlabeled["key_a_stereo"], unlabeled["key_b_stereo"], strict=True))
+    assert {("A1", "N2"), ("A2", "N1")} <= kept
+    assert len(known) == 1
+
+
+def test_both_frames_keep_the_grid_order_and_a_fresh_index() -> None:
+    positives = pair_table([("A1", "N2"), ("A3", "N1")])
+    unlabeled, known = split_grid(GRID, positives, pair_table([]))
+    assert unlabeled.index.tolist() == list(range(4))
+    assert known.index.tolist() == [0, 1]
+    assert unlabeled["key_a_stereo"].tolist() == ["A1", "A2", "A2", "A3"]
+    assert known["key_a_stereo"].tolist() == ["A1", "A3"]
+    assert list(unlabeled.columns) == list(GRID.columns)
+    assert list(known.columns) == [*GRID.columns, "reason"]
+
+
+# --- pair_matrix --------------------------------------------------------------------------------
+
+
+def substrates() -> pd.DataFrame:
+    """An acid and an amine with 4-count fingerprints; n_heavy_atoms is 99 so a leak would show."""
+    return pd.DataFrame(
+        {
+            "key_stereo": ["A1", "N1"],
+            "morgan_near": [
+                np.array(ACID_COUNTS, dtype=np.uint8),
+                np.array(AMINE_COUNTS, dtype=np.uint8),
+            ],
             "n_heavy_atoms": [99, 99],
             "std_version": [STD, STD],
         }
     )
 
 
-def one_pair(acid: str = "A1", amine: str = "N1") -> pd.DataFrame:
+def pairs_of(acid: str, amine: str) -> pd.DataFrame:
     return pd.DataFrame({"key_a_stereo": [acid], "key_b_stereo": [amine]})
 
 
-def test_pair_matrix_is_acid_bits_then_amine_bits() -> None:
-    """The acid's block first, the amine's second; a second pair (N1, A1) swaps the halves."""
+def test_pair_matrix_is_acid_counts_then_amine_counts_in_pair_order() -> None:
     pairs = pd.DataFrame({"key_a_stereo": ["A1", "N1"], "key_b_stereo": ["N1", "A1"]})
-    matrix = pair_matrix(pairs, fingerprint_table(), "morgan_near")
-    assert matrix.tolist() == [ACID_BITS + AMINE_BITS, AMINE_BITS + ACID_BITS]
-
-
-def test_pair_matrix_holds_no_descriptor_column() -> None:
-    """The table carries logp and n_heavy_atoms (both 99); neither reaches the matrix. ADR 008
-    item 1: hand-written chemistry lives in a baseline, never in the model."""
-    matrix = pair_matrix(one_pair(), fingerprint_table(), "morgan_near")
-    assert matrix.shape == (1, 2 * len(ACID_BITS))
-    assert 99 not in matrix
-
-
-def test_pair_matrix_is_float64_not_float32() -> None:
-    """float64 is pinned because float32 looks cheaper and is not: scikit-learn's histogram boosting
-    copies a float32 matrix to float64 inside fit, so the peak is the sum of both (measured
-    2026-10-30, one fit of 40,000 x 4,096: float32 input 2.81 GB peak, float64 input 2.16 GB).
-    Values are unchanged either way, so only the dtype can show it."""
-    matrix = pair_matrix(one_pair(), fingerprint_table(), "morgan_near")
+    matrix = pair_matrix(pairs, substrates())
     assert matrix.dtype == np.float64
+    assert matrix.tolist() == [ACID_COUNTS + AMINE_COUNTS, AMINE_COUNTS + ACID_COUNTS]
 
 
-def test_pair_matrix_refuses_a_pair_whose_substrate_is_missing() -> None:
+def test_a_pair_key_missing_from_the_feature_table_stops() -> None:
     with pytest.raises(ValueError, match="A_MISSING"):
-        pair_matrix(one_pair(acid="A_MISSING"), fingerprint_table(), "morgan_near")
+        pair_matrix(pairs_of("A_MISSING", "N1"), substrates())
 
 
-@pytest.mark.parametrize(
-    "block", ["morgan", "morgan_centre", "descriptors", "size alone", "morgan_typo"]
-)
-def test_pair_matrix_refuses_a_non_fingerprint_block_by_name(block: str) -> None:
-    with pytest.raises(ValueError, match=re.escape(block)):
-        pair_matrix(one_pair(), fingerprint_table(), block)
+def test_a_repeated_key_stereo_in_the_feature_table_stops() -> None:
+    table = pd.concat([substrates(), substrates().iloc[:1]], ignore_index=True)
+    with pytest.raises(ValueError, match="A1"):
+        pair_matrix(pairs_of("A1", "N1"), table)
 
 
-def test_substrate_index_is_the_row_position_of_each_key() -> None:
-    """Rows A2, A1, N1 in that order: positions 0, 1, 2, so the index follows the table's order,
-    not the sorted order of the keys."""
-    table = pd.DataFrame({"key_stereo": ["A2", "A1", "N1"]})
-    assert substrate_index(table) == {"A2": 0, "A1": 1, "N1": 2}
+def test_pairs_of_another_std_version_stop() -> None:
+    with pytest.raises(ValueError, match="std_version"):
+        pair_matrix(pairs_of("A1", "N1").assign(std_version="std2"), substrates())
 
 
-def test_substrate_index_refuses_a_table_without_key_stereo() -> None:
-    table = pd.DataFrame({"key_flat": ["a1"]})
-    with pytest.raises(ValueError, match=r"lacks column\(s\) \['key_stereo'\]"):
-        substrate_index(table)
+def test_pairs_of_the_same_std_version_pass() -> None:
+    matrix = pair_matrix(pairs_of("A1", "N1").assign(std_version=STD), substrates())
+    assert matrix.tolist() == [ACID_COUNTS + AMINE_COUNTS]
 
 
-def test_substrate_index_refuses_a_repeated_key_with_counts() -> None:
-    """'dup' twice and 'one' once: 1 duplicated value on 2 rows. A dictionary would keep the last
-    row of 'dup' and return a wrong feature row with no error, so this is refused."""
-    table = pd.DataFrame({"key_stereo": ["dup", "one", "dup"]})
-    with pytest.raises(ValueError, match=r"\(1 on 2 rows\)") as refusal:
-        substrate_index(table)
-    assert "dup" in str(refusal.value)
+# --- one_std_version ----------------------------------------------------------------------------
 
 
-def test_substrate_index_counts_two_null_keys_as_one_duplicated_value() -> None:
-    """A count by nunique() drops nulls and would say none duplicated; the null must be shown."""
-    table = pd.DataFrame({"key_stereo": ["a", np.nan, np.nan]})
-    with pytest.raises(ValueError, match=r"\(1 on 2 rows\)") as refusal:
-        substrate_index(table)
-    assert "nan" in str(refusal.value)
+def test_one_std_version_returns_the_single_value() -> None:
+    tables = {
+        "positives": pd.DataFrame({"std_version": [STD, STD]}),
+        "space": pd.DataFrame({"std_version": [STD]}),
+    }
+    assert one_std_version(tables) == STD
 
 
-# --- chunked pair_matrix (stage S, piece A1, 2026-12-01) --------------
-# ADR 051 item 10: pair_matrix fills one preallocated array in row chunks of ROWS_PER_CHUNK instead
-# of np.hstack, which removes the transient copy. Values, dtype and errors must not change.
-
-CHUNK_BITS = {
-    "A1": [1, 0, 2, 0],
-    "A2": [0, 3, 0, 1],
-    "N1": [0, 0, 1, 4],
-    "N2": [5, 1, 0, 0],
-}
-CHUNK_HEAVY = {"A1": 4, "A2": 9, "N1": 7, "N2": 11}
+def test_one_std_version_names_the_tables_when_two_versions_meet() -> None:
+    tables = {
+        "positives": pd.DataFrame({"std_version": [STD]}),
+        "space": pd.DataFrame({"std_version": ["std2"]}),
+    }
+    with pytest.raises(ValueError, match="positives") as raised:
+        one_std_version(tables)
+    assert "space" in str(raised.value)
 
 
-def chunk_substrates() -> pd.DataFrame:
-    """Two acids and two amines with distinct counts and distinct heavy-atom numbers."""
-    keys = list(CHUNK_BITS)
-    return pd.DataFrame(
-        {
-            "key_stereo": keys,
-            "morgan_near": [np.array(CHUNK_BITS[k], dtype=np.uint8) for k in keys],
-            "n_heavy_atoms": [CHUNK_HEAVY[k] for k in keys],
-            "std_version": [STD] * len(keys),
-        }
-    )
+@pytest.mark.parametrize("missing", [None, ""])
+def test_one_std_version_refuses_a_row_without_one(missing: str | None) -> None:
+    """A null or empty version would otherwise count as a second version, or as none at all."""
+    tables = {
+        "positives": pd.DataFrame({"std_version": [STD, missing]}),
+        "space": pd.DataFrame({"std_version": [STD]}),
+    }
+    with pytest.raises(ValueError, match="std_version") as raised:
+        one_std_version(tables)
+    assert "positives" in str(raised.value)
 
 
-def seven_pairs() -> pd.DataFrame:
-    """Seven rows, so chunks of 2 and 3 end ragged; repeats and a swapped order are on purpose."""
-    acids = ["A1", "A2", "A2", "A1", "A1", "A2", "A1"]
-    amines = ["N2", "N1", "N2", "N1", "N2", "N2", "N1"]
-    return pd.DataFrame({"key_a_stereo": acids, "key_b_stereo": amines})
+def test_one_std_version_refuses_a_table_whose_only_version_is_null() -> None:
+    tables = {"space": pd.DataFrame({"std_version": [None, None]})}
+    with pytest.raises(ValueError, match="space"):
+        one_std_version(tables)
 
 
-@pytest.mark.parametrize("rows_per_chunk", [1, 2, 3])
-def test_pair_matrix_in_chunks_equals_hstack_of_the_two_sides(
-    monkeypatch: pytest.MonkeyPatch, rows_per_chunk: int
-) -> None:
-    """The old definition: hstack of the block rows of the acids and of the amines."""
-    import platepu.score.pairs as pairs_module
-    from platepu.features.blocks import block_matrix
-
-    monkeypatch.setattr(pairs_module, "ROWS_PER_CHUNK", rows_per_chunk)
-    substrates, pairs = chunk_substrates(), seven_pairs()
-    bits = block_matrix(substrates, "morgan_near")
-    index = {key: row for row, key in enumerate(substrates["key_stereo"])}
-    expected = np.hstack(
-        [
-            bits[[index[k] for k in pairs["key_a_stereo"]]],
-            bits[[index[k] for k in pairs["key_b_stereo"]]],
-        ]
-    )
-    matrix = pair_matrix(pairs, substrates, "morgan_near")
-    assert matrix.shape == (7, 8)
-    assert np.array_equal(matrix, expected)
+# --- check_reported -----------------------------------------------------------------------------
 
 
-def test_pair_matrix_is_one_c_contiguous_float64_array() -> None:
-    matrix = pair_matrix(seven_pairs(), chunk_substrates(), "morgan_near")
-    assert matrix.dtype == np.float64
-    assert matrix.flags["C_CONTIGUOUS"]
+def test_a_reported_table_holding_every_positive_pair_passes() -> None:
+    positives = pair_table([("A1", "N1"), ("A2", "N2")])
+    reported = pair_table([("A1", "N1"), ("A2", "N2"), ("A3", "N1")])
+    check_reported(positives, reported)
 
 
-def test_pair_matrix_rows_per_chunk_is_a_positive_integer_constant() -> None:
-    import platepu.score.pairs as pairs_module
-
-    assert isinstance(pairs_module.ROWS_PER_CHUNK, int)
-    assert pairs_module.ROWS_PER_CHUNK > 0
-
-
-def test_pair_matrix_of_no_pairs_is_zero_rows_and_both_widths() -> None:
-    no_pairs = seven_pairs().iloc[:0]
-    matrix = pair_matrix(no_pairs, chunk_substrates(), "morgan_near")
-    assert matrix.shape == (0, 8)
-    assert matrix.dtype == np.float64
+def test_a_positive_pair_missing_from_the_reported_table_is_refused() -> None:
+    positives = pair_table([("A1", "N1"), ("A2", "N2")])
+    reported = pair_table([("A1", "N1")])
+    with pytest.raises(ValueError, match="1 positive row") as raised:
+        check_reported(positives, reported)
+    assert "stage 7a" in str(raised.value)
 
 
-@pytest.mark.parametrize("block", ["size", "n_heavy_atoms"])
-def test_pair_matrix_still_refuses_size_as_a_block(block: str) -> None:
-    """ADR 008 item 1: the fingerprint guard stays; the size columns are not a pair_matrix block."""
-    with pytest.raises(ValueError, match=block):
-        pair_matrix(seven_pairs(), chunk_substrates(), block)
+def test_a_stereoisomer_of_a_positive_pair_in_reported_is_the_same_flat_pair() -> None:
+    """Matched on the flat key: reported holds A1S, P holds A1, both flat key a1."""
+    positives = pair_table([("A1", "N1")])
+    reported = pair_table([("A1S", "N1")], flat={"A1S": "a1"})
+    check_reported(positives, reported)
 
 
-# --- one standardisation for P, U and the features (CLAUDE.md §6) -------------------------------
-# These four cases went out with pair_features on 2026-12-05, although the guard they cover is in
-# `_check` and still live; an independent review found the gap the same day. Without them, deleting
-# half of `_check` leaves the suite green.
+def test_an_empty_reported_table_refuses_non_empty_positives() -> None:
+    with pytest.raises(ValueError, match="not in the reported table"):
+        check_reported(pair_table([("A1", "N1")]), pair_table([]))
 
 
-def test_a_feature_table_that_mixes_std_versions_is_refused() -> None:
-    """Two standardisations in one table: every fingerprint below means a different molecule set."""
-    substrates = fingerprint_table()
-    substrates["std_version"] = [STD, "std2"]
-    with pytest.raises(ValueError, match="mixes std_version"):
-        pair_matrix(one_pair(), substrates, "morgan_near")
+@pytest.mark.parametrize("side", ["key_a_flat", "key_b_flat"])
+def test_a_null_flat_key_in_the_positives_is_refused(side: str) -> None:
+    positives = pair_table([("A1", "N1")]).astype({side: object})
+    positives.loc[0, side] = None
+    with pytest.raises(
+        ValueError, match="positives table has a row without a flat key"
+    ):
+        check_reported(positives, pair_table([("A1", "N1")]))
 
 
-def test_pairs_of_another_standardisation_are_refused() -> None:
-    """The keys may happen to match and still mean another molecule (ADR 019)."""
-    pairs = one_pair().assign(std_version="std2")
-    with pytest.raises(ValueError, match="the pairs carry std_version"):
-        pair_matrix(pairs, fingerprint_table(), "morgan_near")
-
-
-def test_pairs_of_the_same_standardisation_pass() -> None:
-    pairs = one_pair().assign(std_version=STD)
-    matrix = pair_matrix(pairs, fingerprint_table(), "morgan_near")
-    assert matrix.tolist() == [ACID_BITS + AMINE_BITS]
-
-
-def test_pairs_without_a_std_version_column_pass() -> None:
-    """The library pairs (``library/pairs.py``) carry no std_version; the table's own is checked."""
-    matrix = pair_matrix(one_pair(), fingerprint_table(), "morgan_near")
-    assert matrix.tolist() == [ACID_BITS + AMINE_BITS]
-
-
-def test_a_feature_table_without_a_std_version_column_is_not_checked() -> None:
-    """Nothing to compare against; the key check above is then the only guard, as documented."""
-    substrates = fingerprint_table().drop(columns=["std_version"])
-    pairs = one_pair().assign(std_version="std2")
-    matrix = pair_matrix(pairs, substrates, "morgan_near")
-    assert matrix.tolist() == [ACID_BITS + AMINE_BITS]
+@pytest.mark.parametrize("side", ["key_a_flat", "key_b_flat"])
+def test_a_null_flat_key_in_the_reported_table_is_refused(side: str) -> None:
+    reported = pair_table([("A1", "N1"), ("A2", "N2")]).astype({side: object})
+    reported.loc[1, side] = None
+    with pytest.raises(ValueError, match="reported table has a row without a flat key"):
+        check_reported(pair_table([("A1", "N1")]), reported)

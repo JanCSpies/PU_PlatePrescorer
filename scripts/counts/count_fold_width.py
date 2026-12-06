@@ -29,7 +29,7 @@ if len(sys.argv) != 2:
     raise SystemExit("usage: scripts/counts/count_fold_width.py <Datasets root>")
 ROOT = Path(sys.argv[1]).expanduser() / "derived"
 rows = pd.read_parquet(
-    f"{ROOT}/private/features/amide_coupling/substrates.parquet",
+    f"{ROOT}/private/features/amide_coupling/library.parquet",
     columns=["key_stereo", "morgan_near"],
 )
 print(f"substrates: {len(rows):,}")

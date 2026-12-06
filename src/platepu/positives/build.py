@@ -13,7 +13,7 @@ used to drop one (ADR 010): a per-row boolean derived from a CC BY-NC-ND benchma
 table licensed ``open``, and dropping by it would let the test set choose the training set.
 
 ``build_reported`` lists every pair the class holds, whatever its filters, labelled ``positive``,
-``negative`` or ``unlabeled``. Stage U subtracts all of it, and the spy step reads the negatives.
+``negative`` or ``unlabeled``. Stage S takes every one of them out of the unlabeled space.
 """
 
 from collections import Counter
@@ -182,8 +182,9 @@ def build_reported(
 ) -> pd.DataFrame:
     """Every pair the class holds, labelled by what its records support (Stage 7a point 6).
 
-    Stage U subtracts **every** pair here from the unlabeled draw, not only P: each is a reported
-    reaction of the class, so drawing it as unlabeled would seed U with a known reaction.
+    Stage S takes **every** pair here out of the unlabeled space, not only P: each is a reported
+    reaction of the class, so leaving it unlabeled would seed U with a known reaction
+    (``score.pairs.split_grid``).
 
     Returns:
         One row per ``(key_a_stereo, key_b_stereo)`` with ``label``: ``positive`` when a record

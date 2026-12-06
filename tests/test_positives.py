@@ -33,7 +33,6 @@ from platepu.positives.build import (
     load_positives_config,
     reject_reasons,
 )
-from platepu.positives.unlabeled_config import load_unlabeled_config
 from platepu.standardise.molecule import load_std_config, standardize
 
 ROOT = Path(__file__).parents[1]
@@ -832,16 +831,3 @@ def test_family_named_all_is_refused(tmp_path: Path) -> None:
     path = class_yaml_with_families(tmp_path, {"all": ["CCO"]})
     with pytest.raises(ValueError, match="all"):
         load_positives_config(path, STD)
-
-
-def test_unlabeled_config_with_p_width_null_is_refused_not_turned_into_none(
-    tmp_path: Path,
-) -> None:
-    """Stage U wrote ``str(None)`` = ``"None"`` as the width, which selects no positives at all."""
-    text = (ROOT / "configs" / "models" / "unlabeled_literature_k10.yml").read_text(
-        encoding="utf-8"
-    )
-    path = tmp_path / "unlabeled_null_width.yml"
-    path.write_text(text.replace("p_width: all", "p_width:"), encoding="utf-8")
-    with pytest.raises(ValueError, match="p_width"):
-        load_unlabeled_config(path)
