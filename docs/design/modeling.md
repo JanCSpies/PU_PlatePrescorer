@@ -274,7 +274,7 @@ Code: `score/plate.py` (`PlateConfig`, `load_plate_config`, `grid_pairs`, `utili
 `pick_model`, `pick_random`, `popularity_scores`, `plate_wells`, `arm_summary`). The counts behind the rule, and the
 finding that the model plate is made of the literature's most used bottles, are in ADR 065.
 
-### The read — a benchmark's outcomes, once (ADR 064, accepted 2026-12-06; not run)
+### The read — a benchmark's outcomes, once (ADR 064, accepted 2026-12-06; made the same day)
 
 `scripts/benchmark_read.py NAME ROOT --config configs/models/<stem>.yml`. The benchmark's space
 has the benchmark's name. The settings are the `read` block of `configs/benchmarks/<name>.yml`:
@@ -297,6 +297,12 @@ Code: `benchmarks/statistic.py` holds the statistics as pure functions (`group_w
 `pooled_auc`, `pigeonhole_interval`, `within_amine`, `same_stratum`, `top_k_hits`, `random_hits`,
 `blind_panel`, `attach_labels`, `ReadRule`). It is the only step besides `scripts/benchmark.py`
 that opens an outcome column (ADR 061).
+
+**The read was made on 2026-12-06** (job 510079, after commits `9ae1065` to `82dfe9e`). Primary
+(HATU model): within-amine 0.557, interval 0.487 to 0.624, so inconclusive by ADR 064 item 9;
+same size decile 0.518; 78 positives in the best 96 against 29.9 (21 to 39) for a random 96, base
+rate 31.0 % of 6,092 pairs. Class-width model: 0.559 (0.495 to 0.626), 0.528, 76. Size only: 0.503
+and 36. The full table and its reading are in the journal entry of that night.
 
 ### The production runs (2026-12-06, Reaction, jobs 509357 to 509365)
 

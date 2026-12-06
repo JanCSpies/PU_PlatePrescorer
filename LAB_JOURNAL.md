@@ -5,6 +5,56 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-06 (night) — The one Chemlex read: inconclusive on ranking acids, a clear gain in the best 96
+
+**Context.** The method was fixed (entry below) and committed first, at Luka's word: commits
+`9ae1065` (the method), `fec694e` (the plate), `19f9521` (the read's code and settings), `231f6f7`
+(ADR 064 and 066), `82dfe9e`. The read is ADR 064. This is the log of that read (rebuild.md: every
+read is logged).
+
+**Done.** On Reaction, job 510079, with the committed code synced. Stage S was run again on the
+space `chemlex` for both configs; the score tables came out byte-identical to the morning's
+(sha256 `48d654385bb4…` for `pu_spy_hatu`, `b47d787cfa3b…` for `pu_spy`), so the ranking that was
+read is the one the committed code produces. Then, once each:
+`scripts/benchmark_read.py chemlex ROOT --config configs/models/pu_spy_hatu.yml` (primary) and
+`… pu_spy.yml` (secondary). Reports: `private/evaluation/chemlex/<stem>.report.json`. The script
+refuses a second run. While the job was queued Luka asked whether the inventory method should hide
+spies only among shelf substrates; I counted it (2,319 amide and 649 BH positives have both
+substrates on the shelf; 127 and 22 at the HATU and Xantphos widths) and he kept `all`, before
+either of us had seen a number from the read.
+
+**Result.** Funnel, the same for both models: 6,312 HATU rows, 6,279 ranked, 6,231 flat pairs,
+6,092 with a usable label, 1,888 of them positive (31.0 %).
+
+| | HATU model (primary) | class-width model | scores shuffled | size only |
+|---|---:|---:|---:|---:|
+| within-amine comparison, pooled | 0.557 | 0.559 | 0.481 / 0.475 | 0.503 |
+| its 95 % interval (pigeonhole, 2,000 draws) | 0.487 – 0.624 | 0.495 – 0.626 | | 0.417 – 0.589 |
+| amines / comparisons | 127 / 25,110 | 127 / 25,110 | | |
+| amines with at least 3 of each | 0.558 (77) | 0.565 (77) | | 0.500 |
+| comparisons within one size decile (2,583) | 0.518 | 0.528 | 0.468 / 0.467 | 0.485 |
+| positives among the best 96 | 78 | 76 | 33 / 29 | 36 |
+
+96 pairs drawn at random from the panel hold 29.9 positives on average (central 95 %: 21 to 39);
+none of 2,000 draws reached 76.
+
+**Interpretation.** By the rule I wrote down beforehand, the primary result is **inconclusive**:
+the interval of the HATU model includes 0.5. Given an amine, the model does not reliably say which
+acid will work, and what little it has shrinks to 0.52 when the two acids are the same size. Jan's
+measure says something else, and clearly: the 96 pairs the model likes best hit 81 % of the time
+against 31 % for a random 96. The two fit together only one way that I can see: the model finds
+the good amines (or the good bottles in general), not the good acid for an amine. I have not
+checked that, and I will not: it would be a second look at the outcomes, which ADR 064 does not
+allow. For a plate that is still useful, since a plate is a choice of bottles; but it is the
+popularity question again, and Chemlex cannot separate the two. The popularity plate on our shelf
+can. The class-width model is no worse than the HATU one here, on six times the positives.
+Nothing is tuned on this.
+
+**Next.** Show Jan: the read, the plate rule, three plates per class. The earlier Chemlex
+numbers in old documents (0.768 and the rest) stay set aside; this is the only read that counts.
+
+---
+
 ## 2026-12-06 (late) — The method is fixed: spies from all of P
 
 **Context.** I showed Luka the comparison of the two spy sources (entry below) and recommended
