@@ -13,11 +13,11 @@ synced Reaction and ran the library side again. The Chemlex tables were not touc
 was not run.
 
 **Done.** On Reaction, code at `5c4243e`: the current outputs copied aside with the suffix
-`.pre-receipts-20261206`, their sha256 written to `logs/receipts_20261206/before.sha256`; then
+`.pre-receipts-20261206`, their sha256 written to `scratch/receipts_20261206/before.sha256`; then
 job 511160 (`standardise.py --reactions $R --check`, stage 7a and stage F for both classes, space
 `library`) and jobs 511161 to 511166 (stage S and the plate step: amide `pu_spy`, `pu_spy_hatu`,
 `pu_spy_grid`; BH `pu_spy`, `pu_spy_xantphos`, `pu_spy_grid`). Afterwards
-`cd $R && sha256sum -c ~/pu_cross_class/logs/receipts_20261206/before.sha256`.
+`cd $R && sha256sum -c ~/pu_cross_class/scratch/receipts_20261206/before.sha256`.
 
 **Result.** All 26 tables are byte-identical to the ones before the cleanup: 6 of stage 7a, 2 of
 stage F, 12 of stage S (scores and known pairs), 6 plate tables. Positives as before: amide
@@ -27,7 +27,7 @@ one before it.
 **Interpretation.** The cleanup removed code and added checks and changed no number. One flaw of
 mine: the new reports name the commit as `5c4243e…-dirty`, because I had put the two job scripts
 in `logs/`, where only `*.log` is ignored. The code that ran is exactly `5c4243e`; the scripts
-are now in `scratch/receipts_20261206/` on Reaction and `git status` there is empty.
+and the hash list are now in `scratch/receipts_20261206/` on Reaction and `git status` there is empty.
 
 **Next.** Show Jan the read, the plate rule and the three plates per ranking.
 
