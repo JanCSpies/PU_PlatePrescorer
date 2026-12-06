@@ -2,7 +2,10 @@
 
 - **Status:** Accepted, 2026-11-24 by Luka; the two items first left open were decided the same day (items 8 and 9)
 - **Supersedes:** ADR 015 in part (item 2, in that a single draw is no longer enough) ·
-  **Superseded by:** —
+  **Superseded by:** 062 in part (item 9's surface and margin, and the automatic reading of this
+  record's closing remedy, after the validation layer was removed on 2026-12-05), then 063 in part
+  (items 1, 3, 8 and 9, and the last sentence of item 2: U is the applicability space, and a
+  benchmark's structures may be supplied to the model as U, its outcomes never)
 
 ADRs 008, 013, 015, 016 and 029 are Accepted and are not rewritten (CLAUDE.md §8). This record keeps
 their sampler and settles what the 2026-11-23 research and the 2026-11-24 counts changed.

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted, 2026-10-23, **before stage U or S2 was written**
 - **Supersedes:** 013 in part (item 1, how U is drawn) · 008 in part (item 5, the substrate-level
-  model) · 014 in part (item 3, the justification) · **Superseded by:** —
+  model) · 014 in part (item 3, the justification) · **Superseded by:** 063 (the sampler is deleted; U is the applicability space)
 
 ADRs 008, 013 and 014 are Accepted and are not rewritten (CLAUDE.md §8). This record supersedes the
 parts of them that re-checking the recommendations against the data overturned. Nothing has been run.

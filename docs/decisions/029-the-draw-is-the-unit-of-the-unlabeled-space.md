@@ -1,7 +1,7 @@
 # 029 — The draw is the unit of the unlabeled space, and every stage S2 fit is weighted
 
 - **Status:** Accepted, 2026-11-02
-- **Supersedes:** — · **Superseded by:** —
+- **Supersedes:** — · **Superseded by:** 063 (there are no draws: U is one table, the applicability space)
 
 This record is about a defect I introduced on 2026-10-30 and fixed today. It implements ADR 015 item 2,
 which had already said a repeated pair is legitimate weight carried in `n_draws`. It decides nothing new

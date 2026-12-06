@@ -38,6 +38,9 @@ The model side (unlabeled space `U`, features, models, plate design) starts from
 6 standardise  molecules, keys, condition key from the reagent side → 6_standardised
 7 outputs      positives (filters, families, dedup across sources, leakage counts)
                benchmark labels (Chemlex only, since 2026-12-05)
+─ space        a laboratory's substrates as one table: from an inventory, or from a benchmark's structures
+F features     one fingerprint and the size per substrate of P and of the space
+S score        the spy method ranks the space's unlabeled pairs (docs/design/modeling.md, ADR 063)
 ```
 
 **Sources today (2026-12-05).** Adapters on disk, `ADAPTERS` in `scripts/ingest.py`: `orderly`,
@@ -57,7 +60,14 @@ sources are ORD/ORDerly, USPTO, CHORISO, CJHIF and NiCOlit, and the licensed one
 | 5 classify | `classify/engine.py`, `scripts/classify.py` | `classes/<class>.yml` | `5_classified` |
 | 6 standardise | `standardise/molecule.py`, `scripts/standardise.py` | `standardise.yml` | `6_standardised` |
 | 7 positives | `positives/build.py`, `scripts/positives.py` | `classes/<class>.yml` | `derived/positives/` (+ `private/`) |
-| 7 benchmark | `benchmarks/labels.py`, `scripts/benchmark.py` (Chemlex only) | `benchmarks/chemlex.yml` | `derived/private/benchmarks/<name>/` (ADR 009) |
+| 7 benchmark | `benchmarks/labels.py`, `scripts/benchmark.py` (Chemlex only) | `benchmarks/chemlex.yml` | `derived/private/benchmarks/<name>/` (ADR 009), and its structures as a space |
+| space | `library/inventory.py`, `library/pairs.py`, `scripts/library.py --space NAME` | `classes/<class>.yml`, `standardise.yml` | `derived/private/spaces/<class>/<space>.parquet` |
+| F features | `features/`, `scripts/features.py --space NAME` | `features.yml` | `derived/private/features/<class>/<space>.parquet` |
+| S score | `score/`, `scripts/score.py --space NAME --config …` | `models/pu_spy*.yml` | `derived/private/scores/<class>/<space>/<stem>.parquet` |
+
+Everything after stage 7 is described in `docs/design/modeling.md`, in its first section. A
+**space** is the unit that makes the method portable: a second inventory or a new reaction class is
+a new table under `private/spaces/`, and no stage changes (ADR 063).
 
 `scripts/run_pipeline.py --source X --paths configs/paths/<machine>.yml` runs stages 1–6 for one
 source; mapping misses are written as shards for the cluster. Paths come from arguments or
@@ -908,7 +918,14 @@ test score.
 The plate frame is the group's inventory export, `Export Inventory Aktuell - Group.xlsx` (sha256
 `3e9d7bd12089d5486d748dab9af1e50b8e1370e11b5a23e6f6ba8455c4ccaad0`; 10,212 containers), for both
 classes. Luka decided this on 2026-11-27 over the institute stockroom CSV. `library/inventory.py`
-and `scripts/library.py` build `<root>/private/library/<class>.parquet` (internal data, ADR 004).
+and `scripts/library.py` build it as a **space** (ADR 063):
+`scripts/library.py CLASS INVENTORY ROOT --space NAME [--test BENCHMARK]` writes
+`<root>/private/spaces/<class>/<NAME>.parquet` with its rejected table and report. Our inventory is
+the space `library`; another inventory is another name, with the same command. (Until 2026-12-06
+the table was `private/library/<class>.parquet`.)
+
+Rebuilt 2026-12-06 on the cluster (jobs 508612, 508613): amide 495 acids and 519 amines (61
+containers refused as `test_substrate`), BH 503 electrophiles and 430 amines.
 
 **Counted first** for BH by two agents (`scratch/inventory_library_counts_20261127/`), in agreement.
 Both reproduce the 2026-10-21 amide library exactly (529 acids, 538 amines). For BH:
@@ -973,9 +990,9 @@ entry; commit only when Luka asks.
 
 | # | step | done when |
 |---|---|---|
-| 11 | the candidate-list stage: `scratch/band_substrates_20261204/candidates.py` (136 lines) moved into `src/` with tests; the hard-coded `RANKING` and cwd-relative paths dropped; `NEEDS_CHEMIST_REVIEW.csv` kept | tests green; the band depth N has a measured criterion and an ADR |
+| 11 | ~~the candidate-list stage~~ **replaced 2026-12-06 by the plate step** (Jan's step 4, `docs/design/modeling.md`): a model-picked, a random and a popularity plate from the score table of a space (ADR 065). The scratch script read the mean-rank table, which no longer exists | the plate rule is written in modeling.md and in an ADR; tests green; nothing is frozen before Luka and Jan agree the spy source |
 | 12 | ~~the `anionic_substrate` library rule~~ **done 2026-12-05, ADR 057** | a container is refused when some fragment of its source SMILES carries a negative formal charge borne by its carbon and nitrogen in sum: 89 of 9,635 containers with a SMILES, 15 of them in the amide frame and none in BH's; **no compound loses either frame** (amide 1,067, BH 933). `PYTHONPATH=src .venv/bin/python scratch/anion_rule_20261205/borne.py` |
-| 13 | one full re-run from stage 7a on the cluster, per class | F, S2a x 8, S2b x 8 and S2c all run again, because the stage F schema changed and `features_sha256` with it; orphaned legacy draw folders renamed first; never `--sources journals` |
+| 13 | ~~one full re-run from stage 7a on the cluster, per class~~ **done 2026-12-05 (7a) and 2026-12-06 (space, F, S)** | space, F and S ran for both classes on the space `library` and for amide on the space `chemlex` (jobs 508612 to 508619, 508658 to 508660); S2a, S2b and S2c no longer exist (ADR 063) |
 | 14 | re-measure the fold-width numbers | `scripts/counts/count_fold_width.py` summed adjacent buckets until 2026-12-05 (fixed: `reshape(rows, -1, width).sum(axis=1)`); every row below 2,048 bits was wrong, so ADR 018's width grid must be re-measured before it is cited |
 
 ## Open questions

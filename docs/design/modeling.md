@@ -83,10 +83,284 @@ items are marked **[open]**.
 > validation set, and the Setting-4 protocol. Numbers in those sections were measured when they
 > were written and **have not been re-measured**.
 >
+> **Superseded on 2026-12-06 by ADR 063** for everything after stage 7a: the paragraph above
+> still names stage U and S2, and both are gone. The first section below, "The model since
+> 2026-12-06", is the current design; every later section that describes stage U, S2, S2b or
+> stage S at full scale is marked `Retired 2026-12-06` at its head.
+>
 > **Not built, and not to be read as built:** the candidate-list stage. **Not done:** the cluster
 > re-run from stage 7a. The stage F schema changed, so `features_sha256` changed, and F, S2a x 8,
 > S2b x 8 and S2c must all run again per class. (The `anionic_substrate` library rule WAS built on
 > 2026-12-05, ADR 057.)
+
+## The model since 2026-12-06: the spy method on a space (ADR 063)
+
+**This section is the current design of everything after stage 7a.** Where a later section of this
+file disagrees with it, this section is right and the other is history.
+
+I follow Jan's four steps. (1) P is the literature's positive pairs, from stage 7a. (2) U is the
+**applicability space**: every pair we could put on a plate, built as the cross product of a
+laboratory's substrates. (3) A PU model is fitted on P against that U. (4) The test is a plate: the
+wells the model picks against wells picked at random, both from U. The step that picks both
+plates is built ("The plate" below); no plate is frozen and none has been run.
+
+The literature-built unlabeled space is gone: its sampler, its eight draws, its gate, the per-draw
+S2a and S2b runs, the mean rank over draws and the hash binding between them. U is one table that
+follows from the space, so one run does the whole stage.
+
+### A space
+
+A space is the list of substrates a laboratory can reach, as one table in the library's shape:
+`role`, `key_stereo`, `key_flat`, `smiles`, `std_version`, `licence`. The space is an **input** of
+stage F and stage S, named on the command line, so the same code and the same config rank any
+laboratory's shelf.
+
+**One path rule, for every space of every class:** `private/spaces/<class>/<space>.parquet`, with
+`<space>.rejected.parquet` and `<space>.report.json` beside it. `io.space_path(root, class_name,
+space)` is the one place that turns a name into that path. A name is lower-case letters, digits and
+underscores; anything else is refused, so a name can never walk out of the folder. No name is
+special: a second inventory or a new reaction class is a new table, and no code changes.
+
+| who writes a space | from what | what it rejects |
+|---|---|---|
+| `scripts/library.py CLASS INVENTORY ROOT --space NAME [--test BENCHMARK]` | an inventory export | the library's reasons (no role, both roles, salts, …) and, with `--test`, every substrate of that benchmark |
+| `scripts/benchmark.py NAME ROOT RAW` | the structure columns of the benchmark's label table, never an outcome column | a substrate that is not a single-site substrate of its role (`not_single_site`) |
+
+Both go through one function for the role check (`classify.groups.single_site_role`), so a
+substrate means the same thing in every space. Today's spaces: `library` for both classes (495
+acids × 519 amines; 503 electrophiles × 430 amines) and `chemlex` for amide coupling (271 acids ×
+184 amines as stereo keys, 259 × 180 as flat keys; one acid rejected as `not_single_site`).
+
+The Chemlex space is the rehearsal of the plate on another laboratory's substrates. Its structures
+enter the fit as U; its outcomes are read once, later, by a separate step (ADR 059, ADR 061).
+
+### Stage F — features of a space
+
+`scripts/features.py CLASS ROOT --space NAME` reads the positives (every family) and the space
+table, and writes `private/features/<class>/<space>.parquet` with its report. One row per substrate
+(`key_stereo`): the `morgan_near` count fingerprint and `n_heavy_atoms`. The columns `in_positives`
+and `in_space` say which input a substrate came from. The positives are read by their structure
+columns only. The report records the class, the space, the whole feature config, the sha256 of the
+positives and of the space table, and the sha256 of the class config. Stage S checks every one of
+them (ADR 056), so fingerprints left over from other inputs are refused.
+
+### Stage S — one run ranks the space
+
+`scripts/score.py CLASS ROOT --space NAME --config configs/models/<stem>.yml`
+
+**Reads**, each with an explicit column list: the positives, `positives/<class>/reported.parquet`
+(every pair anybody reported for the class, positive or not), the space table and the stage F table
+of that space.
+
+**Checks first:** the stage F table against the run (above), and that every positive pair of every
+family is in the reported table, with no missing key in either. The two are written by one stage 7a
+run; a reported table from another run would let a pair that worked under another condition family
+into U as a negative.
+
+**Does**, in this order:
+
+1. **P** is the positives of the config's `p_width` (`all`, or one condition family), one row per
+   flat key pair. The fingerprints do not see stereochemistry, so two stereoisomers of a pair are
+   one training example.
+2. **The grid** is every role-A substrate of the space with every role-B one
+   (`library.pairs.library_pairs`).
+3. **U** is the grid without the pairs somebody already reported (`score.pairs.split_grid`, on flat
+   keys). A grid pair that is in P leaves with the reason `pair_in_p`; one that was reported for the
+   class but is not in this run's P (another condition family, a low or missing yield) leaves as
+   `pair_reported`. Known pairs are written to the rejected table and are not ranked. This is the
+   only leakage rule, and it is the same for every space.
+4. **Spies.** `spy_fraction` of P, drawn with the seed and rounded down, is hidden in U.
+5. **Out-of-fold scores.** A gradient-boosted classifier is fitted `n_folds` times on (P without
+   the spies = 1) against (U and the spies = 0); every row is scored by the model that did not see
+   it.
+6. **Threshold.** The k-th largest spy score, with k = ceil(`spy_recall` × number of spies). A spy
+   at the threshold counts as recalled.
+7. **Reliable negatives** are the U rows strictly below the threshold.
+8. **Final fit**: all of P against the reliable negatives. Its probability is the `score` of every
+   U row.
+
+**Writes** `private/scores/<class>/<space>/<stem>.parquet`, one row per U pair:
+
+| column | type | meaning |
+|---|---|---|
+| `key_a_stereo`, `key_b_stereo`, `key_a_flat`, `key_b_flat` | string | the pair |
+| `substrate_a`, `substrate_b` | string | the two SMILES of the space table |
+| `spy_score` | float32 | out-of-fold score of step 5 |
+| `reliable_negative` | bool | step 7 |
+| `score` | float32 | step 8; the plate is picked by this |
+| `std_version`, `licence` | string | one value each; the licence is the strictest of P's and the space's |
+
+and beside it `<stem>.rejected.parquet` (the known grid pairs with `reason`) and
+`<stem>.report.json`:
+
+- identity: `stage` (`score`), `class`, `space`, `config`, `p_width`, `std_version`;
+- inputs: `rows_in` (`positives`, `reported`, `space_a`, `space_b`, `substrates`) and
+  `inputs_sha256` (`positives`, `reported`, `space`, `features`); `table_sha256`, the bytes of the
+  score table, written last so that a report beside a table from another run can be told apart;
+- the grid: `grid_pairs`, `known` (`pair_in_p`, `pair_reported`), `rows_out` (the U pairs);
+- the spy step: `n_positives`, `n_spies`, `spy_recall_configured`, `spy_recall_realised`,
+  `threshold`, `n_reliable_negatives`, `reliable_negative_share`, `spy_score_deciles`,
+  `unlabeled_spy_score_deciles`;
+- **the spies that lie in the grid**: `n_spies_in_grid` and `in_grid_spy_recall`, the share of them
+  at or above the threshold (`null` when there are none). These are the only spies made of the
+  space's own substrates, so this number says whether the threshold means anything for the pairs
+  hidden in U. Measured on 2026-12-06 it is the weak point of the method, see below;
+- the final scores: `score_deciles`, `n_distinct_scores`, `largest_tie`, `spearman_heavy_atoms`
+  (score against the pair's summed heavy atoms).
+
+**Refuses**: a width the class does not declare or that selects no positive; an empty U; a spy
+fraction that rounds down to no spy; a class with fewer rows than folds; no reliable negative;
+inputs of two standardisations or a row without one; a pair key the feature table lacks; a stage F
+table this code did not write, or built for another class, space, positives table, class config or
+feature setting; a reported table that lacks a positive pair.
+
+**No label, no metric.** The stage opens no outcome column of any benchmark.
+
+### The config
+
+`configs/models/pu_spy.yml`, `pu_spy_hatu.yml`, `pu_spy_xantphos.yml`, which differ in `p_width`,
+and `pu_spy_grid.yml`, which is `pu_spy.yml` with `spy_source: in_grid` (ADR 066).
+
+| key | value | read by |
+|---|---|---|
+| `p_width` | `all`, or a condition family of the class | step 1 |
+| `spy_source` | `all`: spies are drawn from all of P; `in_grid`: only from the positives that are pairs of the space | step 4 |
+| `spy_fraction` | 0.20, of the candidates `spy_source` names | step 4 |
+| `spy_recall` | 0.95 | step 6 |
+| `n_folds` | 5 | step 5 |
+| `learner_params` | `max_iter: 200`, `early_stopping: false` (both required) | every fit |
+| `seed` | 20261102 | the spies, the folds and the learner |
+
+The loader refuses a missing, unknown or wrongly typed key (ADR 060).
+
+### Code
+
+| module | holds |
+|---|---|
+| `score/config.py` | `SpyConfig`, `load_spy_config(path)` |
+| `score/pairs.py` | `split_grid(grid, positives, reported) -> (unlabeled, known)`, `pair_matrix(pairs, substrates)`, `one_std_version(tables)` |
+| `score/fit.py` | `fit(features, target, params, seed)`, `probability(model, features)`, `out_of_fold_scores(features, target, n_folds, params, seed)` |
+| `score/spy.py` | `pick_spies(n_positives, spy_fraction, seed)`, `spy_threshold(spy_scores, spy_recall)`, `run_spy(features, n_positives, config) -> SpyRun`, `spy_report(run, spy_in_grid, pair_heavy_atoms, config)` |
+| `scripts/score.py` | reads, checks the stage F table, calls the four modules, writes |
+
+`run_spy` takes the pair matrix with P in rows `[0, n_positives)` and U after them. `SpyRun` holds
+`spy` and `positive_spy_score` (one per positive), `threshold`, and `spy_score`,
+`reliable_negative` and `score` (one per U row).
+
+### The plate — a model-picked, a random and a popularity plate (ADR 065; nothing frozen)
+
+`scripts/plate.py CLASS ROOT --space NAME --config configs/models/<stem>.yml`, settings in
+`configs/plate.yml` (`n_a: 8`, `n_b: 12`, `seed`). It reads the score table of the space and its
+known pairs, after checking the table against its report's `table_sha256`, and the positives at
+the score report's `p_width`, one row per flat pair.
+
+1. Every pair of the grid gets a **utility**: its percentile rank among the unlabeled pairs, 0 for
+   a known pair.
+2. One bottle per flat key (the first stereo key).
+3. **Model plate:** for every role-B bottle, the `n_a` role-A bottles that rank best with it, then
+   the `n_b` role-B bottles that rank best with those; the matrix with the largest summed utility
+   wins.
+4. **Random plate:** `n_a` and `n_b` bottles drawn uniformly with the seed.
+5. **Popularity plate:** every unlabeled pair is scored (positive pairs of its role-A compound
+   + 1) × (positive pairs of its role-B compound + 1), on flat keys; steps 1 to 3 are then applied
+   to that ranking. No model is involved. It is the control for "popular bottles work".
+6. Writes `private/plates/<class>/<space>/<stem>.parquet` (one row per well, three arms `model`,
+   `random`, `popular`; a known well keeps its place with its reason and no score) and a report
+   (per arm: wells, known wells, the model's mean and lowest percentile of the unlabeled wells;
+   `wells_shared` between the model plate and each of the other two; the hashes of the scores,
+   the known pairs, the positives and the table).
+
+Code: `score/plate.py` (`PlateConfig`, `load_plate_config`, `grid_pairs`, `utility_matrix`,
+`pick_model`, `pick_random`, `popularity_scores`, `plate_wells`, `arm_summary`). The counts behind the rule, and the
+finding that the model plate is made of the literature's most used bottles, are in ADR 065.
+
+### The read — a benchmark's outcomes, once (ADR 064, accepted 2026-12-06; not run)
+
+`scripts/benchmark_read.py NAME ROOT --config configs/models/<stem>.yml`. The benchmark's space
+has the benchmark's name. The settings are the `read` block of `configs/benchmarks/<name>.yml`:
+`condition_family`, `k` (96, one plate), `n_draws` (2,000), `seed`.
+
+1. Check that the score table is the one its report describes (`table_sha256`).
+2. From keys and the condition column only: the rows measured under the family, joined to the
+   score table on stereo keys, one row per flat pair. That is the **panel**. It gets its two
+   reference columns (`random`: the scores shuffled; `size_only`: the smaller pair first) and is
+   written to `private/evaluation/<name>/<stem>.parquet`.
+3. Only now is the `label` column opened. A flat pair keeps a label when every measured stereo row
+   of it has one and they agree.
+4. For the model and for both references: the pooled within-amine statistic with its pigeonhole
+   interval; the same over comparisons whose two acids share a heavy-atom decile; the positives in
+   the best `k`. Beside them, what `k` random pairs of the panel find.
+5. The report is `<stem>.report.json`. **If it or the panel exists the script refuses to run**:
+   that read was made.
+
+Code: `benchmarks/statistic.py` holds the statistics as pure functions (`group_wins`,
+`pooled_auc`, `pigeonhole_interval`, `within_amine`, `same_stratum`, `top_k_hits`, `random_hits`,
+`blind_panel`, `attach_labels`, `ReadRule`). It is the only step besides `scripts/benchmark.py`
+that opens an outcome column (ADR 061).
+
+### The production runs (2026-12-06, Reaction, jobs 509357 to 509365)
+
+| | amide, all | amide, HATU | BH, all | BH, Xantphos | Chemlex space, all | Chemlex space, HATU |
+|---|---:|---:|---:|---:|---:|---:|
+| P (flat pairs fitted) | 123,870 | 19,116 | 17,321 | 2,512 | 123,870 | 19,116 |
+| grid pairs | 256,905 | 256,905 | 216,290 | 216,290 | 49,864 | 49,864 |
+| known: in P / reported | 2,822 / 3,499 | 148 / 6,173 | 724 / 1,451 | 25 / 2,150 | 7 / 16 | 3 / 20 |
+| U (ranked) | 250,584 | 250,584 | 214,115 | 214,115 | 49,841 | 49,841 |
+| spies | 24,774 | 3,823 | 3,464 | 502 | 24,774 | 3,823 |
+| threshold | 0.208 | 0.096 | 0.079 | 0.005 | 0.615 | 0.415 |
+| U called reliably negative | 98.3 % | 99.8 % | 99.1 % | 99.0 % | 99.9 % | 99.9 % |
+| spies in the grid / recalled | 458 / 29.7 % | 24 / 8.3 % | 119 / 39.5 % | 4 / 50 % | 0 / – | 0 / – |
+| Spearman, score against pair size | −0.09 | −0.04 | −0.07 | −0.01 | −0.40 | −0.39 |
+
+Read with the section below: on every space the spy step removes almost nothing from U, and the
+spies that are made of the space's own bottles are mostly below the threshold. On the Chemlex space
+the score falls with molecular size (−0.40), which it does not on our shelf.
+
+### The two spy sources, and the three plates (2026-12-06, label-free; ADR 066, ADR 065)
+
+Jobs 509761 and 509762 (`pu_spy_grid.yml` on the space `library`), against the class-width runs of
+the table above; `scratch/spy_sources_20261206/compare.py`.
+
+| | amide, `all` | amide, `in_grid` | BH, `all` | BH, `in_grid` |
+|---|---:|---:|---:|---:|
+| spies | 24,774 | 463 | 3,464 | 129 |
+| threshold | 0.208 | 0.026 | 0.079 | 0.0046 |
+| U called reliably negative | 98.3 % | 31.5 % | 99.1 % | 62.6 % |
+| in-grid spies above the threshold | 29.7 % | 95.0 % | 39.5 % | 95.3 % |
+| Spearman between the two rankings | 0.947 | | 0.957 | |
+| best 96 pairs shared | 0 | | 64 | |
+| model plates: wells shared | 2 | | 36 | |
+
+The two sources agree on the shelf as a whole and disagree at the top, where the plate is picked.
+Luka chose `all` as the method on 2026-12-06 (ADR 066); `pu_spy_grid.yml` stays as the comparison. The three plates of every ranking: the model plate has
+no known well and a mean percentile of 0.992 to 0.999; the popularity plate has no known well and
+the model rates it 0.85 (amide) and 0.96 to 0.97 (BH); the random plate sits at 0.39 to 0.59. The
+model and popularity plates share no well except two on BH Xantphos.
+
+### What the first measurement says (2026-12-06, label-free)
+
+`scratch/jan_design_20261206/spy_on_grid.py`, jobs 508268 and 508269 on Reaction, the library as
+the space, `p_width: all`:
+
+| | amide | Buchwald-Hartwig |
+|---|---:|---:|
+| P | 128,382 | 17,668 |
+| grid pairs (stereo rows) | 256,905 | 216,290 |
+| grid pairs in P | 2,822 | 724 |
+| rank-AUC, spies over U | 0.993 | 0.995 |
+| share of U called reliably negative | 98.5 % | 98.6 % |
+| spies in the grid | 458 | 130 |
+| in-grid spies at or above the threshold | 29.7 % | 44.6 % |
+| Spearman, spy score against pair heavy atoms, within U | −0.13 | −0.10 |
+
+The spies are literature pairs and the grid is shelf molecules, and the classifier tells the two
+apart almost perfectly. So the threshold sits far above the grid: nearly all of U becomes a
+reliable negative, and most known positives made of shelf molecules would have been called negative
+too. In effect the final model is P against the whole grid. Inside the grid the score does not
+follow molecular size. This is reported, not fixed: the test is the plate (ADR 062 item 8).
+Drawing the spies only from the pairs in the grid would give a threshold in the right place for our
+shelf (40 % and 64 % of U), but the Chemlex grid holds 6 literature positives, so that rule cannot
+run on every space. `score.spy.pick_spies` is the one function to change if we decide otherwise.
 
 ## Question and setting
 
@@ -746,6 +1020,8 @@ protocol), so Chemlex is the right benchmark.
 
 ### Stage S — scores (agreed 2026-10-21)
 
+**Retired 2026-12-06 (ADR 063), all of it.** S2 as described here is gone too: there is one run, `scripts/score.py`, on a space. The live design is the first section of this file, "The model since 2026-12-06". Kept as the record of the October agreement; the code it names is in git at commit `b56d7e6`.
+
 **Retired 2026-12-05 for S1.** The baseline ladder S1 (B0 to B8) is deleted: `score/baselines.py`,
 `axes.py`, `similarity.py`, `pair_knn.py`, `scripts/score_baselines.py`,
 `configs/models/baselines_*.yml`, their tests and five count scripts. I took model comparison out of
@@ -953,6 +1229,8 @@ whole acids and whole amines by flat key (`uv run python scripts/counts/count_b2
 
 ### Stage U — the literature-built unlabeled space (agreed 2026-10-23)
 
+**Retired 2026-12-06 (ADR 063), all of it.** There is no literature-built unlabeled space, no sampler, no draw and no gate. U is the applicability space: the cross product of a space's substrates minus the pairs already reported (the first section of this file, "The model since 2026-12-06"). `positives/unlabeled.py`, `positives/unlabeled_config.py`, `scripts/unlabeled_literature.py`, `scripts/counts/count_u_probes.py` and the `unlabeled_literature*.yml` configs are deleted; the last commit that holds them is `b56d7e6`. The numbers below were measured when they were written and describe a space the model is no longer fitted on.
+
 **Retired 2026-12-05: the anchor ablation, and with it every sampling rule but one.**
 `size_stratified_both_sides` (the unanchored draw of ADR 017), the constants `BOTH_SIDES` and `MATCH`,
 `unlabeled_pairs`'s `match` choice and `_counter_pair`'s `unanchored` branch are deleted, as are
@@ -1075,6 +1353,8 @@ scored library pairs found in P and in U.)*
 
 ### Stage U at full scale (agreed with Luka 2026-11-27)
 
+**Retired 2026-12-06 (ADR 063)**, with the section above.
+
 **Corrected 2026-12-05.** There is one sampling rule: item 1 below is the whole sampler, and the
 anchor ablation is retired (see the head of "Stage U"). Every number in this section is as measured
 on 2026-11-27 and has not been re-run; the code that produces them is untouched.
@@ -1118,7 +1398,9 @@ table replaces them. The gate passes on all 8 seeds in both classes.
    amine side 0.25 heavy atoms larger on average, because the pairs removed are popular and small.
    It cannot be undone without putting known reactions back into U. The report carries per draw and
    role the size TV and the P and U size correlation; the guard was the size-only baseline of ADR 047
-   item 9 (**retired 2026-12-05 with G**, so nothing guards this item now).
+   item 9, whose surface went with control G on 2026-12-05. **ADR 062 replaces it**: the size-only
+   twin is fitted through the whole pipeline and the real model must beat it on in-grid positive
+   recovery by 5 percentile points, paired per pair, before the Chemlex read.
 5. **Names.** Gate and report keys are the class's role names (`acid`/`amine`,
    `electrophile`/`amine`), not hard-coded `acid`/`amine`.
 6. **The joint size probe stays a diagnostic outside the stage** (`scripts/counts/count_u_probes.py`).
@@ -1129,6 +1411,8 @@ table replaces them. The gate passes on all 8 seeds in both classes.
    for over 40 minutes). Measured per draw: about 100 s and 1 GB for amide, 5 s for BH.
 
 ### Stage S2 — the PU models (agreed 2026-10-23)
+
+**Retired 2026-12-06 (ADR 063) as a description of the code.** What survives is the method: the spy step, the pair model, `HistGradientBoostingClassifier` with `early_stopping: false`, out-of-fold spy scores, the `morgan_near` block. It runs once, against the space, in `score/spy.py` (the first section of this file, "The model since 2026-12-06"). `score/pu.py`, `pu_config.py`, `pu_fit.py`, `pu_audit.py` and `scripts/score_pu.py` are deleted.
 
 **Corrected 2026-12-05.** Live: the spy method, the pair model, `HistGradientBoostingClassifier`
 with `early_stopping: false`, out-of-fold spy scores, and **one fingerprint block, `morgan_near`**.
@@ -1208,6 +1492,8 @@ its pairs, both roles pooled). U was built to match P's marginals and the thresh
 match on purpose; how far it breaks it is the number a later reader will want.
 
 ### S2b — the final fit and the two arms (designed 2026-11-02, ADR 028, ADR 029)
+
+**Retired 2026-12-06 (ADR 063), all of it.** The final fit is step 8 of the one run (the first section of this file, "The model since 2026-12-06"). There are no draws, so nothing binds a second run to a first: the hash columns, `score/pu_scores.py`, `scripts/score_pu_scores.py` and the `pu_score_spy_*.yml` configs are deleted.
 
 **Corrected 2026-12-05: there is one arm.** `score/pu_config.py::ARM = "pair_hgb_spy"`, the spy arm.
 The naive arm (ADR 016 item 2) is **retired**: it fitted P against all of U, to show what the spy cut
@@ -1387,6 +1673,8 @@ that must contain no descriptor column, and an input carrying one, which must ra
 recall equal to 0.95 under the written tie rule; two runs identical.
 
 ### Stage S at full scale, and stage E (agreed with Luka 2026-11-30, ADR 051)
+
+**Retired 2026-12-06 (ADR 063), all of it.** The space is fitted as U, not only scored; there are no draws to average, so `score/mean_rank.py`, `score/sets.py`, `score/bound.py` and `scripts/score_mean_rank.py` are deleted. The stage F check of item 14 (ADR 056) is the one part that lives on, in `scripts/score.py::check_feature_table`. The sentence below that the model "must beat" a size-only twin was already withdrawn by ADR 062 item 8: a control that fires does not change the design, the plate is the test.
 
 **Corrected 2026-12-05.** Stage E is **retired entirely**: `src/platepu/evaluate/` (7 modules),
 `scripts/evaluate.py`, `configs/evaluate.yml` and 7 test files are deleted. It was the only reader of a

@@ -1,7 +1,7 @@
 # 051 — Stage S at full scale: the plate is scored, draws are averaged by rank, a fitted size control must be beaten
 
 - **Status:** Accepted, 2026-11-30 by Luka, **before any stage S validation read at full scale**
-- **Superseded by:** 054 in part (item 3, the fitted size control G, removed 2026-12-05) and 056 (stage S now checks the stage F table against today's schema before the hashes are stamped)
+- **Superseded by:** 054 in part (item 3, the fitted size control G, removed 2026-12-05) and 056 (stage S now checks the stage F table against today's schema before the hashes are stamped), then 063 in part (items 1, 2 and 6: the space is fitted as U, and there are no draws to average)
 - **Supersedes:** 011, 021 and 031 in part. Wherever they name `count_b2_vs_b3.py`,
   `count_baseline_aucs.py` or `count_pu_aucs.py` as a script published in the repository, the script
   is now published at commit `dccab9c`. Their numbers and commands stand at that commit. ADR 031 item 6

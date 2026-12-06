@@ -5,6 +5,229 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-06 (late) — The method is fixed: spies from all of P
+
+**Context.** I showed Luka the comparison of the two spy sources (entry below) and recommended
+`all` as the method with a second amide plate from `in_grid`. **Done.** Luka chose `all` alone, no
+second plate. ADR 066 is Accepted with that decision; `pu_spy_grid.yml` stays as the recorded
+comparison and picks nothing that is run. **Result.** The method is `pu_spy.yml`,
+`pu_spy_hatu.yml` and `pu_spy_xantphos.yml` as they stand; three plates per class (model, random,
+popularity), 288 reactions. **Interpretation.** With `all` the spy step calls 98 to 99.9 % of a
+space negative, so the model is in effect P against the whole space; that is what Chemlex and the
+plate now test, and the paper has to say so. **Next.** The one Chemlex read (ADR 064), not yet
+run; then the plate rule to Jan.
+
+---
+
+## 2026-12-06 (evening) — Two spy sources side by side, and a third plate that uses no model
+
+**Context.** The first runs of the morning showed two shortcuts: the spy step called 98 to 99.9 % of
+the shelf reliably negative because a spy is a literature pair and the shelf is not, and the model
+plate was made of the bottles the literature uses most. I put three proposals to Luka and he agreed
+to all of them: compute the spies both ways and compare; add a plate picked by popularity alone;
+and read Chemlex once, by the rule of ADR 064, only after the method is frozen.
+
+**Done.**
+- `spy_source` is a required key of a model config, `all` or `in_grid` (`score/config.py`,
+  `score/spy.py`); `configs/models/pu_spy_grid.yml` is the class-width model with `in_grid`.
+  Stage S and the plate step on the space `library`: jobs 509761 (amide) and 509762 (BH).
+- The plate step writes three arms. I first coded the popularity plate as the 8 and 12 most used
+  bottles, built it on all six rankings, and it was not a usable control: 35 to 81 of its 96 wells
+  were pairs already known. I replaced it: popularity is a score, (uses of the role-A compound + 1)
+  × (uses of the role-B compound + 1), and the plate is picked from that ranking by the model
+  plate's own rule, which gives a known pair no value
+  (`scratch/spy_sources_20261206/popular_matrix.py` counted it first). The two earlier sets of
+  plate files are kept on Reaction beside the new ones with the suffixes `.twoarms-20261206` and
+  `.topbottles-20261206`.
+- ADR 064 and ADR 065 are Accepted; ADR 066 (the spy source) is Proposed.
+
+**Result.** `scratch/spy_sources_20261206/compare.py ROOT CLASS STEM…` on Reaction, logs
+`logs/jan_20261206/compare_{amide,bh}.log`. No outcome of any benchmark was read.
+
+| | amide, `all` | amide, `in_grid` | BH, `all` | BH, `in_grid` |
+|---|---:|---:|---:|---:|
+| spies | 24,774 | 463 | 3,464 | 129 |
+| U called reliably negative | 98.3 % | 31.5 % | 99.1 % | 62.6 % |
+| in-grid spies above the threshold | 29.7 % | 95.0 % | 39.5 % | 95.3 % |
+| Spearman between the two rankings | 0.947 | | 0.957 | |
+| best 96 pairs shared | 0 | | 64 | |
+| model plates: wells shared, of 96 | 2 | | 36 | |
+
+| plate (median positive pairs per bottle, role A / role B) | model | popularity | random |
+|---|---|---|---|
+| amide, class width | 35 / 61 | 124 / 238 | 2 / 5 |
+| amide, HATU | 16 / 2 | 29 / 40 | 0 / 0 |
+| BH, class width | 4 / 66 | 44 / 32 | 0 / 0 |
+| BH, Xantphos | 2 / 0 | 11 / 5 | 0 / 0 |
+
+The model gives its own plate a mean percentile of 0.992 to 0.999, the popularity plate 0.85
+(amide) and 0.96 to 0.97 (BH), the random plate 0.39 to 0.59. No plate holds a known well. The
+model and popularity plates share no well, except two on BH Xantphos.
+
+**Interpretation.** With spies from the shelf the threshold does what it is meant to: 95 % of the
+known shelf positives are above it, and a third (amide) to two thirds (BH) of the shelf is used as
+negatives instead of nearly all of it. The ranking of the shelf as a whole hardly moves (0.95), but
+its top does, and the top is all a plate sees: the two amide model plates share 2 wells. Nothing
+label-free can say which top is better. `in_grid` cannot be the only source today: at the HATU and
+Xantphos widths it would rest on 29 and 5 spies, and the Chemlex grid holds no positive at all, so
+the rehearsal can only ever test `all`. My first popularity plate was wrong, and I only saw it
+because the report counts known wells. On BH the model rates the popularity plate almost as high as
+its own, so I expect the two to hit about equally there; for amides the model's choice is clearly
+not the popular bottles (its acids are larger, 17.6 against 7.6 heavy atoms).
+
+**Next.** Luka chooses the spy source (ADR 066), or we ask Jan whether a model plate per source is
+worth 96 more wells per class. Then the method is frozen and Chemlex is read once (ADR 064). Three
+plates are 288 reactions per class; Jan has not seen the plate rule. Still open from this morning:
+the stale folders of deleted stages on Reaction, and `git_commit` in cluster reports.
+
+---
+
+## 2026-12-06 — U becomes the applicability space: the rebuild after stage 7a, the first runs, and what they show
+
+**Context.** On 2026-12-05 Jan sent four steps (quoted in ADR 063): P from the literature, U as our
+applicability space (the cross product of the reactants in our inventory), a PU model on that, and a test
+that compares the hit rate of a random plate with a model-picked plate, both picked from U. That is simpler
+than what I had built. I decided today:
+- to rebuild everything after stage 7a on these four steps;
+- to keep Chemlex as the amide test, with care for its conditions;
+- to allow Chemlex structures as U, never its outcomes (this replaces one sentence of ADR 047 item 2);
+- that the method must stay robust for more inventories and more reaction classes.
+
+**Nothing is committed and nothing is staged. No benchmark outcome was read today.** Every number below
+comes from keys, from the model's own scores, or from literature rows. ADR 063, 064 and 065 are written;
+064 and 065 are Proposed.
+
+**Done.**
+
+*Code removed.* 33 files, about 10,000 lines: the literature-built U, its sampler, the eight draws, the
+gate, the draw weights, S2a/S2b/S2c and the mean rank. The list is in ADR 063.
+
+*Code added.*
+- A "space" is an input: `private/spaces/<class>/<space>.parquet`. `scripts/library.py --space` writes one
+  from an inventory. `scripts/benchmark.py` writes a benchmark's structures as a space.
+- `scripts/features.py --space`.
+- `scripts/score.py`: one run does the spies, the out-of-fold scores, the threshold and the final fit.
+  Modules `src/platepu/score/{config,fit,pairs,spy,plate}.py`.
+- `scripts/plate.py` with `configs/plate.yml`: a model plate and a random plate.
+- `src/platepu/benchmarks/statistic.py`, `scripts/benchmark_read.py` and the `read` block of
+  `configs/benchmarks/chemlex.yml`. **Written, not run.**
+
+*Review.* An independent Codex review found three blockers. All three are fixed today.
+1. A benchmark could be named in `--sources` of stage 7a, and its conversions would enter P as yields. Now refused.
+2. A reported table from another stage 7a run would let known pairs into U. Now every positive pair must be in
+   the reported table. Counted on Reaction with `scratch/jan_design_20261206/invariants.py`:
+
+| | flat positive pairs missing from reported | null key |
+|---|---:|---:|
+| amide (123,870 pairs) | 0 | none |
+| Buchwald–Hartwig (17,321 pairs) | 0 | none |
+
+3. Stale fingerprints under a current space name. Now the stage F report carries the sha256 of its positives,
+   its space and the class config, and stage S compares them.
+
+Also fixed: a fold fitted on one class is refused; the spy count no longer loses one to float rounding; the
+licence stamp is taken before the flat de-duplication; the score report carries `table_sha256`.
+
+*Limitation, said plainly.* Two Claude review and design agents failed on an API rate limit. The code review
+and the plate design each rest on one independent opinion (Codex) plus mine.
+
+*Cluster* (Reaction, GPU partition; code rsynced one way). Reports carry `git_commit 2e28d43-dirty`, because
+rsync does not carry `.git`. That is a known gap in provenance.
+- Spaces on the shelf: jobs 508612 (amide) and 508613 (BH) of `scripts/library.py --space library`.
+- Chemlex space: built on the Mac with `scripts/benchmark.py` in `Datasets/dev/chemlex_space_20261206` and
+  copied to the cluster. The label table is byte-identical to the one of 2026-11-27, sha256 `3ad23646…`.
+- First score runs, jobs 508616 to 508619: **cancelled after 78 minutes.** Four jobs on one 96-core node each
+  opened 96 threads on 16 to 24 cores. Rerun with `OMP_NUM_THREADS` set, jobs 509357 to 509365: 2 to 10
+  minutes each. The morning's first-run outputs were moved aside with the suffix `run1-20261206`, not deleted.
+
+**Result.**
+
+*The spaces* (jobs 508612, 508613 and the Mac run above):
+
+| space | role A | role B | note |
+|---|---:|---:|---|
+| amide, our shelf | 495 acids | 519 amines | 61 containers refused as `test_substrate` |
+| BH, our shelf | 503 electrophiles | 430 amines | |
+| Chemlex, stereo keys | 271 acids | 184 amines | |
+| Chemlex, flat keys | 259 acids | 180 amines | one acid rejected, `not_single_site` |
+
+*The production runs* (`scripts/score.py CLASS ROOT --space NAME --config configs/models/<stem>.yml`,
+Reaction, jobs 509357 to 509365):
+
+| | amide, all | amide, HATU | BH, all | BH, Xantphos | Chemlex space, all | Chemlex space, HATU |
+|---|---:|---:|---:|---:|---:|---:|
+| P (flat pairs fitted) | 123,870 | 19,116 | 17,321 | 2,512 | 123,870 | 19,116 |
+| grid pairs | 256,905 | 256,905 | 216,290 | 216,290 | 49,864 | 49,864 |
+| known: in P / reported | 2,822 / 3,499 | 148 / 6,173 | 724 / 1,451 | 25 / 2,150 | 7 / 16 | 3 / 20 |
+| U (ranked) | 250,584 | 250,584 | 214,115 | 214,115 | 49,841 | 49,841 |
+| spies | 24,774 | 3,823 | 3,464 | 502 | 24,774 | 3,823 |
+| threshold | 0.208 | 0.096 | 0.079 | 0.005 | 0.615 | 0.415 |
+| U called reliably negative | 98.3 % | 99.8 % | 99.1 % | 99.0 % | 99.9 % | 99.9 % |
+| spies in the grid / recalled | 458 / 29.7 % | 24 / 8.3 % | 119 / 39.5 % | 4 / 50 % | 0 / – | 0 / – |
+| Spearman, score against pair size | −0.09 | −0.04 | −0.07 | −0.01 | −0.40 | −0.39 |
+
+*The plate rule* (`scratch/plate_20261206/plate_rules.py`, Reaction, label-free; ADR 065). Mean percentile rank
+of the plate among the unlabeled pairs, 1 is best:
+
+| rule | amide, HATU | BH, all | BH, Xantphos |
+|---|---|---|---|
+| the best 96 pairs (not a plate) | 96 acids × 3 amines | 68 × 3 | 56 × 42 |
+| best 8 and best 12 by mean score | 0.980, 1 known well | 0.806, 18 known | 0.910, 8 known |
+| **one pass from every role-B bottle** | **0.9957, 0 known** | **0.9933, 0** | **0.9958, 0** |
+| iterate to a fixed point | 0.9957 | 0.9935 | 0.9961 |
+| 1,000 random plates, mean (central 95 %) | 0.50 (0.33–0.66) | 0.50 (0.32–0.67) | 0.50 (0.31–0.68) |
+
+*What the plates hold* (`scratch/plate_20261206/look.py`), median literature rows per bottle:
+
+| | model plate | random plate |
+|---|---|---|
+| amide, HATU: per acid / per amine | 84 / 26 | 2 / 8 |
+| amide, class width | 38 / 70 | 2 / 8 |
+| BH, class width: per halide / per amine | 4 / 70 | 0 / 1 |
+| BH, Xantphos | 16 / 12 | 0 / 1 |
+| bottles never seen in P, of 20 (amide HATU) | 1 | 5 |
+
+*The Chemlex panel, label-free* (`scratch/jan_design_20261206/chemlex_panel.py`, Reaction, on the rankings of jobs
+509364 and 509365, identical to the morning's first ranking; keys and the condition column only):
+
+| | |
+|---|---:|
+| Chemlex reactions | 8,883 |
+| measured with HATU, DIPEA, DMF and nothing else | 6,312 |
+| … ranked by the model (in U) | 6,279 |
+| … a pair already reported (left U) | 3 |
+| … a substrate not in the space (one acid) | 30 |
+| flat pairs in the panel | 6,231 |
+| measured acids per amine: least / median / most | 2 / 26.5 / 108 |
+| median percentile of the panel in the ranking of the grid | 0.48 |
+
+**Interpretation.** These are negative or cautionary results and I record them as such.
+- (a) The spy step removes almost nothing from U on any space: 98.3 to 99.9 % of U is called reliably
+  negative. The spies made of our own bottles are mostly below the threshold (in-grid recall 8 to 50 %). A
+  literature pair and a shelf pair are told apart almost perfectly, so the threshold sits above the shelf. In
+  effect the method is P against the whole grid.
+- (b) The model plate is made of the literature's most used bottles: a median of 84 literature rows per acid
+  against 2 on the random plate (amide HATU). A higher hit rate on it could mean only that popular building
+  blocks couple well. A random plate is not a sufficient control.
+- (c) On the Chemlex space the score falls with size (Spearman −0.40). On our shelf it does not (−0.04 to
+  −0.09). The Chemlex rehearsal and our shelf do not behave alike, so the rehearsal tests the procedure and
+  not the model that ranks our shelf.
+- (d) The Chemlex measured pairs sit in the middle of the model's ranking (median percentile 0.48). A gain
+  among them would say the score orders the pairs chemists chose to try, not that the model's own favourites
+  would work.
+- The plate rule itself works: one pass from every role-B bottle reaches 0.99 mean rank with no known well.
+  Picking by mean score fails because the best means belong to bottles whose pairs are already reported.
+
+**Next.** Open, for Luka and Jan. Nothing is frozen, nothing is committed, the Chemlex outcomes are unread.
+1. The spy source: all of P, in-grid only, or none (ADR 063 finding 2). It changes the amide top 96 from
+   "every acid with two amines" to 16 acids × 49 amines. It goes to Jan before any plate is frozen.
+2. A popularity-matched control plate (ADR 065), second after the spy source.
+3. Accept or change ADR 064 (primary width HATU) before the one Chemlex read.
+4. Carry-overs: move the stale cluster folders of the deleted stages aside with a dated suffix; fix the
+   `git_commit` provenance on the cluster (the `-dirty` stamp).
+
+---
+
 ## 2026-12-05 — Second entry of the day: the review's BLOCKER, the retired lane, and the three holes closed in code
 
 **Context.** This is the evening's second piece of work, after the two reviews of the pruning diff came back.

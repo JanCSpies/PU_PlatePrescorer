@@ -2,7 +2,9 @@
 
 - **Status:** Accepted, 2026-12-05
 - **Supersedes:** the wording of CLAUDE.md §11 ("Agents never read the Chemlex test side") and
-  ADR 046's reading of it, by saying precisely what is forbidden. · **Superseded by:** —
+  ADR 046's reading of it, by saying precisely what is forbidden. · **Superseded by:** 063 in part
+  (the "only function" sentence of item 4: `scripts/benchmark.py` also writes the benchmark's
+  structures as a space, and the stages after it read that table)
 
 ## Context
 
