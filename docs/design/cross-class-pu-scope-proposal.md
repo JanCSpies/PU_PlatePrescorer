@@ -1,5 +1,9 @@
 # Cross-class PU plate enrichment: scope and cleanup proposal
 
+> **Not part of the current pipeline.** ADR 054 (2026-12-05) pruned the project to data preparation,
+> the spy method and the inventory transfer; the current design is `docs/design/modeling.md`.
+> This file is kept as a record of the November 2026 work and is not maintained.
+
 Date: 2026-11-12. Status: **proposal, not an adopted protocol or measured result**.
 
 ## 1. One task

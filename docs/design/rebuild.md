@@ -1,6 +1,6 @@
 # Rebuild plan — one pipeline for every source and reaction class
 
-Status: draft · 2026-10-01 · restructured 2026-10-09 (ADR 002)
+Status: live plan · written 2026-10-01 · restructured 2026-10-09 (ADR 002) · stages 1 to 7 and the plate step built by 2026-12-06
 
 ## Goal
 
@@ -59,7 +59,7 @@ sources are ORD/ORDerly, USPTO, CHORISO, CJHIF and NiCOlit, and the licensed one
 | 4 clean | rxnutils, `scripts/clean.py` | `clean.yml` | `4_clean` |
 | 5 classify | `classify/engine.py`, `scripts/classify.py` | `classes/<class>.yml` | `5_classified` |
 | 6 standardise | `standardise/molecule.py`, `scripts/standardise.py` | `standardise.yml` | `6_standardised` |
-| 7 positives | `positives/build.py`, `scripts/positives.py` | `classes/<class>.yml` | `derived/positives/` (+ `private/`) |
+| 7 positives | `positives/build.py`, `scripts/positives.py` | `classes/<class>.yml` | `derived/positives/<class>/` |
 | 7 benchmark | `benchmarks/labels.py`, `scripts/benchmark.py` (Chemlex only) | `benchmarks/chemlex.yml` | `derived/private/benchmarks/<name>/` (ADR 009), and its structures as a space |
 | space | `library/inventory.py`, `library/pairs.py`, `scripts/library.py --space NAME` | `classes/<class>.yml`, `standardise.yml` | `derived/private/spaces/<class>/<space>.parquet` |
 | F features | `features/`, `scripts/features.py --space NAME` | `features.yml` | `derived/private/features/<class>/<space>.parquet` |
@@ -69,8 +69,8 @@ Everything after stage 7 is described in `docs/design/modeling.md`, in its first
 **space** is the unit that makes the method portable: a second inventory or a new reaction class is
 a new table under `private/spaces/`, and no stage changes (ADR 063).
 
-`scripts/run_pipeline.py --source X --paths configs/paths/<machine>.yml` runs stages 1–6 for one
-source; mapping misses are written as shards for the cluster. Paths come from arguments or
+There is no driver script: each stage is its own command (`scripts/<stage>.py`, and the `.slurm`
+files for mapping, cleaning, classifying and standardising on the cluster). Paths come from arguments or
 `configs/paths/{local,cluster}.yml` (data roots, output root, RXNMapper interpreter); never from code.
 
 ## Stage 1 — ingest
@@ -286,8 +286,9 @@ limit; codex found it, `free -g` alone shows 460 GB). Hence:
 stages 3, 4 and 5 (and 6) run once per `rsmi_hash` in one table for all sources
 (`reactions/3_mapped`, `reactions/4_clean`, `reactions/5_classified`, `reactions/6_standardised`),
 with no `record_id` or `licence`. Stage 7a joins back to records through `<source>/2_rsmi`
-(`record_id → rsmi_hash`) and `<source>/1_records` (yield, year, source, licence). Benchmarks keep
-the per-source layout below. The sections below describe the functions, which both layouts call.
+(`record_id → rsmi_hash`) and `<source>/1_records` (yield, year, source, licence). This is the only
+layout: until 2026-12-06 a benchmark could run stages 3–6 per source (`<source>/3_mapped.parquet` …),
+which was removed with its one consumer (Stage 7b).
 
 - `rxnutils/data/mapping.py` (rxnmapper 0.4.3) is called directly with the RXNMapper environment's
   Python (3.12, torch, transformers, `setuptools<81`, rxnutils installed without dependencies), so its
@@ -331,7 +332,13 @@ tokens. Measured: 271 reactions/s on one A40 at batch 64, model load about 10–
    distinct hash of the sources, read part by part from the cache with Arrow (no Python dict).
    Failed mappings go to `reactions/3_mapped.rejected.parquet` with `record_id = rsmi_hash`,
    reason `mapping_failed`. A hash missing from the cache stops the run; a hash cached twice stops
-   it too. The per-source mode (`mapped.py SOURCE`) stays for benchmarks.
+   it too. `--reactions` is required; the per-source mode (`mapped.py SOURCE`) was removed on
+   2026-12-06.
+6. **A killed shard task is finished by its retry** (2026-12-06). `map_shard.py` renames the part
+   into place and then removes the shard; a task killed in between left both, the retry refused
+   ("already holds mappings") and `map_missing.py` refused too ("already queued"). The retry now
+   compares hashes before starting the mapper: the part holds exactly the shard's reactions → remove
+   the shard and stop; it holds other reactions → refuse, as before.
 
 ## Stage 4 — clean (rxnutils)
 
@@ -350,9 +357,9 @@ core-hours for 10.68 M; peak RSS about 0.5 GB per 20k rows. USPTO rejects 4.5 % 
 jobs pending), so many small tasks fill the gaps better than one large job.
 1. Input `reactions/3_mapped.parquet` (ADR 043); it holds no failed mapping, so a null
    `mapped_rsmi` stops the run (ValueError) instead of becoming a new reason.
-2. `clean_table(mapped, pipeline, ids=...)`: `ids` are the identity columns kept, the first is the
-   reject key. Benchmarks keep `("record_id", "licence", "rsmi_hash")`; the literature passes
-   `("rsmi_hash",)`, so its rejects have `record_id = rsmi_hash`, as in stage 3.
+2. `clean_table(mapped, pipeline)` keeps `rsmi_hash` and the computed columns (`CLEAN_SCHEMA`); its
+   rejects have `record_id = rsmi_hash`, as in stage 3. (The `ids=` parameter, which let a benchmark
+   keep `record_id` and `licence`, went with the per-source layout on 2026-12-06.)
 3. `scripts/clean.py --reactions ROOT --task I [--rows 100000]`: one SLURM array task cleans rows
    `[I·rows, (I+1)·rows)` of `3_mapped`, read in batches of 20,000 (one progress line each), with
    rxnutils' `global_apply.max_workers = 1` (its default, swifter, would spread over the node). It
@@ -379,7 +386,7 @@ jobs pending), so many small tasks fill the gaps better than one large job.
 - **Pilot (2026-11-19, 200k USPTO rows, old code):** 2 tasks of 100k, 26 and 29 minutes, 0.38 and
   0.46 GB; kept 96,317 and 96,348, `no_product` 3,615 and 3,480, `no_reactant` 67 and 47, `no_cgr`
   1 and 1. The new code was then run end to end on 4,000 rows (lock, sbatch task, `--check`).
-- Not coded (no case in the data): a zero-row `3_mapped`; an empty per-source input; a config
+- Not coded (no case in the data): a zero-row `3_mapped`; a config
   edited while a task runs (only I change configs; its hash is read after parsing).
 
 `cgr_dynamic_bonds` counts bonds formed + broken (not bond-order or charge changes). Verified
@@ -427,9 +434,9 @@ intact fields through stages 3 and 4 (`scratch/phaseC_counts_20261123/dative_aud
    preceded by `-`, and raises ValueError unless there are exactly three fields. Every
    `split(">")` in `src/` calls it. Dative rows are kept: expected to add 586 BH, 9 amide, 3,534
    `no_formed_bond` and 12,040 `no_class` (sum 16,169).
-2. **Identity columns.** `classify_table(cleaned, rules, ids=...)` follows `clean_table`: benchmarks
-   keep `("record_id", "licence")`, the literature passes `("rsmi_hash",)` and its rejects have
-   `record_id = rsmi_hash`.
+2. **Identity columns.** `classify_table(cleaned, rules)` follows `clean_table`: the row is keyed by
+   `rsmi_hash` (`CLASSIFIED_SCHEMA`) and its rejects have `record_id = rsmi_hash`. (No `ids=`
+   parameter since 2026-12-06.)
 3. **BH graph check is recorded here and applied in stage 7.** A class YAML may set
    `exact_product_check: true` (BH). The check moves from `standardise/bh.py` to `classify/`, since
    imports point one way, and its behaviour does not change. New column `graph_status`:
@@ -517,6 +524,8 @@ or solvents at all, 11 only HCl); null means a reagent could not be read.
 **BH through stage 6 (agreed 2026-11-17).** `scripts/standardise.py` picks the standardiser from the
 class YAML's `std_version` (`bh-mol-v2` → `standardise/bh.py`, ADR 045), so BH positives from the new
 adapters reach 7a through the same pipeline; the narrow `bh_run.py` flow was retired on 2026-12-04.
+`bh-mol-v2` is the only BH policy: the `bh-mol-v1` branch, which no config asked for, was deleted on
+2026-12-06, and a class YAML naming it is refused like any unknown `std_version`.
 
 ### Stage 6 at full scale (agreed with Luka 2026-11-24)
 
@@ -600,13 +609,15 @@ condition family:
    first year, max yield) — this removes CJHIF's re-merged CHORISO/ORD/USPTO rows;
 4. leakage counts against the class's test benchmark, if it has one (ADR 010): a substrate's `key_flat`
    in the benchmark, and the pair in the benchmark (Chemlex `both_unseen` is defined by substrates).
-   **Live rule since 2026-12-05.** `--benchmark-labels` is required for a class that has a test set
-   and refused for one that has none. Which classes have one is read from `configs/benchmarks/*.yml`
+   **Live rule since 2026-12-06.** Stage 7a finds the class's test benchmark by name and reads its
+   key table itself (flat keys and `std_version` only; another `std_version` is refused); the
+   `--benchmark-labels` flag is gone, because a table passed by hand could be any table. Which
+   classes have one is read from `configs/benchmarks/*.yml`
    (`class` and `split: test`) by `io.class_test_benchmarks`, not from the operator's word. That
    function refuses an answer it cannot derive -- no `configs/benchmarks/` folder, no YAML in it, or
    a config without a `class` or a `split` key -- because an empty list is acted on by two stages.
    Today amide has one (Chemlex) and BH has none. A class with no test set reports
-   `benchmark_labels: []` and **no leakage count at all**: a 0 would read as "checked, none found".
+   `test_benchmarks: []` and **no leakage count at all**: a 0 would read as "checked, none found".
    `count_leakage(pairs, benchmark=None)` returns `{}`; an empty table that *was* given still raises;
 5. report which substrates the filters remove (e.g. share of acids with a second amide before and after),
    so a systematic loss is visible.
@@ -639,7 +650,12 @@ differ from the list above, these points supersede it.
    sources are read in one call; no `PRIVATE_SOURCES` split (ADR 040). **The run stops** when a
    source named in `reactions/3_mapped.report.json` is not given (ORDerly joins on top: stage 3 did
    not map it, its records share USPTO's reactions), when a stage-6 reaction has no record, and when
-   a `2_rsmi` record has no `1_records` row: each would lower counts silently.
+   a `2_rsmi` record has no `1_records` row: each would lower counts silently. Since 2026-12-06 it
+   also stops when stage 6 is incomplete: `6_standardised.report.json` (written by
+   `standardise.py --check`) lists the parts it approved under `parts`, and the folder must hold
+   exactly those, so a missing part is an error naming the part and not fewer positives. A report
+   written before that date has no list; run the check again. The join lives in
+   `positives/join.py`.
 2. **Filters, first failing reason per match row × record, in this order:**
    `excluded_doi` first (point 4: a record from a test paper is out entirely, so it can never count
    as a known negative or in `n_below_min`; moved first after review, 2026-11-27, which changes no
@@ -731,8 +747,15 @@ conflicting pairs one replicate is exactly 0 %):
 
 Roles come from the benchmark's columns; the class is checked with `fits_roles` (role SMARTS on the
 given molecules); molecules go through the same `standardize()`; a reaction is (substrate keys,
-condition). The mapping is a check only (`n_mapped_in_class`). Splits listed in `reaction_splits` must
+condition). Splits listed in `reaction_splits` must
 agree across a reaction's measurements; if they do not, the split is None and `split_conflict` is set.
+
+**2026-12-06: the mapping cross-check on Chemlex was removed.** It was one count
+(`n_mapped_in_class`, and `reactions_not_all_mapped_in_class` in the report) of how many measurements
+the atom mapping also put in the class; nobody acted on it, and it was the only consumer of a second,
+per-source way to run stages 3–6, which is deleted with it. Stage 7b now needs stage 1 of the
+benchmark only, and the label table has one column fewer. `benchmark.py` also lost `--config`: it
+reads `configs/benchmarks/<name>.yml` like every other reader and refuses a file whose `name` differs.
 
 Verified 2026-10-09 on the full Chemlex: the old HATU check (all N-nucleophiles) gives the same 8,454
 rows and 28.3 % positive; reactions 7,898 instead of 7,923 because two amines written as two SMILES of
@@ -983,7 +1006,7 @@ entry; commit only when Luka asks.
 | 6 | `standardise/molecule.py`, `standardise/table.py`, `scripts/standardise.py` | done 2026-10-09 (1,376 reproduced; exploration scripts deleted) |
 | 7 | `benchmarks/labels.py`, `benchmarks/measurements.py`, `configs/benchmarks/chemlex.yml`, `scripts/benchmark.py` | done 2026-10-09 (8,735 / 28.1 %; old check 8,454 rows / 28.3 % reproduced; old script deleted) |
 | 8 | `positives/`, `io.write_table`, leakage counts | done for open sources 2026-10-09 (full ORDerly: 28,158 pairs, 1,177 HATU_DIPEA_DMF); the private run waits for Pistachio |
-| 9 | adapters uspto, choriso, journals (`read_journals`; journals retired 2026-12-05), pistachio; `yield_from_text`; `run_pipeline.py`; `configs/paths/cluster.yml`; sharded GPU mapping; BH via stage 6 | each adapter verified on a sample and its count; the positives per class compared with a re-runnable scratch count by InChIKey pair, every scratch-only pair with an `src` reject reason; grid of 20 scratch-only and 20 src-only pairs per class checked by hand |
+| 9 | adapters uspto, choriso, journals (`read_journals`; journals retired 2026-12-05), pistachio; `yield_from_text`; `configs/paths/cluster.yml`; sharded GPU mapping; BH via stage 6 | each adapter verified on a sample and its count; the positives per class compared with a re-runnable scratch count by InChIKey pair, every scratch-only pair with an `src` reject reason; grid of 20 scratch-only and 20 src-only pairs per class checked by hand |
 | 10 | **Retired 2026-12-05** (BH has no test set; `excluded_dois` gone). Was: bh-hte-ood adapter (JnJ25 only, ADR 041) + `configs/benchmarks/bh_hte.yml` + `classes/buchwald_hartwig.yml` | structure count first (no outcomes); replicate rule; authors' 10 % label; main test and both-substrates-unseen subset; training reactions of the eight source papers removed by DOI; overlap by InChIKey at substrate, pair and reaction level (HiTEA is no longer a separate test) |
 
 **Still to come (2026-12-05; not done, not described as done).**

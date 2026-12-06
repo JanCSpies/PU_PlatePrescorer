@@ -1,5 +1,9 @@
 # Fixed-amine supervised acid transfer
 
+> **Not part of the current pipeline.** ADR 054 (2026-12-05) pruned the project to data preparation,
+> the spy method and the inventory transfer; the current design is `docs/design/modeling.md`.
+> This file is kept as a record of the November 2026 work and is not maintained.
+
 2026-11-11. User approved execution with ChatGPT and Claude. This authorizes
 implementation and synthetic verification, not invented laboratory observations.
 The selected PAYN pilot and historical decisions remain unchanged. No Chemlex,

@@ -1,5 +1,9 @@
 # Prospective analysis of the selected 12-amine × 8-acid matrix
 
+> **Not part of the current pipeline.** ADR 054 (2026-12-05) pruned the project to data preparation,
+> the spy method and the inventory transfer; the current design is `docs/design/modeling.md`.
+> This file is kept as a record of the November 2026 work and is not maintained.
+
 2026-11-11. User accepted the next-step plan. Analysis draft; laboratory protocol
 and final physical stock eligibility remain unresolved. This supplements
 `payn-matrix-pilot.md`, preserving its selected matrix and model recipe.

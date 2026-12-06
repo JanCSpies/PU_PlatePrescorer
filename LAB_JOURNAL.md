@@ -5,6 +5,103 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-06 (audit, second round) — The decisions Luka left to me, carried out
+
+**Context.** After the first round (entry below) Luka told me to do everything by my own
+recommendations, with one condition: nothing over-engineered, and a newcomer must be able to find
+their way through the code and change it. I split the work into two halves that share no file,
+literature to positives and shelf to plates, and checked each against the outputs of the code
+before it.
+
+**Done.**
+- **Deleted.** The per-source mode of stages 3 to 6: only Chemlex used it, for one count
+  (`n_mapped_in_class`) that nothing acted on; the count and its column are gone with it. The
+  `bh-mol-v1` standardiser branch, which no config could reach. A second copy of the canonical
+  SMILES function. `scripts/benchmark.py --config`. Net, the scripts and `src/` lost more lines
+  than they gained.
+- **Made plain.** Every `main` now reads as arguments, load, check, compute, write, and none is
+  longer than 50 lines (`score.py` was 86, `library.py` 68, `benchmark_read.py` 66, `plate.py`
+  61, `positives.py` 65). The pair-key column lists are defined once (`library/pairs.py`:
+  `STEREO_KEYS`, `FLAT_KEYS`, `PAIR_KEYS`); `library_pairs` is `space_grid`,
+  `score.plate.grid_pairs` is `pair_utilities`. `benchmarks/statistic.py` opens no file again;
+  the read's settings are in `benchmarks/config.py`. The stage 6 to records join moved to
+  `positives/join.py`, so `scripts/positives.py` is 193 lines.
+- **Three small refusals.** Stage 7a refuses a stage 6 whose parts are not exactly the ones its
+  check report names (a missing part used to mean fewer positives, silently). A mapping shard
+  whose part is already complete is removed without calling the mapper (an interrupted retry
+  used to wedge). The read refuses a score table that repeats a pair.
+- **Left as they are, on purpose.** The Chemlex author-split columns; the two fingerprint count
+  scripts (step 14 of the plan is still open); `configs/` read relative to the working folder (a
+  `--configs` argument on every script would be an option nobody needs); Chemlex conversions
+  still pass through the general ingest as `yield_pct`, which stage 7a can no longer read because
+  it accepts literature sources only.
+
+**Result.** `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest`:
+1,508 passed, 1 skipped, 75 s. Part 1: the recipe in `scripts/counts/golden_digest.py` on the
+open sample gives 15 tables, each identical in path, rows and content digest to the run of the
+code before the change (`dev/golden_check_20261206` against `dev/golden_check_part1_20261206`).
+Part 2: `scratch/part2_check/check.py` builds invented trees, runs the five scripts and hashes 27
+tables and every report; before and after are identical.
+
+**Interpretation.** No table the decided pipeline writes changed. Two things did change on
+purpose. A Chemlex label table rebuilt today has one diagnostic column fewer, so its bytes are
+not those the read's report recorded; the outcome and key columns are built by the same code.
+And reports on Reaction written before today lack the new hashes and the stage 6 part list, so
+`standardise.py --check`, stage 7a, F, S and the plates have to run once more there.
+
+**Next.** Commit, sync, re-run on Reaction and compare the score tables with this morning's.
+
+---
+
+## 2026-12-06 (audit) — Two independent audits of the whole pipeline, and the first round of fixes
+
+**Context.** Luka asked for the whole pipeline to be checked independently by a Claude and a GPT
+agent against what we decided today, and for the code to be made as plain as it can be. Both
+audited HEAD `aac69b5` read-only, with the same brief and without seeing each other.
+
+**Done.** Both found the gate green, imports one-way with no cycle, and the decided commands doing
+what the ADRs say. Codex returned 27 findings, Claude 25. They agree on the main ones, and I fixed
+those that needed no decision:
+- **Which file belongs to which run.** Stages after 7a trusted whatever table lay at the expected
+  path. Now every stage from 7a on writes `table_sha256`, and the next one checks it
+  (`io.vouched_report`, `io.check_same_inputs`). Stage S refuses a reported table that is not the
+  one stage 7a wrote with the positives, and a feature table whose bytes its report does not vouch
+  for; the plate step refuses positives, known pairs or a model config other than the ones stage S
+  recorded.
+- **The read.** It refused a second run only under the same config name. It now reads only the
+  model configs named in `read.configs` (`pu_spy_hatu`, `pu_spy`), checks that the score table is
+  of this class, space and config, and loads the label column for the registered condition family
+  only (the filter is applied when the file is read).
+- **Stage 7a.** `--sources` accepts literature sources only (`ingest.LITERATURE_SOURCES`), so a
+  benchmark or a retired lane cannot enter P; the benchmark key table is found by name, and the
+  `--benchmark-labels` flag is gone.
+- **Leftovers removed:** the validation split, the unread benchmark key `roles`, `OPEN_LICENCE`.
+  All paths after 7a come from `io`.
+- **Docs.** `docs/design/modeling.md` is the current design alone, 279 lines; the 1,850 lines of
+  retired design moved unchanged to `docs/design/history/modeling-until-20261205.md`. `rebuild.md`
+  no longer describes a driver script that never existed; the README has the run order; five
+  agent files state the outcome rule of ADR 061 in place of the old split rule.
+
+**Result.** `uv run ruff check . && uv run ruff format . && uv run mypy src && uv run pytest`:
+1,504 passed, 1 skipped, in 71 s (it was 1,391 in about 130 s; the read's tests went from 54 s to
+3 s). Stages 1 to 7a ran end to end on the open 2,000-row sample
+(`dev/golden_check_20261206`), and the three stage 7a tables are byte-identical to those the
+last commit writes on the same root (sha256 `f95ce907…`, `8c72a7d4…`, `9f4fcdbb…`).
+
+**Interpretation.** None of the findings changes a number we reported: they are about what would
+happen if a file were swapped or a command mistyped. The read of this morning used the right
+files (its re-run was byte-identical). What the fixes cost is that every report on Reaction
+written before today lacks the new hashes, so stage 7a, F, S and the plates have to be run once
+more there before the plate step accepts them. The Chemlex tables are left as they are.
+
+**Next.** Luka decides the items I did not touch: the Chemlex author-split columns nobody reads,
+the per-source mode of stages 3 to 6 that only Chemlex uses, the unreachable `bh-mol-v1` branch,
+the two fingerprint count scripts, one `--configs` argument for all scripts, key-name constants
+in one module, and whether Chemlex conversions should stop passing through the general ingest.
+Then the re-run on Reaction.
+
+---
+
 ## 2026-12-06 (housekeeping) — Reaction: outputs of deleted stages set aside, and reports name the real commit
 
 **Context.** Two things were left open by the rebuild: the derived root on Reaction still held the

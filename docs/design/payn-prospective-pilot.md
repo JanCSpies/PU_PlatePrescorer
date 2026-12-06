@@ -1,5 +1,9 @@
 # PAYN prospective pilot — 96 reaction slots
 
+> **Not part of the current pipeline.** ADR 054 (2026-12-05) pruned the project to data preparation,
+> the spy method and the inventory transfer; the current design is `docs/design/modeling.md`.
+> This file is kept as a record of the November 2026 work and is not maintained.
+
 **Superseded for the first plate on 2026-11-11:** the user selected a full
 [12-amine × 8-acid matrix](payn-matrix-pilot.md). The M/Q/R proposal below is
 retained as historical design context; it is not the current allocation.

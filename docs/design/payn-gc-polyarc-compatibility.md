@@ -1,5 +1,9 @@
 # GC–MS / Polyarc-FID compatibility check for the PAYN matrix
 
+> **Not part of the current pipeline.** ADR 054 (2026-12-05) pruned the project to data preparation,
+> the spy method and the inventory transfer; the current design is `docs/design/modeling.md`.
+> This file is kept as a record of the November 2026 work and is not maintained.
+
 2026-11-11. User agreed to use the Glorius-group workflow as the basis for analytical
 planning. Proposed check only; no injection, reaction or analytical qualification has
 been performed. The local instrument nickname/model and current SOP are not independently

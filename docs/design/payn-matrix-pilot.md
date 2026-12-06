@@ -1,5 +1,9 @@
 # PAYN 12-amine × 8-acid pilot
 
+> **Not part of the current pipeline.** ADR 054 (2026-12-05) pruned the project to data preparation,
+> the spy method and the inventory transfer; the current design is `docs/design/modeling.md`.
+> This file is kept as a record of the November 2026 work and is not maintained.
+
 Status: user-confirmed matrix design, 2026-11-11; computational selection is provisional.
 This replaces the proposed M/Q/R allocation for the first 96 reaction slots. Historical
 three-policy design and all earlier fitted runs remain preserved.
