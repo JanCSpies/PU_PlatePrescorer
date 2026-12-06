@@ -106,8 +106,8 @@ The prototype became unreadable through leftover files. These rules prevent it.
 - **Chemistry choices live in config** (`configs/*.yml`): classes, families, salt rules, the
   definition of a positive. Code reads them, never hard-codes them, and refuses an unread key (ADR 060).
 - **One standardisation for P, U and TEST;** every row carries `std_version`.
-- **No leakage:** evaluation sets never enter training; check overlap by InChIKey and report it.
-  Evaluation splits keep test substrates unseen.
+- **No leakage:** a benchmark's outcomes never enter training; its structures may be the space U
+  (ADR 063). A pair in P or reported for the class is never unlabeled; count overlap by InChIKey.
 - **Samples first:** develop on `samples_2k/`; run full corpora only after the sample run is checked.
 
 ## 7. Tests

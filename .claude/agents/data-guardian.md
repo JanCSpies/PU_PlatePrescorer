@@ -46,9 +46,11 @@ Read CLAUDE.md §2, §4, §6, §8, §9 first. Then run the checklist. Quote comm
   read of a test split must be inside the final-evaluation path described in
   `docs/design/modeling.md`, not in feature building, model selection, thresholding or counting.
   A test-side read anywhere else is BLOCK.
-- Training tables (`positives`, `unlabeled`) and benchmark labels: the pipeline reports InChIKey
-  overlap (CLAUDE.md §6). Confirm the overlap report exists for the run in question and quote its
-  number. Missing report = BLOCK for a modeling commit.
+- Training tables (`positives`, and the space that is fitted as U) and benchmark labels: the
+  pipeline reports InChIKey overlap (CLAUDE.md §6). Confirm the overlap report exists for the run in
+  question and quote its number (stage S: `known.pair_in_p` and `known.pair_reported`). Missing
+  report = BLOCK for a modeling commit. A benchmark's structures may be a space (ADR 063); any read
+  of its outcome columns outside `scripts/benchmark.py` and the one pre-registered read is BLOCK.
 - Seeds: any sampling, split or model fit in the diff sets an explicit seed.
 - Nothing in the diff changes an accepted ADR's text or an old `LAB_JOURNAL.md` entry (only a new
   entry at the top is allowed).
