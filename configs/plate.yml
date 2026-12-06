@@ -1,0 +1,5 @@
+# The plate of the prospective test (docs/design/modeling.md, "The plate"; ADR 065).
+# One well plate is a full matrix: every row shares one stock solution, every column another.
+n_a: 8          # role-A bottles (rows A to H)
+n_b: 12         # role-B bottles (columns 1 to 12)
+seed: 20261206  # the random plate
