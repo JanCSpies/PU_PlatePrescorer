@@ -5,6 +5,32 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-06 (housekeeping) — Reaction: outputs of deleted stages set aside, and reports name the real commit
+
+**Context.** Two things were left open by the rebuild: the derived root on Reaction still held the
+outputs of stages that no longer exist, and every report written there said
+`git_commit: 2e28d43…-dirty`, because the code copy carried an old clone's history.
+
+**Done.** Nothing was deleted. Renamed with the suffix `.retired-20261206`: `unlabeled/`, `pu/`,
+`private/unlabeled/`, `private/library/` (the space tables are in `private/spaces/` now),
+`private/evaluation/{amide_coupling,buchwald_hartwig}/`, in `private/scores/<class>/` everything
+except `library/` and `chemlex/`, and `private/features/<class>/substrates.*`. Left alone, though
+ADR 055 no longer reads them: `private/benchmarks/{aichemeco,bh_hte,jacs25}` and `journals/`.
+For the commit: the old `.git` of `~/pu_cross_class` is now `~/pu_cross_class.git-old-20261206`;
+I sent the Mac's `.git` and every tracked file (`git ls-files | rsync --files-from`), and moved one
+stray untracked folder into `scratch/`.
+
+**Result.** On Reaction `git status --porcelain` is empty and `platepu.io.report.git_commit()`
+returns `dd4f9ff5b26386a050fbd9e461cd42a9ae8b7448`, the Mac's HEAD.
+
+**Interpretation.** The reports of 2026-12-06, the Chemlex read included, still carry the stale
+commit; what ties them to the code is their `table_sha256` and config hashes, and for the read the
+byte-identical re-run recorded in the entry below. Reports written from now on name the commit.
+
+**Next.** Sync the history with the code before every run.
+
+---
+
 ## 2026-12-06 (night) — The one Chemlex read: inconclusive on ranking acids, a clear gain in the best 96
 
 **Context.** The method was fixed (entry below) and committed first, at Luka's word: commits
