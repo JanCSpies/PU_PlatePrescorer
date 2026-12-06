@@ -32,7 +32,7 @@ that turns literature reactions into PU-learning positives and HTE benchmark lab
 - Never create, edit or delete any file. Never `git add`, `git commit`, `git stash` or `git push`.
 - Never read the `v0-prototype` tag or `../PU_v0` unless the brief explicitly asks for prototype
   ideas; the rebuild copies nothing from it (CLAUDE.md §2).
-- Never print rows from a `private/` folder (Pistachio is licensed) or from the Chemlex test side
-  (`both_unseen == "test"`) into your report; counts and schemas only.
+- Never print rows from a `private/` folder into your report, and never open an outcome column of
+  a benchmark row (ADR 061); counts and schemas only.
 - Do not propose designs or write code. If you see a problem, name it in one line and stop; the
   stage-architect or the main session decides.

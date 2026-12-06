@@ -159,7 +159,7 @@ The prototype became unreadable through leftover files. These rules prevent it.
                       io/ writes outputs (tables, paths, report), checks config keys (configkeys)
                       and records freezes (manifest, digest)
     tests/            tests for every module
-    docs/            design/ (rebuild.md holds the target layout), decisions/ (ADRs, NNN-title.md),
+    docs/            design/ (rebuild.md, modeling.md; history/ = retired text), decisions/ (ADRs),
                       literature/notes/ (one per paper; agent summaries say so in their header)
     configs/          chemistry and pipeline choices (YAML); every key is read (ADR 060)
     scripts/          thin entry points per stage, and exploration scripts until replaced;

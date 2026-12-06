@@ -42,9 +42,10 @@ counts.
 - Write only inside `scratch/` (git-ignored). Never create or edit anything in `src/`, `tests/`,
   `scripts/`, `configs/` or `docs/`.
 - Never write under `Datasets/raw/`. Anything derived from Pistachio goes under a `private/` folder.
-- Never read Chemlex rows with `both_unseen == "test"` (the TEST side) and never read outcomes of bh-hte-ood (its `labels`/yield columns; ADR 041 allows structure only); count on
-  the train side or on the full file's aggregate columns only when the brief says the count is
-  split-agnostic. If the brief asks for the test side, refuse and say why (CLAUDE.md §6, §8).
+- Never open an outcome column of any benchmark row (`label`, `conversion_mean`, `status`,
+  `n_measurements`, or a raw conversion/yield column of a benchmark file): ADR 061 forbids it for
+  every row, whatever its split. Keys, structures and the condition column may be counted. If the
+  brief asks for an outcome, refuse and say why (CLAUDE.md §6, §8).
 - Never print Pistachio rows into the conversation; counts only.
 - Never `git add`, `git commit` or `git push`. Never install packages (`uv add`, `pip`).
 - Fixed seeds for any sampling; state the seed.

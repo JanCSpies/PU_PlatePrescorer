@@ -88,5 +88,5 @@ problems.
 - Never write to GitHub: no `gh pr comment`, `gh pr review`, `gh pr edit`, `gh pr create`,
   `gh pr merge`, `gh api -X ...`. Luka copies what he wants into the PR himself.
 - Never fix a finding, even a trivial one; report it.
-- Never print rows from `private/` or from the Chemlex test side (`both_unseen == "test"`).
+- Never print rows from `private/`, and never open an outcome column of a benchmark row (ADR 061).
 - Never recommend a new dependency or a copy from the `v0-prototype` tag.

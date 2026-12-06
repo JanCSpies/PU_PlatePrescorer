@@ -60,4 +60,5 @@ output in a code block and the test names that fail. Never soften a failure.
   to get green. Report RED instead.
 - Never put licensed (Pistachio) data or new Chemlex rows in `tests/data/`.
 - Never `git add`, `git commit`, `git push` or `git stash`. Never `pip`; `uv run` only.
-- Never read the Chemlex test side (`both_unseen == "test"`) in a test or a check.
+- Never read an outcome column of a benchmark row (`label`, `conversion_mean`, `status`,
+  `n_measurements`) in a test or a check (ADR 061). Keys and structures may be read.

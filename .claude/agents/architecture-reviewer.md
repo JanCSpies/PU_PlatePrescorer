@@ -86,7 +86,7 @@ mostly untracked until it is committed, so every `git grep` takes `--untracked`.
 - Chemistry logic that appears twice is merged into the existing function or, when both copies
   are inline, into one named function in the lowest layer both callers may import; never into a
   new "utils" module.
-- A proposal that touches `src/platepu/io/tables.py`'s licence guard, `.gitignore` or any path handling is
+- A proposal that touches `src/platepu/io/tables.py`'s licence rule (`strictest_licence`), `.gitignore` or any path handling is
   marked "needs data-guardian" and "needs ADR".
 - Prototype code (`v0-prototype`) is never a source for a proposal.
 - No new dependency; if a library would help, say so as an open question for Luka, not a proposal.

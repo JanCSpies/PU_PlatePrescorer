@@ -42,10 +42,10 @@ Read CLAUDE.md §2, §4, §6, §8, §9 first. Then run the checklist. Quote comm
 - No secrets, tokens, or e-mail addresses other than the author field in `pyproject.toml`.
 
 **C. Leakage and test discipline**
-- `grep -rn '"test"' src scripts` and `grep -rn "both_unseen\|bh_hte\|labels\|JnJ25" src scripts`: every
-  read of a test split must be inside the final-evaluation path described in
-  `docs/design/modeling.md`, not in feature building, model selection, thresholding or counting.
-  A test-side read anywhere else is BLOCK.
+- `grep -rn "label\|conversion_mean\|n_measurements\|status" src scripts`: a benchmark's outcome
+  columns are opened only by `scripts/benchmark.py` (which builds them) and by the one read,
+  `scripts/benchmark_read.py`, with the pure functions in `src/platepu/benchmarks/` they call
+  (ADR 061, ADR 064). An outcome read anywhere else is BLOCK. Keys and structures may be read.
 - Training tables (`positives`, and the space that is fitted as U) and benchmark labels: the
   pipeline reports InChIKey overlap (CLAUDE.md §6). Confirm the overlap report exists for the run in
   question and quote its number (stage S: `known.pair_in_p` and `known.pair_reported`). Missing
