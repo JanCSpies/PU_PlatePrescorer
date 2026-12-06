@@ -5,6 +5,34 @@ interpretation → next. Every number can be regenerated with the commands in it
 
 ---
 
+## 2026-12-06 (re-run) — Reaction re-run with the cleaned code: every table identical
+
+**Context.** The cleanup below changed how stages find and check their inputs, so reports written
+before it lack the hashes the stages now ask for. I committed (`d3a7ee8`, `8a8e27f`, `5c4243e`),
+synced Reaction and ran the library side again. The Chemlex tables were not touched and the read
+was not run.
+
+**Done.** On Reaction, code at `5c4243e`: the current outputs copied aside with the suffix
+`.pre-receipts-20261206`, their sha256 written to `logs/receipts_20261206/before.sha256`; then
+job 511160 (`standardise.py --reactions $R --check`, stage 7a and stage F for both classes, space
+`library`) and jobs 511161 to 511166 (stage S and the plate step: amide `pu_spy`, `pu_spy_hatu`,
+`pu_spy_grid`; BH `pu_spy`, `pu_spy_xantphos`, `pu_spy_grid`). Afterwards
+`cd $R && sha256sum -c ~/pu_cross_class/logs/receipts_20261206/before.sha256`.
+
+**Result.** All 26 tables are byte-identical to the ones before the cleanup: 6 of stage 7a, 2 of
+stage F, 12 of stage S (scores and known pairs), 6 plate tables. Positives as before: amide
+128,382 pairs (HATU 19,558), BH 17,668 (Xantphos 2,557). Every stage accepted the receipt of the
+one before it.
+
+**Interpretation.** The cleanup removed code and added checks and changed no number. One flaw of
+mine: the new reports name the commit as `5c4243e…-dirty`, because I had put the two job scripts
+in `logs/`, where only `*.log` is ignored. The code that ran is exactly `5c4243e`; the scripts
+are now in `scratch/receipts_20261206/` on Reaction and `git status` there is empty.
+
+**Next.** Show Jan the read, the plate rule and the three plates per ranking.
+
+---
+
 ## 2026-12-06 (audit, second round) — The decisions Luka left to me, carried out
 
 **Context.** After the first round (entry below) Luka told me to do everything by my own
