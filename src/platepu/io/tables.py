@@ -1,0 +1,108 @@
+"""Reading and writing stage tables.
+
+Every stage writes ``X.parquet`` and ``X.report.json``, and ``X.rejected.parquet`` where it rejects
+rows. The writer preserves ``licence`` for provenance. Merged rows take the strictest label
+(``strictest_licence``).
+"""
+
+from collections.abc import Iterable
+from pathlib import Path
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+# Sources whose stage tables are laid out under <root>/private/.
+PRIVATE_SOURCES = frozenset({"pistachio"})
+# Licence values, strictest first. Merged rows take the strictest of their inputs.
+LICENCE_PRECEDENCE = ("internal", "licensed", "open")
+# Rejected rows of stages 2-5: the record and why it left the stage.
+REJECTED_SCHEMA = pa.schema([("record_id", pa.string()), ("reason", pa.string())])
+
+
+def strictest_licence(values: Iterable[object]) -> str:
+    """The strictest licence among ``values``, ordered by ``LICENCE_PRECEDENCE``.
+
+    When rows merge, the result takes the strictest licence of its inputs: one inventory row makes a
+    substrate ``internal`` and one Pistachio row makes it ``licensed``. This
+    is the only place that rule lives; every stage that merges rows calls it.
+
+    Raises:
+        ValueError: a value outside the precedence, including a null, or no values at all. An empty
+            group means a table that has lost its licence column, and answering ``open`` for it
+            would record a provenance nobody checked.
+    """
+    seen = set(values)
+    if not seen:
+        raise ValueError("no licence values to take the strictest of")
+    unknown = seen - set(LICENCE_PRECEDENCE)
+    if unknown:
+        raise ValueError(
+            f"unknown licence values {sorted(str(value) for value in unknown)}"
+        )
+    return next(licence for licence in LICENCE_PRECEDENCE if licence in seen)
+
+
+def write_table(table: pa.Table, path: Path, root: Path) -> None:
+    """Write a parquet table, creating its folder.
+
+    Args:
+        table: The table to write.
+        path: Where to write it.
+        root: The output root, accepted for compatibility. ``path`` sets the destination.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table, path)
+
+
+def write_parts(tables: Iterable[pa.Table], path: Path, schema: pa.Schema) -> int:
+    """Write tables one after another into one parquet file; return the number of rows.
+
+    Large stages (Pistachio, 22 M records) cannot hold their table in memory, so they write it in
+    parts. The parts go to ``<name>.partial``, renamed to ``path`` only after the last one, so a
+    run that stops halfway leaves no table that looks complete, and an older ``path`` stays as it
+    was until then.
+
+    Args:
+        tables: The parts, in order; each has ``schema``.
+        path: Where the finished table goes; its folder is created.
+        schema: The schema of the table, also written when there is no part.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".partial")
+    n_rows = 0
+    try:
+        with pq.ParquetWriter(partial, schema) as writer:
+            for table in tables:
+                writer.write_table(table)
+                n_rows += table.num_rows
+    except Exception:
+        # A part that failed is not kept half-written; the error itself goes on unchanged.
+        partial.unlink(missing_ok=True)
+        raise
+    partial.replace(path)
+    return n_rows
+
+
+def read_table(path: Path, columns: list[str], what: str) -> pd.DataFrame:
+    """One input table, with an explicit column list, or a ValueError naming which input it was.
+
+    The column list is as much the point as the reading: a stage that names its columns cannot be
+    handed one it never asked for.
+
+    pandas names the missing path on its own, which is the less useful half: a reader needs to
+    know which input of the stage the file was.
+
+    Raises:
+        ValueError: no file at ``path``, naming ``what`` and the path.
+    """
+    if not path.exists():
+        raise ValueError(f"{what} is missing: no file at {path}")
+    # The columns are checked against the schema rather than left to the reader, because pyarrow's
+    # own refusal is `No match for FieldRef.Name(morgan_near) in key_stereo: string\n...`,
+    # an internal schema dump that names neither the input nor the config key that asked for the
+    # column, and gives no hint that the stage which writes it must be re-run.
+    absent = [name for name in columns if name not in set(pq.read_schema(path).names)]
+    if absent:
+        raise ValueError(f"{what} lacks column(s) {absent}: {path}")
+    return pd.read_parquet(path, columns=columns)

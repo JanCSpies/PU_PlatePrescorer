@@ -1,0 +1,17 @@
+# The Buchwald-Hartwig plate of the GC campaign: what our laboratory can run and measure.
+# Applied to the inventory space only (scripts/select_space.py, then stage S --campaign);
+# literature P is never cut by these limits. Ammonia is not a BH amine of this class (its amine
+# SMARTS needs N-C), so no compound is excluded by key.
+class: buchwald_hartwig
+space: library
+# Sulfur poisons the PolyArc methanizer cumulatively (Beach et al., AIChE J. 2017,
+# doi:10.1002/aic.15888); see amide_gc.yml.
+excluded_elements: [S]
+excluded_compounds: []
+# As for the amide plate (amide_gc.yml): a product may keep no free acid group.
+retained_acid_groups:
+  - "[CX3](=O)[OX2H1,OX1-]"
+  - "[SX4](=O)(=O)[OX2H1,OX1-]"
+  - "[PX4](=O)[OX2H1,OX1-]"
+# As for the amide plate (350, decided 2026-12-10): a proxy for boiling point and polarity.
+max_product_mass: 350

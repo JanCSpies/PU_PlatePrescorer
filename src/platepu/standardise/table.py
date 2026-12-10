@@ -1,0 +1,163 @@
+"""Stage 6 table: standardised substrates, product, condition key and reagent elements.
+
+Write rows whose substrates or products cannot be standardised to a rejected table so the rest
+of the corpus can be processed. In the 2026-11-24 run, 399 amide and 7,516 Buchwald–Hartwig rows
+failed. Each class supplies its own substrate policy. Buchwald–Hartwig keeps charges and
+connected graphs (``bh-mol-v2``). Amide coupling takes the largest organic fragment and
+neutralises it.
+"""
+
+from collections.abc import Callable, Mapping
+
+import pyarrow as pa
+
+from platepu.classify.matching import ClassRule
+from platepu.ingest.record import reaction_fields
+from platepu.standardise.bh import BH_VERSION, BHStandardiser
+from platepu.standardise.molecule import (
+    StdConfig,
+    StdResult,
+    condition_key,
+    reagent_elements,
+    standardize,
+)
+
+# Which molecule of a reaction failed; the first failing one names the reject reason.
+ROLES = ("substrate_a", "substrate_b", "product")
+
+Policy = Callable[[str], StdResult]
+
+
+# Stage 6's output. The reaction's hash is its only identity below stage 3.
+STANDARDISED_SCHEMA = pa.schema(
+    [
+        ("rsmi_hash", pa.string()),
+        ("class", pa.string()),
+        ("substrate_a", pa.string()),
+        ("key_a_stereo", pa.string()),
+        ("key_a_flat", pa.string()),
+        ("substrate_b", pa.string()),
+        ("key_b_stereo", pa.string()),
+        ("key_b_flat", pa.string()),
+        ("product", pa.string()),
+        ("key_product_stereo", pa.string()),
+        ("condition_key", pa.list_(pa.string())),
+        ("reagent_elements", pa.list_(pa.string())),
+        ("n_reactants", pa.int64()),
+        ("n_products", pa.int64()),
+        ("n_dynamic_bonds", pa.int64()),
+        ("clean_rsmi", pa.string()),
+        ("graph_status", pa.string()),
+        ("std_version", pa.string()),
+    ]
+)
+
+# Stage 6's rejected table: which reaction failed, in which class, and which molecules of it. The
+# class is a column because stage 5 writes one row per (reaction, class match): without it two
+# rejects of the same reaction under two classes are indistinguishable, and the histogram in the
+# report cannot be read per class.
+STANDARDISED_REJECTED_SCHEMA = pa.schema(
+    [("rsmi_hash", pa.string()), ("class", pa.string()), ("reason", pa.string())]
+)
+
+
+def substrate_policy(rule: ClassRule, config: StdConfig) -> Policy:
+    """The substrate standardiser this class asks for in its YAML.
+
+    Raises:
+        ValueError: on an unimplemented ``std_version``. Guessing could give the same substrate
+            different keys in the literature and inventory tables.
+    """
+    version = rule.std_version
+    # The named policies are tested first: were the default tested first, a class and
+    # configs/standardise.yml sharing a version string would silently take the default policy,
+    # with its largest-fragment fallback and blanket neutralisation, under the class's name.
+    if version == BH_VERSION:
+        return BHStandardiser(rule.counter_ions).transform
+    if not version or version == config.std_version:
+        return lambda smiles: standardize(smiles, "substrate", config)
+    raise ValueError(f"{rule.name}: no standardiser for std_version {version}")
+
+
+def standardise_table(
+    classified: pa.Table, config: StdConfig, rules: Mapping[str, ClassRule]
+) -> tuple[pa.Table, pa.Table]:
+    """Standardise each classified reaction; return the table and the rejected rows.
+
+    Substrates and the product go through the class's own policy. The condition key is built from
+    the reagent side of the mapped reaction and is null when a reagent cannot be read;
+    ``reagent_elements`` reads the same side as written, so the element rule of stage 7a can see a
+    palladium the key drops as a counter-ion or loses to an unreadable neighbour.
+
+    Raises:
+        ValueError: if a row names a class with no rule, or a rule names an unknown policy. Both
+            would silently change what the stage means.
+    """
+    policies = {name: substrate_policy(rule, config) for name, rule in rules.items()}
+    rows, rejected = [], []
+    for row in classified.to_pylist():
+        identity = {"rsmi_hash": row["rsmi_hash"]}
+        name = row["class"]
+        if name not in policies:
+            raise ValueError(f"{identity}: no class rule for {name}")
+        molecules, reason = _standardise_molecules(row, policies[name])
+        if reason is not None:
+            rejected.append({**identity, "class": name, "reason": reason})
+            continue
+        rows.append({**identity, **row_values(row, molecules, config)})
+    return (
+        pa.Table.from_pylist(rows, schema=STANDARDISED_SCHEMA),
+        pa.Table.from_pylist(rejected, schema=STANDARDISED_REJECTED_SCHEMA),
+    )
+
+
+def row_values(
+    row: Mapping[str, object], molecules: Mapping[str, StdResult], config: StdConfig
+) -> dict[str, object]:
+    """One standardised row, without its identity columns."""
+    _, reagents, _ = reaction_fields(str(row["clean_rsmi"]))
+    a, b, product = (molecules[role] for role in ROLES)
+    condition = condition_key(reagents.split(".") if reagents else (), (), config)
+    return {
+        "class": row["class"],
+        "substrate_a": a.smiles,
+        "key_a_stereo": a.key_stereo,
+        "key_a_flat": a.key_flat,
+        "substrate_b": b.smiles,
+        "key_b_stereo": b.key_stereo,
+        "key_b_flat": b.key_flat,
+        "product": product.smiles,
+        "key_product_stereo": product.key_stereo,
+        "condition_key": list(condition) if condition is not None else None,
+        "reagent_elements": reagent_elements(reagents),
+        **{key: row[key] for key in ("n_reactants", "n_products", "n_dynamic_bonds")},
+        **{key: row[key] for key in ("clean_rsmi", "graph_status")},
+        "std_version": a.std_version,
+    }
+
+
+def _standardise_molecules(
+    row: Mapping[str, object], policy: Policy
+) -> tuple[dict[str, StdResult], str | None]:
+    """The three molecules of one reaction, or the reasons the failing ones give.
+
+    The product is the product side of ``clean_rsmi``: stage 5 keeps reactions with one product,
+    but a product written with a ``.`` is two molecules and has no single standardised form.
+
+    Every role is tried, and the reason names all of them (``product_fragment_ambiguous`` or
+    ``substrate_b_unparsable+product_fragment_ambiguous``). Stopping at the first failure would
+    file a row with a salt substrate *and* a dotted product under the substrate alone, and the
+    7,516-row count that the rejects rule rests on could not be re-derived from the report.
+    """
+    _, _, products = reaction_fields(str(row["clean_rsmi"]))
+    given = {"substrate_a": row["substrate_a"], "substrate_b": row["substrate_b"]}
+    molecules: dict[str, StdResult] = {}
+    reasons: list[str] = []
+    for role in ROLES:
+        smiles = str(products if role == "product" else given[role])
+        result = policy(smiles)
+        if result.smiles is None:
+            reasons.append(f"{role}_{result.reason}")
+        else:
+            molecules[role] = result
+    return molecules, "+".join(reasons) if reasons else None

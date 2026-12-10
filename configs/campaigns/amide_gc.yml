@@ -1,0 +1,26 @@
+# The amide plate of the GC campaign: what our laboratory can run and measure.
+# Applied to the inventory space only (scripts/select_space.py, then stage S --campaign);
+# literature P is never cut by these limits.
+class: amide_coupling
+space: library   # the inventory export's space (scripts/library.py --space library)
+# Sulfur poisons the PolyArc methanizer cumulatively: methanation was lost after about 0.6 mg S in
+# total, and each regeneration lowers that capacity (Beach et al., AIChE J. 2017,
+# doi:10.1002/aic.15888). Excluding every S substrate, counter-ions included, is the laboratory's
+# conservative choice; a per-plate sulfur budget would also be defensible.
+excluded_elements: [S]
+# Left out by choice, by flat InChIKey of the standardised substrate.
+excluded_compounds:
+  - key_flat: QGZKDVFQNNGYKY   # ammonia
+    reason: ammonia_out_of_scope   # the laboratory's scope choice; NH3 is a gas, dosed as a salt
+# Acid groups a product may not keep: a GC column does not elute a free carboxylic, sulfonic or
+# phosphonic/phosphoric acid without derivatisation (the laboratory's rule). The class's own
+# reacting group does not count. Decided 2026-12-09: such a compound is left out (retained_acid).
+retained_acid_groups:
+  - "[CX3](=O)[OX2H1,OX1-]"
+  - "[SX4](=O)(=O)[OX2H1,OX1-]"
+  - "[PX4](=O)[OX2H1,OX1-]"
+# The heaviest product the GC method reads, g/mol, weighed on the product built from the pair.
+# No literature gives a mass limit: elution is set by boiling point and polarity (e.g.
+# Alygizakis et al., Metabolites 2022, doi:10.3390/metabo12030199), so mass is a proxy. I set 350
+# on 2026-12-10 (superseding an earlier 400 limit).
+max_product_mass: 350

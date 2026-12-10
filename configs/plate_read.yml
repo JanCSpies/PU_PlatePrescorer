@@ -1,0 +1,3 @@
+# The pre-registered read of a measured plate (docs/design/methods.md).
+# Fixed before any well of the plate is run; never changed after an outcome is seen.
+hit_min_yield_pct: 20   # a confirmed product at or above this yield, % of the limiting substrate

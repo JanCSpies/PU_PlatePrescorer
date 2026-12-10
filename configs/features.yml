@@ -1,0 +1,21 @@
+# Substrate features (docs/design/methods.md).
+# One block, `morgan_near`: the fingerprint every model config fits.
+# No chirality: enantiomers get one row of features under two keys; stereo stays in key_stereo for
+# identity, not in the model.
+
+# Morgan count fingerprint (r = 2, 2,048 bits), rooted on EVERY atom within `distance`
+# bonds of the reacting atom; a distance of 0 roots it on the reacting atom alone. The distance is
+# chosen per reaction class by a label-free resolution rule: the smallest distance whose share of
+# uniquely-resolved pairs on the set to be scored is within 5 points of the best achievable.
+# At distance 0 only 2.0 % of the amide candidate pairs were uniquely resolved, too few to rank a
+# plate: the top 96 pairs shared one score with 1,300 others. Values per class (on the libraries
+# the run scores): amide 5 (86.5 % of 256,905 pairs against a best of 90.6 %), BH 4 (90.2 % of
+# 216,290 against 94.0 %). A class without an entry stops stage F.
+# The column name carries no number on purpose -- the classes differ, and `morgan_d5` would lie for
+# BH. The distance is hashed into every run instead.
+morgan_near:
+  radius: 2
+  n_bits: 2048
+  distance:
+    amide_coupling: 5
+    buchwald_hartwig: 4

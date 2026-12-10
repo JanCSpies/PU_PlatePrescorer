@@ -1,0 +1,28 @@
+# Molecule standardisation choices (docs/design/methods.md). Entries are SMILES as a chemist
+# writes them; they are canonicalised when loaded. Change std_version whenever anything here changes.
+std_version: "2"   # substrates are reduced to their largest fragment
+
+# Agent and solvent SMILES -> the SMILES used instead.
+synonyms:
+  # HATU: the O-form (uronium) is the historical drawing; the guanidinium N-oxide is its real
+  # structure (Valeur & Bradley, Chem. Soc. Rev. 2009). ORDerly only uses the O-form; HTE sets use both.
+  "CN(C)C(On1nnc2cccnc21)=[N+](C)C": "CN(C)C(n1n[n+]([O-])c2ncccc21)=[N+](C)C"
+
+# Counter-ions dropped from condition keys: they never decide the reaction. Decided 2026-10-02.
+counter_ions:
+  - "Cl"                   # HCl of EDC·HCl or of an amine hydrochloride (ORDerly splits salts)
+  - "[Cl-]"
+  - "F[P-](F)(F)(F)(F)F"   # PF6- of HATU, HBTU, PyBOP
+  - "F[B-](F)(F)F"         # BF4- of TBTU, so HBTU and TBTU give one key
+
+# Elements a fragment the substrate standardiser DROPPED may contain.
+# Read by the library only, to refuse a stockroom bottle whose organic part would otherwise enter the
+# plate frame under another compound's identity: lead(II) acetate standardises to acetic acid, copper
+# acetate likewise. Alkali and alkaline earth metals are deliberately HERE, so a sodium carboxylate
+# still becomes its acid; every other metal refuses the container with the reason `metal_salt`.
+# Counted 2026-12-04 on the real inventory: 48 containers refused, 10 compounds touched, 2 compounds
+# (both amines, of 520) lose every container. This list governs inventory eligibility.
+# Standardised molecules and std_version do not depend on it.
+droppable_elements:
+  ["H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Se", "Br", "I",
+   "Li", "Na", "K", "Rb", "Cs", "Mg", "Ca", "Sr", "Ba"]

@@ -1,0 +1,237 @@
+"""One row of features per substrate.
+
+Morgan counts rooted near the reacting atom R of the role SMARTS, and the substrate's size. R comes
+from the class YAML, so nothing here knows about acids or amines.
+A substrate is identified by ``key_stereo``; a key seen with several SMILES (tautomers merged by the
+InChIKey, counted 29 on 2026-10-21) takes the smallest string, so a run is repeatable.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+from rdkit import Chem
+from rdkit.Chem import rdFingerprintGenerator
+
+from platepu.classify.engine import ClassRule
+from platepu.classify.groups import reacting_group
+from platepu.io import check_known_keys, strictest_licence
+from platepu.library.pairs import SPACE_COLUMNS, pair_substrates
+from platepu.standardise.molecule import heavy_atom_count
+
+# The size column. It is deliberately **not** a feature block: size alone separates literature
+# substrates from lab ones at about 0.67, so it is reported on its own axis, and
+# folding it into the model's input would hide that contribution inside it.
+SIZE = "n_heavy_atoms"
+SOURCES = ("positives", "space")
+# Every column stage F writes, as ``substrate_table`` builds them and ``scripts/features.py`` writes
+# them. Stage S checks the table against exactly this set (``scripts/score.py``,
+# ``check_feature_table``): a subset check would accept a table written under another schema.
+TABLE_COLUMNS = (
+    "key_stereo",
+    "key_flat",
+    "role",
+    "smiles",
+    "n_smiles",
+    "std_version",
+    "licence",
+    "in_positives",
+    "in_space",
+    SIZE,
+    "morgan_near",
+)
+MAX_COUNT = int(np.iinfo(np.uint8).max)
+
+
+@dataclass(frozen=True)
+class FeatureConfig:
+    """Feature settings from ``configs/features.yml``.
+
+    Attributes:
+        near_radius: Morgan radius (2).
+        near_bits: Fingerprint length (2,048).
+        near_distance: Maximum distance from the reacting atom to a fingerprint root. For each
+            class, I use the smallest distance whose share of uniquely resolved inventory
+            pairs is within five percentage points of the best share across distances.
+            This gives 5 for amide coupling and 4 for Buchwald–Hartwig.
+    """
+
+    near_radius: int
+    near_bits: int
+    near_distance: int
+
+
+def load_feature_config(path: Path, class_name: str) -> FeatureConfig:
+    """Read ``configs/features.yml`` for one class; a missing key raises.
+
+    Raises:
+        ValueError: the block is missing, the class has no ``morgan_near`` distance, or the distance
+            is fractional, a word or negative. The message names the file, because the caller sees
+            only a path.
+    """
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    check_known_keys(path, config, "features")
+    check_known_keys(path, config["morgan_near"], "features.morgan_near", "morgan_near")
+    try:
+        near = config["morgan_near"]
+        if not isinstance(near["distance"], dict):
+            # TypeError is re-raised below as a ValueError naming the file, like every other fault.
+            raise TypeError("morgan_near.distance must map each class to its distance")
+        if class_name not in near["distance"]:
+            raise ValueError(f"morgan_near.distance has no entry for {class_name}")
+        distance = near["distance"][class_name]
+        if isinstance(distance, bool) or not isinstance(distance, int) or distance < 0:
+            raise ValueError(
+                f"morgan_near.distance must be a whole number of bonds, 0 or more, "
+                f"not {distance!r}"
+            )
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{path} is not a features config: {error}") from error
+    return FeatureConfig(
+        near_radius=int(near["radius"]),
+        near_bits=int(near["n_bits"]),
+        near_distance=distance,
+    )
+
+
+def substrate_features(
+    smiles: str, role: str, rule: ClassRule, config: FeatureConfig
+) -> dict[str, object]:
+    """The size and the Morgan counts (uint8 array) of one substrate.
+
+    Raises:
+        ValueError: unreadable SMILES, not exactly one group of ``role``, or a Morgan count
+            above 255 (counted max 51), which uint8 cannot hold.
+    """
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError(f"unparsable SMILES: {smiles}")
+    _, centre = reacting_group(mol, role, rule)
+    return {
+        SIZE: heavy_atom_count(smiles),
+        "morgan_near": _morgan(
+            mol,
+            smiles,
+            config.near_radius,
+            config.near_bits,
+            roots=_within(mol, centre, config.near_distance),
+        ),
+    }
+
+
+def _within(mol: Chem.Mol, centre: int, distance: int) -> list[int]:
+    """Every atom at most ``distance`` bonds from the reacting atom, the centre included.
+
+    At distance 0 this is ``[centre]`` alone: the fingerprint rooted on the reacting atom.
+    """
+    bonds = Chem.GetDistanceMatrix(mol)[centre]
+    return [atom for atom in range(mol.GetNumAtoms()) if bonds[atom] <= distance]
+
+
+def substrate_table(
+    positives: pd.DataFrame,
+    space: pd.DataFrame,
+    rule: ClassRule,
+    config: FeatureConfig,
+) -> pd.DataFrame:
+    """One row per ``key_stereo`` over the two inputs, sorted by (role, key_stereo).
+
+    Args:
+        positives: Positive pairs (any family) with side columns ``key_{a,b}_stereo``,
+            ``key_{a,b}_flat``, ``substrate_{a,b}``, plus ``licence`` and ``std_version``.
+        space: The substrates of the space to be ranked (``io.space_path``), with ``key_stereo``,
+            ``key_flat``, ``smiles``, ``role``, ``licence``, ``std_version``.
+        rule: The class (roles, SMARTS).
+        config: Fingerprint settings.
+
+    Raises:
+        ValueError: mixed ``std_version``, a space role outside the class, a key under two
+            roles, or any failure of ``substrate_features``.
+    """
+    seen = pd.concat(
+        [
+            pair_substrates(positives, rule).assign(source="positives"),
+            space[SPACE_COLUMNS].assign(source="space"),
+        ],
+        ignore_index=True,
+    )
+    _check(seen, rule)
+    keys = (
+        seen.groupby("key_stereo", sort=True)
+        .agg(
+            key_flat=("key_flat", "first"),
+            role=("role", "first"),
+            smiles=("smiles", "min"),
+            n_smiles=("smiles", "nunique"),
+            std_version=("std_version", "first"),
+            licence=("licence", strictest_licence),
+        )
+        .reset_index()
+    )
+    for source in SOURCES:
+        keys[f"in_{source}"] = keys["key_stereo"].isin(
+            seen.loc[seen["source"] == source, "key_stereo"]
+        )
+    features = pd.DataFrame(
+        [
+            substrate_features(smiles, role, rule, config)
+            for smiles, role in zip(keys["smiles"], keys["role"], strict=True)
+        ],
+        columns=[SIZE, "morgan_near"],
+    )
+    table = pd.concat([keys, features], axis=1)
+    table = table.astype(dict.fromkeys([SIZE, "n_smiles"], "int16"))
+    return table.sort_values(["role", "key_stereo"]).reset_index(drop=True)
+
+
+def _morgan(
+    mol: Chem.Mol, smiles: str, radius: int, bits: int, roots: list[int]
+) -> np.ndarray:
+    """Morgan count fingerprint as uint8, without chirality (stereo stays in the key).
+
+    Only the environments centred on ``roots`` are counted: every atom within d bonds of the
+    reacting atom. The roots are required: RDKit reads a missing root set as the whole molecule,
+    which is a fingerprint this project does not define.
+
+    **The series is not nested at its first step**, which is worth knowing before anyone reasons
+    from it. RDKit drops an environment whose bond set lies inside another it has recorded, so the
+    radius-2 environment of a *terminal* reacting atom survives when it is the only root and is
+    swallowed once its neighbour becomes one: on ethylamine, bit 317 is set at distance 0 and gone
+    at distance 1 (measured on 7 of 14 fixtures, 2026-11-02;
+    ``tests/test_features.py::test_near_loses_the_radius_two_bit_of_a_terminal_centre_at_the_first_step``).
+    From distance 1 upward containment holds. Default RDKit is kept rather than
+    ``includeRedundantEnvironments=True``, which would restore nesting but break the bit-for-bit
+    match between a distance beyond the molecular diameter and the whole-molecule fingerprint.
+    """
+    if not roots:
+        # RDKit reads an empty `fromAtoms` as the WHOLE molecule, verified bit for bit on ethylamine
+        # (2026-11-02), so an empty root set would silently return the whole-molecule fingerprint
+        # and violate the distance rule. `_within` always includes the centre at distance 0.
+        # `load_feature_config` refuses negative distances, so empty roots are an error (§8).
+        raise ValueError(
+            "roots must not be empty: RDKit would read it as the whole molecule and return "
+            "the whole-molecule fingerprint"
+        )
+    generator = rdFingerprintGenerator.GetMorganGenerator(radius=radius, fpSize=bits)
+    counts = generator.GetCountFingerprintAsNumPy(mol, fromAtoms=roots)
+    if int(counts.max()) > MAX_COUNT:
+        raise ValueError(
+            f"{smiles}: a Morgan count of {counts.max()} does not fit uint8"
+        )
+    return counts.astype(np.uint8)
+
+
+def _check(seen: pd.DataFrame, rule: ClassRule) -> None:
+    """Stop on mixed standardisation, a role outside the class, or a key under two roles."""
+    versions = sorted(set(seen["std_version"]))
+    if len(versions) > 1:
+        raise ValueError(f"inputs mix std_version values {versions}")
+    unknown = sorted(set(seen["role"]) - {rule.role_a, rule.role_b})
+    if unknown:
+        raise ValueError(f"roles {unknown} are not in class {rule.name}")
+    n_roles = seen.groupby("key_stereo")["role"].nunique()
+    both = sorted(n_roles[n_roles > 1].index)
+    if both:
+        raise ValueError(f"keys under both roles: {both[:5]} ({len(both)} in all)")

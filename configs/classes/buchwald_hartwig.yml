@@ -1,0 +1,71 @@
+name: buchwald_hartwig
+roles:
+  electrophile:
+    # The halogen has one bond (D1): an iodine(III) reagent (PIDA, PIFA, Koser, Dess-Martin, a
+    # diaryliodonium) is an oxidant, not an aryl halide, and losing its iodine scatters its other
+    # ligands. The exact-product check already required a terminal halide.
+    smarts: "[c:1]-[Cl,Br,I;D1]"
+    leaving_atom: 1   # the halide leaves: product = aryl halide + amine - HX
+  amine:
+    smarts: "[N;X3;+0;H1,H2;!a;$(N-[#6]);!$(N-C=[O,S,N]);!$(N-C#N);!$(N~[!#6]);!$(N=*):1]"
+    leaving_atom: H   # one hydrogen of the N leaves
+formed_bond: [electrophile, amine]
+allowed_dynamic_bonds: [2]
+exact_product_check: true   # stage 5 records graph_status; stage 7 gates on it
+std_version: bh-mol-v2
+# bh-mol-v2 drops these fragments and keeps the single fragment left, then deprotonates a
+# protonated nitrogen. Refusing every salt would lose 13.7 % of the stockroom's amine roles.
+# Nothing outside this list is ever stripped, so a metal complex written as ions stays refused.
+# Hydrogen chloride appears as `Cl`, as `[H+].[Cl-]` and as a neutral `[Cl]`; all three.
+counter_ions:
+  # Hydrogen halides, in the three spellings the data uses: neutral acid, ion pair, bare atom.
+  - "Cl"
+  - "[Cl-]"
+  - "[Cl]"
+  - "[H+]"
+  - "Br"
+  - "[Br-]"
+  - "I"
+  - "[I-]"
+  # Water of crystallisation; a lone O fragment is never a BH substrate.
+  - "O"
+  # Acids that amines are sold as, each in both spellings: a salt drawn with [NH3+] writes its
+  # counter-ion as the anion.
+  - "O=C(O)C(F)(F)F"
+  - "[O-]C(=O)C(F)(F)F"
+  - "O=S(=O)(O)O"
+  - "O=S(=O)([O-])O"
+  - "O=S(=O)(O)C"
+  - "CS(=O)(=O)[O-]"
+  - "O=C(O)O"
+  - "O=C([O-])O"
+  # No alkali cation: stripping one leaves an anion, that bh-mol-v2 refuses. A carboxylate
+  # must not create a second key for a stockroom substrate also held as the free acid.
+condition_families:
+  # The plate runs one recipe, so a run may train at one condition family. Decided 2026-12-08: the
+  # family is the plate's recipe, chosen by chemistry and not by its literature hit rate. Xantphos
+  # with caesium carbonate, any palladium source and any solvent: fixing them moves the hit rate by
+  # about one point (0.833 / 0.842 / 0.852) and cuts the labelled pairs from 3,070 to 1,740. 9,109
+  # stage-6 pairs and the best inventory coverage of the five candidates (24.0 % of electrophiles,
+  # 32.1 % of amines). Pd-dba with P(t-Bu)3 and sodium tert-butoxide is rejected: a strong alkoxide
+  # base attacks the base-sensitive groups common on the shelf. The Pd source is deliberately NOT a
+  # member: sources type it inconsistently and `in_family` allows extras, so naming it only loses
+  # rows.
+  # Two recipes, one reagent set: caesium carbonate is drawn as one salt or as its ions, and stage
+  # 6 keeps the ions apart, so the ionic drawing reached no family. Counted 2026-12-07 on stage 6:
+  # 11,413 rows with the salt, 1,873 to 1,920 more with Xantphos and the ions.
+  Xantphos_Cs2CO3:
+    - - CC1(C)c2cccc(P(c3ccccc3)c3ccccc3)c2Oc2c(P(c3ccccc3)c3ccccc3)cccc21
+      - O=C([O][Cs])[O][Cs]
+    - - CC1(C)c2cccc(P(c3ccccc3)c3ccccc3)c2Oc2c(P(c3ccccc3)c3ccccc3)cccc21
+      - O=C([O-])[O-]
+      - "[Cs+]"
+positives:
+  # Decided 2026-11-16: Pd recorded anywhere in the condition, no Cu/Ni, max usable yield >= 20 %.
+  # Sources rarely type Pd as catalyst; without any Pd, 80 % of electrophiles are SNAr-activated.
+  min_yield_pct: 20
+  # One reactive site per substrate as for amide (2026-11-24). The graph check
+  # confirms the site that reacted, but a second halide leaves the model to learn which one.
+  single_reactive_group: true
+  required_elements: [Pd]
+  excluded_elements: [Cu, Ni]

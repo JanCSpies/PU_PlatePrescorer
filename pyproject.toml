@@ -1,0 +1,57 @@
+[project]
+name = "platepu"
+version = "0.1.0"
+description = "Pre-scoring high-throughput experimentation plates from literature reactions by positive-unlabeled learning"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Jan Christopher Spies" },
+    { name = "Luka Praprotnik Čurič", email = "luka.praprotnik54@gmail.com" },
+]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "openpyxl>=3.1.5",
+    "pandas>=2.3,<3",
+    "pyarrow>=25.0.1",
+    "pyyaml>=6.0.3",
+    "rdkit>=2026.3.6",
+    "reaction-utils>=1.9.4",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    # CGRtools (through reaction-utils) imports pkg_resources, which setuptools 81 removes.
+    "setuptools<81",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.20,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.3.1",
+    "pandas-stubs<3",
+    "pytest>=9.1.1",
+    "ruff>=0.16.9",
+    "types-pyyaml>=6.0.12.20260906",
+]
+
+[tool.ruff.lint]
+# C90 = McCabe complexity: at most 10 paths through one function.
+extend-select = ["C90"]
+mccabe.max-complexity = 10
+# Sort `import platepu...` as first-party code, including imports in tests written first.
+isort.known-first-party = ["platepu"]
+
+[tool.pytest.ini_options]
+# Lets tests import the stage scripts in scripts/ (not a package) by module name.
+pythonpath = ["scripts"]
+# `uv run pytest` collects only tests/. Experiments in scratch/ can share test basenames and
+# cause import errors during collection.
+testpaths = ["tests"]
+
+[[tool.mypy.overrides]]
+# pyarrow, rxnutils, scipy and scikit-learn ship no type information; their calls are covered by tests, or
+# (for sklearn, the learner of stage S (HistGradientBoostingClassifier) and its folds) by the numbers the script prints.
+module = ["pyarrow", "pyarrow.*", "rxnutils.*", "scipy.*", "sklearn.*"]
+ignore_missing_imports = true

@@ -1,0 +1,19 @@
+# Stage S: P against all of the space, scored out of fold (docs/design/methods.md).
+# Every key is required and read; an unknown key stops the run.
+
+# The positives to train on: Buchwald-Hartwig couplings reported with Xantphos and Cs2CO3.
+p_width: Xantphos_Cs2CO3
+# The positives are weighted to U's pair-size distribution: U's size deciles, merged until each
+# bin holds at least this many positives.
+size_bin_min_positives: 200
+# Every row is scored by the fold model that did not see it.
+n_folds: 5
+
+# HistGradientBoostingClassifier. Both written out: left alone, scikit-learn turns early stopping on
+# above 10,000 rows and holds out a tenth of the rows as a validation set, so not every P and U
+# row would be fitted.
+learner_params:
+  max_iter: 200
+  early_stopping: false
+# One seed for the folds and the learner.
+seed: 20261102

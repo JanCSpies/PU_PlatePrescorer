@@ -1,0 +1,53 @@
+# --- Python / uv ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# --- Data: NEVER committed ---
+# Raw source datasets are immutable and irreplaceable; they are backed up separately.
+datasets/raw/
+# Anything derived from a licensed source (e.g. Pistachio) goes in a private/ folder.
+# No leading slash: this matches a private/ folder at ANY depth in the repo.
+private/
+
+# --- Data files, run outputs, experiments: never committed ---
+*.csv
+*.parquet
+*.tsv
+*.smi
+*.png
+*.jpg
+*.svg
+*.log
+*.ipynb
+scratch/
+# The one exception: small, hand-checked open fixtures for tests.
+# Only parquet fixtures are un-ignored: a csv or an image dropped here stays ignored.
+!tests/data/*.parquet
+# The last matching rule wins, so private/ is repeated here: licensed data is never a fixture.
+private/
+
+# --- Literature PDFs: copyrighted, do not redistribute ---
+# Ignore PDFs at every depth.
+*.pdf
+
+# --- Trained-model blobs: large, regenerable, never tracked ---
+*.cbm
+*.joblib
+*.pt
+*.pkl
+mlruns/
+
+
+
+# --- OS ---
+.DS_Store
+
+# Machine paths: each machine keeps its own copy of configs/paths/example.yml.
+configs/paths/local.yml
+configs/paths/cluster.yml

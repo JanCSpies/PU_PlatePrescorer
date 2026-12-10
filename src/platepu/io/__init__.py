@@ -1,0 +1,92 @@
+"""Everything that touches a file: stage tables, paths and reports.
+
+Pipeline stages depend on this layer. Import its public functions from ``platepu.io``.
+"""
+
+from platepu.io.configkeys import KNOWN_KEYS, check_exact_keys, check_known_keys
+from platepu.io.parts import (
+    PART_GLOB,
+    checked_parts,
+    common_configs,
+    discard_unfinished,
+    file_identity,
+    input_state,
+    one_writer,
+    rejected_path,
+    report_path,
+    same_hashes,
+    sum_counts,
+)
+from platepu.io.paths import (
+    Paths,
+    features_path,
+    load_paths,
+    plate_results_path,
+    plates_path,
+    positives_path,
+    reported_path,
+    scores_path,
+    source_dir,
+    space_path,
+)
+from platepu.io.report import (
+    PACKAGES,
+    check_same_inputs,
+    code_sha256,
+    config_digest,
+    git_commit,
+    sha256,
+    vouched_report,
+    write_report,
+)
+from platepu.io.tables import (
+    LICENCE_PRECEDENCE,
+    PRIVATE_SOURCES,
+    REJECTED_SCHEMA,
+    read_table,
+    strictest_licence,
+    write_parts,
+    write_table,
+)
+
+__all__ = [
+    "KNOWN_KEYS",
+    "LICENCE_PRECEDENCE",
+    "PACKAGES",
+    "PART_GLOB",
+    "PRIVATE_SOURCES",
+    "REJECTED_SCHEMA",
+    "Paths",
+    "check_exact_keys",
+    "check_known_keys",
+    "check_same_inputs",
+    "checked_parts",
+    "code_sha256",
+    "common_configs",
+    "config_digest",
+    "discard_unfinished",
+    "features_path",
+    "file_identity",
+    "git_commit",
+    "input_state",
+    "load_paths",
+    "one_writer",
+    "plate_results_path",
+    "plates_path",
+    "positives_path",
+    "read_table",
+    "rejected_path",
+    "report_path",
+    "reported_path",
+    "same_hashes",
+    "scores_path",
+    "sha256",
+    "source_dir",
+    "space_path",
+    "strictest_licence",
+    "sum_counts",
+    "vouched_report",
+    "write_parts",
+    "write_report",
+    "write_table",
+]

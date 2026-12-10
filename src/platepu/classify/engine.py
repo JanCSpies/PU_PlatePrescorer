@@ -1,0 +1,95 @@
+"""Stage 5 table: one row per (reaction, class match); dynamic bonds are recorded, not filtered.
+
+The rules and the match of one reaction live in ``classify/matching.py``, the exact-product check in
+``classify/graph.py``. Their public names stay importable from here.
+"""
+
+from collections.abc import Sequence
+
+import pyarrow as pa
+
+from platepu.classify.graph import formed_bond_status, product_graph_status
+from platepu.classify.matching import (
+    ClassRule,
+    classify_reaction,
+    load_class,
+    match_reaction,
+    parse_smarts,
+)
+from platepu.io import REJECTED_SCHEMA
+
+__all__ = [
+    "CLASSIFIED_SCHEMA",
+    "ClassRule",
+    "classify_table",
+    "load_class",
+    "match_reaction",
+    "parse_smarts",
+]
+
+NOT_CHECKED = "not_checked"
+
+
+# Stage 5's output, one row per (reaction, class match). The reaction's hash is its only identity
+# below stage 3.
+CLASSIFIED_SCHEMA = pa.schema(
+    [
+        ("rsmi_hash", pa.string()),
+        ("class", pa.string()),
+        ("substrate_a", pa.string()),
+        ("substrate_b", pa.string()),
+        ("n_reactants", pa.int64()),
+        ("n_products", pa.int64()),
+        ("n_dynamic_bonds", pa.int64()),
+        ("clean_rsmi", pa.string()),
+        ("graph_status", pa.string()),
+    ]
+)
+
+
+def classify_table(
+    cleaned: pa.Table, rules: Sequence[ClassRule]
+) -> tuple[pa.Table, pa.Table]:
+    """Stage 5: one row per (reaction, class match).
+
+    Rejects, with the first reason that applies: ``unparsable`` (a molecule RDKit cannot read),
+    ``no_formed_bond`` (no bond between atoms of two reactant molecules; includes one-substrate and
+    intramolecular reactions), ``no_class`` (a formed bond no class fits). ``graph_status`` is
+    recorded for classes with a product check and never rejects a row. A rejected row is named by
+    its ``rsmi_hash``, written in the ``record_id`` column every rejected table has.
+
+    Args:
+        cleaned: The stage-4 table.
+        rules: The classes.
+    """
+    rule_by_name = {rule.name: rule for rule in rules}
+    rows, rejected = [], []
+    for row in cleaned.to_pylist():
+        reason, matches = classify_reaction(row["clean_rsmi"], rules)
+        if reason:
+            rejected.append({"record_id": row["rsmi_hash"], "reason": reason})
+        for name, substrate_a, substrate_b in matches:
+            rows.append(
+                {
+                    **{key: row[key] for key in CLASSIFIED_SCHEMA.names if key in row},
+                    "class": name,
+                    "substrate_a": substrate_a,
+                    "substrate_b": substrate_b,
+                    "graph_status": _graph_status(
+                        row["clean_rsmi"], rule_by_name[name]
+                    ),
+                }
+            )
+    return (
+        pa.Table.from_pylist(rows, schema=CLASSIFIED_SCHEMA),
+        pa.Table.from_pylist(rejected, schema=REJECTED_SCHEMA),
+    )
+
+
+def _graph_status(clean_rsmi: str, rule: ClassRule) -> str:
+    """The product check the class asks for; ``not_checked`` when it asks for none."""
+    if rule.exact_product_check:
+        return product_graph_status(clean_rsmi, rule)
+    if rule.formed_bond_smarts is not None:
+        return formed_bond_status(clean_rsmi, rule)
+    return NOT_CHECKED

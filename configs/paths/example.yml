@@ -1,0 +1,6 @@
+# Where a machine keeps its data and its atom-mapping environment. Copy this file to
+# configs/paths/local.yml (and, on a compute cluster, to configs/paths/cluster.yml) and fill in
+# your own folders; those copies are not tracked. Every script that needs them takes --paths.
+root: /path/to/derived   # output root; the mapping cache is root/cache/rxnmapper-<version>
+rxnmapper_python: /path/to/rxnmapper-env/bin/python   # Python 3.12 env with rxnmapper 0.4.3
+mapper_batch_size: 16   # reactions per RXNMapper call; 64 on an A40 GPU (271 reactions/s measured)
